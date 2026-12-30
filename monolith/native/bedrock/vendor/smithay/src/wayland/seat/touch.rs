@@ -18,7 +18,7 @@ use crate::{input::touch::TouchHandle, utils::Serial};
 
 impl<D: SeatHandler> TouchHandle<D> {
     pub(crate) fn new_touch(&self, touch: WlTouch) {
-        let mut guard = self.known_instances.lock().unwrap();
+        let mut guard = self.known_instances.lock().unwrap_or_else(|e| e.into_inner());
         guard.push((touch.downgrade(), None));
     }
 }
@@ -40,7 +40,7 @@ fn for_each_focused_touch<D: SeatHandler + 'static>(
     mut f: impl FnMut(WlTouch),
 ) {
     if let Some(touch) = seat.get_touch() {
-        let mut inner = touch.known_instances.lock().unwrap();
+        let mut inner = touch.known_instances.lock().unwrap_or_else(|e| e.into_inner());
         for (ptr, last_seq) in &mut *inner {
             let Ok(ptr) = ptr.upgrade() else {
                 continue;
@@ -157,7 +157,7 @@ where
             handle
                 .known_instances
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .retain(|(p, _)| p.id() != touch.id());
         }
     }

@@ -56,7 +56,7 @@ pub struct InputMethodHandle {
 
 impl InputMethodHandle {
     pub(super) fn add_instance(&self, instance: &ZwpInputMethodV2) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.instance.is_some() {
             // (Bedrock: the new one is told, and the one there stays. It was the other way round, and
             // neither worked from then on)
@@ -71,12 +71,12 @@ impl InputMethodHandle {
 
     /// (Bedrock) this is the one in use, not one turned away
     fn is(&self, object: &ZwpInputMethodV2) -> bool {
-        self.inner.lock().unwrap().instance.as_ref().is_some_and(|i| &i.object == object)
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).instance.as_ref().is_some_and(|i| &i.object == object)
     }
 
     /// Whether there's an acitve instance of input-method.
     pub(crate) fn has_instance(&self) -> bool {
-        self.inner.lock().unwrap().instance.is_some()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).instance.is_some()
     }
 
     /// Callback function to access the input method object
@@ -84,7 +84,7 @@ impl InputMethodHandle {
     where
         F: FnOnce(&mut Instance),
     {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(instance) = inner.instance.as_mut() {
             f(instance);
         }
@@ -95,14 +95,14 @@ impl InputMethodHandle {
     where
         F: FnMut(&mut InputMethod),
     {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut inner);
     }
 
     /// Indicates that an input method has grabbed a keyboard
     pub fn keyboard_grabbed(&self) -> bool {
-        let inner = self.inner.lock().unwrap();
-        let keyboard = inner.keyboard_grab.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let keyboard = inner.keyboard_grab.inner.lock().unwrap_or_else(|e| e.into_inner());
         keyboard.grab.is_some()
     }
 
@@ -111,7 +111,7 @@ impl InputMethodHandle {
         state: &mut D,
         rect: Rectangle<i32, Logical>,
     ) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.popup_handle.rectangle = rect;
 
         let mut popup_surface = match inner.popup_handle.surface.clone() {
@@ -258,7 +258,7 @@ where
                     .handle
                     .inner
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .instance
                     .as_ref()
                     .map(|i| i.serial)
@@ -285,7 +285,7 @@ where
                     }
                     None => None,
                 };
-                let mut input_method = data.handle.inner.lock().unwrap();
+                let mut input_method = data.handle.inner.lock().unwrap_or_else(|e| e.into_inner());
 
                 let instance = data_init.init(
                     id,
@@ -301,7 +301,7 @@ where
                 }
             }
             zwp_input_method_v2::Request::GrabKeyboard { keyboard } => {
-                let input_method = data.handle.inner.lock().unwrap();
+                let input_method = data.handle.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let grab_serial = SERIAL_COUNTER.next_serial();
                 data.keyboard_handle.set_grab(state, input_method.keyboard_grab.clone(), grab_serial);
                 let instance = data_init.init(
@@ -312,12 +312,12 @@ where
                         serial: Some(grab_serial),
                     },
                 );
-                let mut keyboard = input_method.keyboard_grab.inner.lock().unwrap();
+                let mut keyboard = input_method.keyboard_grab.inner.lock().unwrap_or_else(|e| e.into_inner());
                 keyboard.grab = Some(instance.clone());
                 keyboard.text_input_handle = data.text_input_handle.clone();
-                let guard = data.keyboard_handle.arc.internal.lock().unwrap();
+                let guard = data.keyboard_handle.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
                 instance.repeat_info(guard.repeat_rate, guard.repeat_delay);
-                let keymap_file = data.keyboard_handle.arc.keymap.lock().unwrap();
+                let keymap_file = data.keyboard_handle.arc.keymap.lock().unwrap_or_else(|e| e.into_inner());
                 let res = keymap_file.with_fd(false, |fd, size| {
                     instance.keymap(KeymapFormat::XkbV1, fd, size as u32);
                 });
@@ -353,7 +353,7 @@ where
         if !data.handle.is(input_method) {
             return;
         }
-        data.handle.inner.lock().unwrap().instance = None;
+        data.handle.inner.lock().unwrap_or_else(|e| e.into_inner()).instance = None;
         data.text_input_handle.leave();
     }
 }

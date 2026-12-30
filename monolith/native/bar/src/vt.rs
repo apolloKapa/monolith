@@ -43,6 +43,8 @@ pub struct Screen {
     /// the first screen, while a full-screen program draws on the second; its cursor
     under: Option<(Vec<Row>, Saved)>,
     pub back: VecDeque<Row>,
+    /// how many went off the top in all
+    pub gone: u64,
     pub x: usize, pub y: usize,
     /// a letter was put in the last column: the next one goes on the next line
     full: bool,
@@ -99,7 +101,7 @@ pub fn width(ch: char) -> usize {
 impl Screen {
     pub fn new(cols: usize, rows: usize) -> Screen {
         let (cols, rows) = (cols.clamp(2, MOST.0), rows.clamp(1, MOST.1));
-        Screen { cols, rows, grid: vec![vec![BLANK; cols]; rows], under: None, back: VecDeque::new(), x: 0, y: 0, full: false, pen: BLANK, top: 0, bot: rows - 1, saved: None,
+        Screen { cols, rows, grid: vec![vec![BLANK; cols]; rows], under: None, back: VecDeque::new(), gone: 0, x: 0, y: 0, full: false, pen: BLANK, top: 0, bot: rows - 1, saved: None,
             wrap: true, origin: false, insert: false, lines: [false; 2], shift: 0, cursor: true, app_keys: false, mouse: 0, sgr_mouse: false, paste: false, busy: false, reply: Vec::new(),
             own: ((230, 230, 230), (16, 16, 16)), st: At::Ground, nums: Vec::new(), mark: 0, mid: 0, text: Vec::new(), part: [0; 4], have: 0, need: 0, last: ' ', run: 0, wide: 0 }
     }
@@ -111,6 +113,12 @@ impl Screen {
 
     /// how many lines were written, those gone off the top too
     pub fn tall(&self) -> usize { self.back.len() + self.grid.iter().rposition(|r| r.iter().any(|c| *c != BLANK)).map_or(0, |y| y + 1) }
+
+    /// scrolled `up` lines back when `gone` lines had gone by: how far back the same lines are now (a
+    /// program on a screen of its own: that's what is seen)
+    pub fn still(&self, up: usize, gone: u64) -> usize {
+        if up == 0 || self.alt() { 0 } else { up.saturating_add(self.gone.saturating_sub(gone) as usize).min(self.back.len()) }
+    }
 
     /// what's seen `up` lines back from now
     pub fn view(&self, up: usize) -> Vec<Row> {
@@ -159,6 +167,20 @@ impl Screen {
         if row[x].at & WIDE != 0 && x + 1 < row.len() { row[x + 1].ch = ' '; row[x + 1].at &= !TAIL; }
     }
 
+    /// letters are put in or taken out from here on: a wide one that lies across it is gone, both halves
+    fn cut(&mut self, x: usize, y: usize) {
+        let row = &mut self.grid[y];
+        if x == 0 || x >= row.len() || row[x].at & TAIL == 0 { return; }
+        for c in &mut row[x - 1..=x] { c.ch = ' '; c.at &= !(WIDE | TAIL); }
+    }
+    /// `n` empty ones put in, what's there going right and off the edge (a wide one half off it: gone)
+    fn push_in(&mut self, x: usize, y: usize, n: usize) {
+        let b = self.blank();
+        self.cut(x, y);
+        for _ in 0..n { self.grid[y].insert(x, b); self.grid[y].pop(); }
+        if let Some(c) = self.grid[y].last_mut().filter(|c| c.at & WIDE != 0) { c.ch = ' '; c.at &= !WIDE; }
+    }
+
     fn put(&mut self, ch: char) {
         let ch = if self.lines[self.shift] { drawn_line(ch) } else { ch };
         let w = width(ch);
@@ -171,10 +193,7 @@ impl Screen {
             self.down();
         }
         let (x, y) = (self.x, self.y);
-        if self.insert {
-            let b = self.blank();
-            for _ in 0..w { self.grid[y].insert(x, b); self.grid[y].pop(); }
-        }
+        if self.insert { self.push_in(x, y, w); }
         self.split(x, y);
         if w == 2 { self.split(x + 1, y); }
         self.grid[y][x] = Cell { ch, at: self.pen.at | if w == 2 { WIDE } else { 0 }, ..self.pen };
@@ -192,7 +211,7 @@ impl Screen {
         let b = self.blank();
         for _ in 0..n.min(self.bot - self.top + 1) {
             let r = self.grid.remove(self.top);
-            if self.top == 0 && !self.alt() { self.back.push_back(r); if self.back.len() > BACK { self.back.pop_front(); } }
+            if self.top == 0 && !self.alt() { self.back.push_back(r); self.gone += 1; if self.back.len() > BACK { self.back.pop_front(); } }
             self.grid.insert(self.bot, vec![b; self.cols]);
         }
     }
@@ -276,6 +295,8 @@ impl Screen {
     }
 
     fn control(&mut self, b: u8) {
+        // (in the middle of a letter: that one never came whole)
+        if std::mem::take(&mut self.need) > 0 { self.put('\u{fffd}'); }
         match b {
             0x08 => { self.x = self.x.saturating_sub(1); self.full = false; }
             b'\t' => { self.x = ((self.x / 8 + 1) * 8).min(self.cols - 1); self.full = false; }
@@ -284,7 +305,7 @@ impl Screen {
             0x0e => self.shift = 1,
             0x0f => self.shift = 0,
             0x18 | 0x1a => self.st = At::Ground,
-            0x1b => { self.st = At::Esc; self.need = 0; }
+            0x1b => self.st = At::Esc,
             _ => {}
         }
     }
@@ -376,12 +397,12 @@ impl Screen {
             },
             b'K' => match self.n(0, 0) { 0 => self.wipe(self.y, self.x, cols), 1 => self.wipe(self.y, 0, self.x + 1), 2 => self.wipe(self.y, 0, cols), _ => {} },
             b'X' => self.wipe(self.y, self.x, self.x + one),
-            b'P' => { let b = self.blank(); let (x, y) = (self.x, self.y); self.split(x, y); for _ in 0..one.min(cols - x) { self.grid[y].remove(x); self.grid[y].push(b); } }
-            b'@' => { let b = self.blank(); let (x, y) = (self.x, self.y); self.split(x, y); for _ in 0..one.min(cols - x) { self.grid[y].insert(x, b); self.grid[y].pop(); } }
+            b'P' => { let b = self.blank(); let (x, y) = (self.x, self.y); let n = one.min(cols - x); self.cut(x, y); self.cut(x + n, y); for _ in 0..n { self.grid[y].remove(x); self.grid[y].push(b); } }
+            b'@' => self.push_in(self.x, self.y, one.min(cols - self.x)),
             b'L' | b'M' if (self.top..=self.bot).contains(&self.y) => {
                 let was = std::mem::replace(&mut self.top, self.y);
                 // (lines taken out of the middle aren't lines gone by)
-                if b == b'L' { self.scroll_down(one); } else { let kept = std::mem::take(&mut self.back); self.scroll_up(one); self.back = kept; }
+                if b == b'L' { self.scroll_down(one); } else { let (kept, gone) = (std::mem::take(&mut self.back), self.gone); self.scroll_up(one); (self.back, self.gone) = (kept, gone); }
                 self.top = was;
                 self.x = 0;
                 self.full = false;
@@ -668,5 +689,50 @@ mod test {
         assert_eq!(key(K::F5, None, no, false), b"\x1b[15~");
         assert_eq!(key(K::Shift_L, None, (true, false, false), false), b"");
         assert_eq!(key(K::Greek_alpha, Some("α"), no, false), "α".as_bytes());
+    }
+
+    /// letters put in or taken out beside a wide one, and through it: never half of one left
+    #[test]
+    fn a_wide_letter_is_whole_or_gone() {
+        let whole = |a: &Screen| for r in &a.grid { for (x, c) in r.iter().enumerate() {
+            if c.at & WIDE != 0 { assert!(r.get(x + 1).is_some_and(|n| n.at & TAIL != 0), "half at {x}"); }
+            if c.at & TAIL != 0 { assert!(x > 0 && r[x - 1].at & WIDE != 0, "tail at {x}"); }
+        } };
+        // (before it: it goes along; into it: gone; off the edge: gone)
+        for (t, line) in [
+            ("\u{6f22}bc\x1b[1G\x1b[4hX", "X\u{6f22}bc"), ("\u{6f22}bc\x1b[2G\x1b[4hX", " X bc"), ("\u{6f22}bc\x1b[1G\x1b[@", " \u{6f22}bc"), ("\u{6f22}bc\x1b[2G\x1b[@", "   bc"),
+            ("a\u{6f22}bc\x1b[1G\x1b[P", "\u{6f22}bc"), ("a\u{6f22}bc\x1b[1G\x1b[2P", " bc"), ("a\u{6f22}bc\x1b[3G\x1b[P", "a bc"), ("12345678\u{6f22}\x1b[1G\x1b[@", " 12345678"),
+        ] { let a = s(t); assert_eq!(a.line(0), line, "{t:?}"); whole(&a); }
+        let mut seed = 5u32;
+        let mut r = |n: u32| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 8) % n };
+        for _ in 0..400 {
+            let mut a = Screen::new(7, 3);
+            for _ in 0..60 {
+                let t = match r(12) { 0 => "\x1b[4h".into(), 1 => "\x1b[4l".into(), 2 => format!("\x1b[{}@", r(9)), 3 => format!("\x1b[{}P", r(9)), 4 => format!("\x1b[{}G", r(8)), 5 => format!("\x1b[{}X", r(9)), 6 => "\x1b[K".into(), 7 => "\r\n".into(), 8 | 9 => "\u{6f22}".into(), _ => "x".to_string() };
+                a.feed(t.as_bytes());
+                whole(&a);
+            }
+        }
+    }
+
+    /// a control byte in the middle of a letter: the letter that never came is said where it was
+    #[test]
+    fn a_letter_cut_short_is_marked_in_its_place() {
+        let mut a = Screen::new(10, 4);
+        a.feed(b"a\xe6\xbc\r\nb\xe6\x1b[mc");
+        assert_eq!((a.line(0), a.line(1)), ("a\u{fffd}".into(), "b\u{fffd}c".into()));
+    }
+
+    /// scrolled back while more is written: the same lines stay in view
+    #[test]
+    fn what_is_read_further_up_stays_there() {
+        let mut a = s("1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        let mut up = 2;
+        assert_eq!(a.view(up)[0][0].ch, '1');
+        for t in ["\r\n7", "\r\n8\r\n9", "x"] { let g = a.gone; a.feed(t.as_bytes()); up = a.still(up, g); assert_eq!(a.view(up)[0][0].ch, '1'); }
+        // (at the end: it follows; on a program's own screen: that)
+        let g = a.gone; a.feed(b"\r\nz"); assert_eq!(a.still(0, g), 0);
+        a.feed(b"\x1b[?1049h"); assert_eq!(a.still(up, a.gone), 0);
+        a.feed(b"\x1b[?1049l\x1b[3J"); assert_eq!(a.still(up, a.gone), 0);
     }
 }

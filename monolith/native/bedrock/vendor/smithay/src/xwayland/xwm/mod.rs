@@ -531,6 +531,8 @@ struct IncomingTransfer {
     incr: bool,
     source_data: Rest,
     incr_done: bool,
+    /// Bedrock: when it last got anywhere (asked for, a piece come, a piece written on)
+    since: std::time::Instant,
 }
 
 impl fmt::Debug for IncomingTransfer {
@@ -548,6 +550,7 @@ impl fmt::Debug for IncomingTransfer {
 
 impl IncomingTransfer {
     fn read_selection_prop(&mut self, reply: GetPropertyReply) {
+        self.since = std::time::Instant::now();
         self.source_data.add(&reply.value)
     }
 
@@ -558,6 +561,9 @@ impl IncomingTransfer {
 
         let len = rustix::io::write(fd, self.source_data.left())?;
         self.source_data.gone(len);
+        if len > 0 {
+            self.since = std::time::Instant::now();
+        }
 
         Ok(self.source_data.is_empty())
     }
@@ -1264,6 +1270,18 @@ impl X11Wm {
             "Send request from XWayland",
         );
 
+        // (Bedrock: a paste whose X11 app never answered (it hangs), or that stood still for a minute,
+        // is let go when the next one is asked for: the app waiting for it is told it's over, and its
+        // pipe and window here don't stay until log-out, one more with every try)
+        let mut i = 0;
+        while i < selection.incoming.len() {
+            if selection.incoming[i].since.elapsed() > std::time::Duration::from_secs(60) {
+                selection.incoming.remove(i).destroy(&loop_handle);
+            } else {
+                i += 1;
+            }
+        }
+
         // (Bedrock: as the app named it when it copied. The list was asked for again here, but it's taken
         // away as it's read: only text ever came through, a picture never)
         let atom = selection
@@ -1351,6 +1369,7 @@ impl X11Wm {
             incr: false,
             source_data: Rest::default(),
             incr_done: false,
+            since: std::time::Instant::now(),
         };
         selection.incoming.push(transfer);
 
@@ -1513,7 +1532,10 @@ where
                 (geo.x as i32, geo.y as i32).into(),
                 (geo.width as i32, geo.height as i32).into(),
             )
-            .to_logical(xwm.client_scale.load(Ordering::Acquire) as i32);
+            // (Bedrock: a scale of 1.5 was cut to 1, and a menu made at its final place stood far off)
+            .to_f64()
+            .to_logical(xwm.client_scale.load(Ordering::Acquire))
+            .to_i32_round();
 
             let surface = X11Surface::new(
                 Some(xwm),
@@ -1535,7 +1557,7 @@ where
         }
         Event::MapRequest(r) => {
             if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == r.window).cloned() {
-                if surface.state.lock().unwrap().mapped_onto.is_none() {
+                if surface.state.lock().unwrap_or_else(|e| e.into_inner()).mapped_onto.is_none() {
                     // we reparent windows, because a lot of stuff expects, that we do
                     let geo = conn.get_geometry(r.window)?.reply()?;
                     let win = r.window;
@@ -1578,14 +1600,14 @@ where
                             .push(Reverse(cookie2.sequence_number() as u16));
                     }
 
-                    surface.state.lock().unwrap().mapped_onto = Some(frame_win);
+                    surface.state.lock().unwrap_or_else(|e| e.into_inner()).mapped_onto = Some(frame_win);
 
                     // A MapRequest can only happen when an X11 window does not have the
                     // override-redirect flag set. It's possible for a window to be created as
                     // override-redirect and later set the flag to false before mapping.
                     // In that case, we set the X11Surface's override-redirect state to false here
                     // to prevent `set_mapped` and `configure` from failing.
-                    surface.state.lock().unwrap().override_redirect = false;
+                    surface.state.lock().unwrap_or_else(|e| e.into_inner()).override_redirect = false;
 
                     drop(_guard);
                     state.map_window_request(xwm_id, surface);
@@ -1604,7 +1626,7 @@ where
                 .cloned()
             {
                 // Client may have changed override-redirect flag since window creation
-                surface.state.lock().unwrap().override_redirect = n.override_redirect;
+                surface.state.lock().unwrap_or_else(|e| e.into_inner()).override_redirect = n.override_redirect;
 
                 if n.override_redirect {
                     drop(_guard);
@@ -1721,7 +1743,7 @@ where
                 );
             } else if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == n.window).cloned() {
                 if surface.is_override_redirect() {
-                    surface.state.lock().unwrap().geometry = geometry;
+                    surface.state.lock().unwrap_or_else(|e| e.into_inner()).geometry = geometry;
                     drop(_guard);
                     state.configure_notify(
                         xwm_id,
@@ -1760,7 +1782,7 @@ where
                         &xwm.client_list_stacking,
                     )?;
                     {
-                        let mut state = surface.state.lock().unwrap();
+                        let mut state = surface.state.lock().unwrap_or_else(|e| e.into_inner());
                         conn.reparent_window(
                             n.window,
                             xwm.screen.root,
@@ -1787,7 +1809,7 @@ where
                 drop(_guard);
                 state.unmapped_window(xwm_id, surface.clone());
                 {
-                    let mut state = surface.state.lock().unwrap();
+                    let mut state = surface.state.lock().unwrap_or_else(|e| e.into_inner());
                     state.wl_surface = None;
                 }
             }
@@ -1833,7 +1855,7 @@ where
 
             if let Some(pos) = xwm.windows.iter().position(|x| x.window_id() == n.window) {
                 let surface = xwm.windows.remove(pos);
-                surface.state.lock().unwrap().alive = false;
+                surface.state.lock().unwrap_or_else(|e| e.into_inner()).alive = false;
                 drop(_guard);
                 state.destroyed_window(xwm_id, surface);
             }
@@ -2375,7 +2397,7 @@ where
                         // available to compositors who want to support old
                         // versions of xwayland by manually matching on ID in an
                         // idle callback.
-                        surface.state.lock().unwrap().wl_surface_id = Some(wid);
+                        surface.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface_id = Some(wid);
                     }
                 }
                 x if x == xwm.atoms.WL_SURFACE_SERIAL => {
@@ -2395,7 +2417,7 @@ where
                         let serial = u64::from(serial_lo) | (u64::from(serial_hi) << 32);
 
                         let surface_state = xsurface.state.clone();
-                        let mut guard = surface_state.lock().unwrap();
+                        let mut guard = surface_state.lock().unwrap_or_else(|e| e.into_inner());
                         guard.wl_surface_serial = Some(serial);
 
                         if let Some(wl_surface) =
@@ -2577,7 +2599,8 @@ where
                 x => {
                     debug!(
                         "Unhandled client msg of type {:?}",
-                        String::from_utf8(conn.get_atom_name(x)?.reply_unchecked()?.unwrap().name).ok()
+                        // (Bedrock: a message of a type that doesn't exist was a panic here)
+                        conn.get_atom_name(x)?.reply_unchecked()?.and_then(|r| String::from_utf8(r.name).ok())
                     )
                 }
             }

@@ -172,6 +172,7 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        let _slow = crate::slow::span("an app's new picture");
         // (a commit taking effect: when the client sent it, or later, once the GPU finished its
         // picture (a dmabuf's fence, a syncobj point) or its time came (commit-timing). Those
         // later ones come from no client request, so they say so here (crate::redraw))
@@ -237,7 +238,7 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
                 let cursor_image_attributes = states.data_map.get::<CursorImageSurfaceData>();
 
                 if let Some(mut cursor_image_attributes) =
-                    cursor_image_attributes.map(|attrs| attrs.lock().unwrap())
+                    cursor_image_attributes.map(|attrs| attrs.lock().unwrap_or_else(|e| e.into_inner()))
                 {
                     let buffer_delta = states
                         .cached_state
@@ -395,7 +396,7 @@ fn ensure_initial_configure(surface: &WlSurface, space: &Space<WindowElement>, p
                     .get::<XdgToplevelSurfaceData>()
                     .unwrap()
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .initial_configure_sent
             });
             if !initial_configure_sent {
@@ -448,7 +449,7 @@ fn ensure_initial_configure(surface: &WlSurface, space: &Space<WindowElement>, p
                 .get::<LayerSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .initial_configure_sent
         });
 

@@ -289,7 +289,7 @@ impl Output {
     /// If the provided mode was not previously known to this output, it is added to its
     /// internal list.
     pub fn set_preferred(&self, mode: Mode) {
-        let mut inner = self.inner.0.lock().unwrap();
+        let mut inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         inner.preferred_mode = Some(mode);
         if inner.modes.iter().all(|&m| m != mode) {
             inner.modes.push(mode);
@@ -298,7 +298,7 @@ impl Output {
 
     /// Adds a mode to the list of known modes to this output
     pub fn add_mode(&self, mode: Mode) {
-        let mut inner = self.inner.0.lock().unwrap();
+        let mut inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         if inner.modes.iter().all(|&m| m != mode) {
             inner.modes.push(mode);
         }
@@ -306,47 +306,47 @@ impl Output {
 
     /// Returns the currently advertised mode of the output
     pub fn current_mode(&self) -> Option<Mode> {
-        self.inner.0.lock().unwrap().current_mode
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).current_mode
     }
 
     /// Returns the preferred mode of the output
     pub fn preferred_mode(&self) -> Option<Mode> {
-        self.inner.0.lock().unwrap().preferred_mode
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).preferred_mode
     }
 
     /// Returns the currently advertised transformation of the output
     pub fn current_transform(&self) -> Transform {
-        self.inner.0.lock().unwrap().transform
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).transform
     }
 
     /// Returns the currenly set scale of the output
     pub fn current_scale(&self) -> Scale {
-        self.inner.0.lock().unwrap().scale
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).scale
     }
 
     /// Returns the currenly advertised location of the output
     pub fn current_location(&self) -> Point<i32, Logical> {
-        self.inner.0.lock().unwrap().location
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).location
     }
 
     /// Returns the name of the output
     pub fn name(&self) -> String {
-        self.inner.0.lock().unwrap().name.clone()
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).name.clone()
     }
 
     /// Returns the description of the output, if xdg-output is initialized
     pub fn description(&self) -> String {
-        self.inner.0.lock().unwrap().description.clone()
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).description.clone()
     }
 
     /// Returns the physical properties of the output
     pub fn physical_properties(&self) -> PhysicalProperties {
-        self.inner.0.lock().unwrap().physical.clone()
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).physical.clone()
     }
 
     /// Returns the currently advertised modes of the output
     pub fn modes(&self) -> Vec<Mode> {
-        self.inner.0.lock().unwrap().modes.clone()
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).modes.clone()
     }
 
     /// Removes a mode from the list of known modes
@@ -354,7 +354,7 @@ impl Output {
     /// It will not de-advertise it from existing clients (the protocol does not
     /// allow it), but it won't be advertised to now clients from now on.
     pub fn delete_mode(&self, mode: Mode) {
-        let mut inner = self.inner.0.lock().unwrap();
+        let mut inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         inner.modes.retain(|&m| m != mode);
         if inner.current_mode == Some(mode) {
             inner.current_mode = None;
@@ -382,7 +382,7 @@ impl Output {
         new_location: Option<Point<i32, Logical>>,
     ) {
         {
-            let mut inner = self.inner.0.lock().unwrap();
+            let mut inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mode) = new_mode {
                 if inner.modes.iter().all(|&m| m != mode) {
                     inner.modes.push(mode);
@@ -521,7 +521,7 @@ impl TryFrom<&OutputModeSource> for (Size<i32, Physical>, utils::Scale<f64>, Tra
     fn try_from(mode: &OutputModeSource) -> Result<Self, Self::Error> {
         match mode {
             OutputModeSource::Auto(output) => {
-                let guard = output.inner.0.lock().unwrap();
+                let guard = output.inner.0.lock().unwrap_or_else(|e| e.into_inner());
                 Ok((
                     guard.current_mode.as_ref().ok_or(OutputNoMode)?.size,
                     guard.scale.fractional_scale().into(),

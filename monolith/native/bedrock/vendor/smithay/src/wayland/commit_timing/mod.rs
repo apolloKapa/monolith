@@ -49,7 +49,7 @@
 //!     if let Some(mut commit_timer_state) = states
 //!         .data_map
 //!         .get::<CommitTimerBarrierStateUserData>()
-//!         .map(|commit_timer| commit_timer.lock().unwrap())
+//!         .map(|commit_timer| commit_timer.lock().unwrap_or_else(|e| e.into_inner()))
 //!         {
 //!             if commit_timer_state.signal_until(frame_target) {
 //!                 // ..signal blocker cleared
@@ -223,7 +223,7 @@ where
                                 let barrier_state = states
                                     .data_map
                                     .get_or_insert(CommitTimerBarrierStateUserData::default);
-                                barrier_state.lock().unwrap().register(timestamp)
+                                barrier_state.lock().unwrap_or_else(|e| e.into_inner()).register(timestamp)
                             });
 
                             add_blocker(surface, barrier);

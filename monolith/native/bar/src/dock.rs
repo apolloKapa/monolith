@@ -283,8 +283,8 @@ pub struct Edit { pub on: bool, pub pinned_n: usize, pub drag: Option<(usize, f3
     /// magnifying: the apps as they are under the pointer now
     pub mag: Option<Lens> }
 
-/// the dock's colour when it's part of the Frame's frame: the frame's, all but solid
-pub fn joined_card(c: &crate::palette::Colors, spec: &Spec) -> Color { let f = c.frame(); Color::from_rgba(f.red(), f.green(), f.blue(), spec.opacity.clamp(0.98, 1.0)).unwrap_or(f) }
+/// the dock's colour when it's part of the Frame's frame: the frame's, all but solid; see-through as the frame is
+pub fn joined_card(c: &crate::palette::Colors, spec: &Spec) -> Color { let f = crate::island::bar_fill(c, &crate::island::Spec::of(&crate::prefs::load())); if f.alpha() < 0.995 { return f; } Color::from_rgba(f.red(), f.green(), f.blue(), spec.opacity.clamp(0.98, 1.0)).unwrap_or(f) }
 
 /// the dock's picture (paint_in), in its own colour if it has one
 #[allow(clippy::too_many_arguments)]
@@ -317,8 +317,18 @@ fn paint_in(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &S
     // (one piece with the frame: the frame's colour, its edge side square, past the edge it meets)
     if spec.joined {
         let (x, y, w2, h2) = match spec.edge.as_str() { "top" => (0.0, 0.0, wf, hf / 2.0), "left" => (0.0, 0.0, wf / 2.0, hf), "right" => (wf / 2.0, 0.0, wf / 2.0, hf), _ => (0.0, hf / 2.0, wf, hf / 2.0) };
-        Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, card);
-        Painter::pill_plain(&mut pm, x, y, w2, h2, 0.0, card);
+        if card.alpha() < 0.98 {
+            // (see-through: one shape, its corners at the edge past it. Two over each other were
+            // darker where they met)
+            use crate::finish::Flat::Box;
+            crate::finish::flat(&mut pm, &[Box(0.0, 0.0, wf, hf, r), Box(x, y, w2, h2, 0.0)], 1.0);
+            let m = 2.0 * r + 2.0;
+            let (x, y, w2, h2) = match spec.edge.as_str() { "top" => (0.0, -m, wf, hf + m), "left" => (-m, 0.0, wf + m, hf), "right" => (0.0, 0.0, wf + m, hf), _ => (0.0, 0.0, wf, hf + m) };
+            Painter::pill_plain(&mut pm, x, y, w2, h2, r, card);
+        } else {
+            Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, card);
+            Painter::pill_plain(&mut pm, x, y, w2, h2, 0.0, card);
+        }
     }
     // (its own liquid glass, Dock → Glass: the capsule a pane of glass bending the wallpaper, the
     // style's fill a light tint on it)

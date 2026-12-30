@@ -106,17 +106,17 @@ pub(super) struct PopupGrabInner {
 
 impl PopupGrabInner {
     pub(super) fn active(&self) -> bool {
-        let guard = self.internal.lock().unwrap();
+        let guard = self.internal.lock().unwrap_or_else(|e| e.into_inner());
         guard.active()
     }
 
     fn current_grab(&self) -> Option<PopupKind> {
-        let guard = self.internal.lock().unwrap();
+        let guard = self.internal.lock().unwrap_or_else(|e| e.into_inner());
         guard.active_grabs.iter().rev().find(|p| p.alive()).cloned()
     }
 
     pub(super) fn cleanup(&self) {
-        let mut guard = self.internal.lock().unwrap();
+        let mut guard = self.internal.lock().unwrap_or_else(|e| e.into_inner());
         guard.cleanup();
     }
 
@@ -125,7 +125,7 @@ impl PopupGrabInner {
 
         self.cleanup();
 
-        let mut guard = self.internal.lock().unwrap();
+        let mut guard = self.internal.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(grab) = guard.current_grab() {
             if grab != &parent {
@@ -145,7 +145,7 @@ impl PopupGrabInner {
     }
 
     fn ungrab(&self, root: &WlSurface, strategy: PopupUngrabStrategy) -> Option<WlSurface> {
-        let mut guard = self.internal.lock().unwrap();
+        let mut guard = self.internal.lock().unwrap_or_else(|e| e.into_inner());
         let dismissed = match strategy {
             PopupUngrabStrategy::Topmost => {
                 if let Some(grab) = guard.active_grabs.pop() {

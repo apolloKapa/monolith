@@ -215,7 +215,13 @@ impl EventSource for LibSeatSessionNotifier {
         F: FnMut(SessionEvent, &mut ()),
     {
         if Some(token) == self.token {
-            self.internal.seat.borrow_mut().dispatch(0).unwrap();
+            // (Bedrock: the seat service gone (seatd started anew, the system bus dropped) ended
+            // the session here. The screens and devices already open stay open: said once, and no
+            // longer listened to, so what's open can be saved; changing to a text console is over)
+            if let Err(e) = self.internal.seat.borrow_mut().dispatch(0) {
+                tracing::error!("the seat service can't be heard any more ({e}): the session goes on, without changing to a text console");
+                return Ok(PostAction::Remove);
+            }
         }
 
         let internal = &self.internal;
@@ -228,7 +234,10 @@ impl EventSource for LibSeatSessionNotifier {
                     }
                     SeatEvent::Disable => {
                         internal.active.store(false, Ordering::SeqCst);
-                        internal.seat.borrow_mut().disable().unwrap();
+                        // (Bedrock: an answer that can't be given is no reason to end the session)
+                        if let Err(e) = internal.seat.borrow_mut().disable() {
+                            tracing::warn!("the seat couldn't be told the screens are let go: {e}");
+                        }
                         callback(SessionEvent::PauseSession, &mut ());
                     }
                 },

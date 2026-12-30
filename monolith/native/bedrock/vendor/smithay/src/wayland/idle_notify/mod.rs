@@ -81,11 +81,11 @@ pub struct IdleNotificationUserData {
 
 impl IdleNotificationUserData {
     fn take_timer_token(&self) -> Option<RegistrationToken> {
-        self.timer_token.lock().unwrap().take()
+        self.timer_token.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     fn set_timer_token(&self, idle: Option<RegistrationToken>) {
-        *self.timer_token.lock().unwrap() = idle;
+        *self.timer_token.lock().unwrap_or_else(|e| e.into_inner()) = idle;
     }
 
     fn set_idle(&self, idle: bool) {
@@ -227,7 +227,7 @@ impl<D: IdleNotifierHandler> IdleNotifierState<D> {
 impl<D: IdleNotifierHandler + SeatHandler> IdleNotifierState<D> {
     /// Should be called whenever activity occurs on a seat, eg. mouse/keyboard input.
     pub fn notify_activity(&mut self, seat: &Seat<D>) {
-        for seat in &seat.arc.inner.lock().unwrap().known_seats {
+        for seat in &seat.arc.inner.lock().unwrap_or_else(|e| e.into_inner()).known_seats {
             if let Ok(seat) = seat.upgrade() {
                 self.notify_activity_for_wl_seat(&seat);
             }

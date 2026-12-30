@@ -393,7 +393,8 @@ impl App {
         wd.blur.update(&self.compositor, blur_on && !wd.closing, canvas, w, sc);
         if let Some(sh) = &mut wd.shadow {
             let (lw, lh) = (wd.size.0 as f32, wd.size.1 as f32);
-            shadow::frame(sh, (0.0, 0.0, lw, lh), draw::corner_now(22.0, lw, lh), k, shadow::look_in(&self.painter.colors));
+            let (b, r) = crate::finish::cast_box(wd.layer.wl_surface(), (0.0, 0.0, lw, lh), draw::corner_now(22.0, lw, lh));
+            shadow::frame(sh, b, r, k, shadow::look_in(&self.painter.colors));
         }
         // (pulled: its size and place go with the picture that has them)
         if wd.pull.is_some() {

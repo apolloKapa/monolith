@@ -1451,7 +1451,7 @@ impl Painter {
         // (words of the shell's own in the language picked: i18n.rs; never icons or emoji)
         let s = if k == 1 || k == 2 { std::borrow::Cow::Borrowed(s) } else { self.seen(crate::i18n::drawn(s)) };
         let (asc, desc) = self.line(px, k);
-        let base = (mid + (asc + desc) / 2.0).round();
+        let base = (mid + (asc + desc) / 2.0 + 0.5).floor();
         let (w, h) = (pm.width() as i32, pm.height() as i32);
         let cp = col.premultiply().to_color_u8();
         for ch in s.chars() {
@@ -1464,8 +1464,12 @@ impl Painter {
                 }
             }
             let Some((m, bmp)) = self.glyph_k(ch, px, k).map(|(m, b)| (*m, b.clone())) else { continue };
-            let gx = (x + m.xmin as f32).round() as i32;
-            let gy = (base - m.height as f32 - m.ymin as f32).round() as i32;
+            // (somewhere far out, by a setting gone wrong: not there, and the sums still work out)
+            // (half way between two pixels: always to the right one. round() goes away from nought, so
+            // a letter that began left of the picture (a part of a page drawn again) stood a pixel
+            // to the left of where the whole page had it)
+            let gx = (x + m.xmin as f32 + 0.5).floor().clamp(-1e6, 1e6) as i32;
+            let gy = (base - m.height as f32 - m.ymin as f32 + 0.5).floor().clamp(-1e6, 1e6) as i32;
             let data = pm.data_mut();
             for row in 0..m.height as i32 {
                 let y = gy + row;
@@ -2885,7 +2889,14 @@ pub fn no_fade() -> bool { blobs_on() || crate::finish::glass_moving() }
 /// every six hours: this small a number counts in steps, and after days of use what moves went in jerks
 pub fn clock_s() -> f32 { (clock() % 21_600.0) as f32 }
 /// the same, never from the start again: for how long ago something was
-pub fn clock() -> f64 { clock_start().elapsed().as_secs_f64() }
+pub fn clock() -> f64 {
+    #[cfg(test)]
+    if let Some(t) = CLOCK_AT.with(|c| c.get()) { return t; }
+    clock_start().elapsed().as_secs_f64()
+}
+#[cfg(test)]
+thread_local! { /// a test's own time, on its thread only
+    pub static CLOCK_AT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) }; }
 fn clock_start() -> std::time::Instant { static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); *T.get_or_init(std::time::Instant::now) }
 /// A mask in the shape `Painter::pill` gives a box (Roundness, the style's smoothing, Cyberpunk's
 /// cut corners), added to `m` (canvas pixels). Pictures cut with a fixed radius poked out past the
@@ -3146,6 +3157,29 @@ pub const OUT_BACK_BIG: [f32; 4] = [0.34, 2.2, 0.64, 1.0];
 
 /// Theme.ms: a length at the animation speed set (0: animations off, at once), in seconds
 pub fn ms(x: f32) -> f32 { let k = anim_speed(); if k > 0.0 { x / k / 1000.0 } else { 0.0 } }
+
+/// A colour on its way to another (a song's colour, when the next song's cover has another): asked
+/// where it is each time it's drawn. Its first colour is there at once
+#[derive(Clone, Copy)]
+pub struct Hue { from: Color, to: Color, t0: std::time::Instant, dur: f32 }
+impl Hue {
+    pub fn at(c: Color) -> Hue { Hue { from: c, to: c, t0: std::time::Instant::now(), dur: 0.0 } }
+    /// where it is now, and whether it's still on its way
+    pub fn now(&self) -> (Color, bool) {
+        let k = if self.dur <= 0.0 { 1.0 } else { (self.t0.elapsed().as_secs_f32() / self.dur).min(1.0) };
+        // (gently off and gently there: a colour that set off at full pace still read as a jump)
+        if k >= 1.0 { (self.to, false) } else { (lerp(self.from, self.to, k * k * (3.0 - 2.0 * k)), true) }
+    }
+    /// on its way to `to` from where it is now (`ms_` long at speed 1; there at once with animations off)
+    pub fn go(&mut self, to: Color, ms_: f32) {
+        if self.to == to { return; }
+        let from = self.now().0;
+        let on = animations_on() && !reduced_motion() && !still();
+        *self = Hue { from, to, t0: std::time::Instant::now(), dur: if on { ms(ms_) } else { 0.0 } };
+    }
+}
+/// how long a song's colours take to become the next song's (ms at speed 1)
+pub const HUE_MS: f32 = 700.0;
 
 /// Things that move by themselves, as the shell's `Behavior on …` did: every value that animates
 /// (a switch's knob, a hover's tint, a row rising in) is asked for by name each time it's drawn,

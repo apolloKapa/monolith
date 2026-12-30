@@ -173,7 +173,7 @@ impl Window {
     /// Returns a bounding box over this window and its children.
     pub fn bbox(&self) -> Rectangle<i32, Logical> {
         match &self.0.surface {
-            WindowSurface::Wayland(_) => *self.0.bbox.lock().unwrap(),
+            WindowSurface::Wayland(_) => *self.0.bbox.lock().unwrap_or_else(|e| e.into_inner()),
             #[cfg(feature = "xwayland")]
             WindowSurface::X11(s) => s.bbox(),
         }
@@ -323,7 +323,7 @@ impl Window {
     /// to correctly update the bounding box of this window.
     pub fn on_commit(&self) {
         if let Some(surface) = self.wl_surface() {
-            *self.0.bbox.lock().unwrap() = bbox_from_surface_tree(&surface, (0, 0));
+            *self.0.bbox.lock().unwrap_or_else(|e| e.into_inner()) = bbox_from_surface_tree(&surface, (0, 0));
         }
     }
 

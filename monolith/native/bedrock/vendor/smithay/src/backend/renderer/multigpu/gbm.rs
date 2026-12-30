@@ -218,6 +218,42 @@ impl<R: From<GlesRenderer> + Renderer<Error = GlesError>, A: AsFd + Clone + 'sta
     }
 }
 
+/// Bedrock: a card that lost its context (its memory full, a reset) draws again with a new renderer
+impl<R: From<GlesRenderer> + BorrowMut<GlesRenderer> + Renderer<Error = GlesError>, A: AsFd + Clone + 'static>
+    super::GpuManager<GbmGlesBackend<R, A>>
+{
+    /// Whether a card's context is lost: nothing drawn with it shows
+    pub fn lost(&mut self) -> bool {
+        self.devices.iter_mut().any(|d| {
+            let r: &mut GlesRenderer = d.renderer.borrow_mut();
+            r.context_lost()
+        })
+    }
+
+    /// Every card's renderer made anew. All of them or none: when one can't be made (no memory for it
+    /// yet) the old ones stay, to be tried again later. What was drawn or loaded with the old ones is
+    /// gone; what's kept by `context_id` loads again by itself
+    pub fn renew(&mut self) -> Result<(), Error> {
+        let mut fresh = Vec::with_capacity(self.devices.len());
+        for d in &self.devices {
+            let renderer = if let Some(factory) = self.api.factory.as_ref() {
+                factory(&d._display)?
+            } else {
+                let context = EGLContext::new_with_priority(&d._display, self.api.context_priority.unwrap_or_default())
+                    .map_err(Error::Egl)?;
+                unsafe { GlesRenderer::new(context).map_err(Error::Gl)? }
+            };
+            fresh.push(renderer);
+        }
+        super::RENEWED.fetch_add(1, Ordering::Relaxed);
+        self.dmabuf_cache.clear();
+        for (d, renderer) in self.devices.iter_mut().zip(fresh) {
+            d.renderer = renderer.into();
+        }
+        Ok(())
+    }
+}
+
 // TODO: Replace with specialization impl in multigpu/mod once possible
 impl<T: GraphicsApi, R: From<GlesRenderer> + Renderer<Error = GlesError>, A: AsFd + Clone + 'static>
     std::convert::From<GlesError> for MultiError<GbmGlesBackend<R, A>, T>

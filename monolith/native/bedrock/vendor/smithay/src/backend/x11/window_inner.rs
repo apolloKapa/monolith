@@ -234,7 +234,7 @@ impl WindowInner {
     }
 
     pub fn size(&self) -> Size<u16, Logical> {
-        *self.size.lock().unwrap()
+        *self.size.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn set_title(&self, title: &str) {
@@ -260,7 +260,7 @@ impl WindowInner {
 
     pub fn set_cursor_visible(&self, visible: bool) {
         if let Some(connection) = self.connection.upgrade() {
-            let mut state = self.cursor_state.lock().unwrap();
+            let mut state = self.cursor_state.lock().unwrap_or_else(|e| e.into_inner());
             let changed = state.visible != visible;
 
             if changed && state.inside_window {
@@ -272,7 +272,7 @@ impl WindowInner {
 
     pub fn cursor_enter(&self) {
         if let Some(connection) = self.connection.upgrade() {
-            let mut state = self.cursor_state.lock().unwrap();
+            let mut state = self.cursor_state.lock().unwrap_or_else(|e| e.into_inner());
             state.inside_window = true;
             self.update_cursor(&*connection, state.visible);
         }
@@ -280,7 +280,7 @@ impl WindowInner {
 
     pub fn cursor_leave(&self) {
         if let Some(connection) = self.connection.upgrade() {
-            let mut state = self.cursor_state.lock().unwrap();
+            let mut state = self.cursor_state.lock().unwrap_or_else(|e| e.into_inner());
             state.inside_window = false;
             self.update_cursor(&*connection, true);
         }

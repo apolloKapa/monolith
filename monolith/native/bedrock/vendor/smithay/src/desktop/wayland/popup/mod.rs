@@ -91,7 +91,7 @@ impl PopupKind {
                         .get::<XdgPopupSurfaceData>()
                         .unwrap()
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .current
                         .geometry
                 })

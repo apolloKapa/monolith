@@ -33,7 +33,10 @@ where
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, D>,
     ) {
-        let mut state = data.inner.lock().unwrap();
+        let mut state = data.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // Bedrock: places and sizes of billions went round to the other end of the numbers when
+        // they were put together
+        let near = |n: i32| n.clamp(-100_000, 100_000);
         match request {
             xdg_positioner::Request::SetSize { width, height } => {
                 if width < 1 || height < 1 {
@@ -42,7 +45,7 @@ where
                         "Invalid size for positioner.",
                     );
                 } else {
-                    state.rect_size = (width, height).into();
+                    state.rect_size = (near(width), near(height)).into();
                 }
             }
             xdg_positioner::Request::SetAnchorRect { x, y, width, height } => {
@@ -52,7 +55,7 @@ where
                         "Invalid size for positioner's anchor rectangle.",
                     );
                 } else {
-                    state.anchor_rect = Rectangle::new((x, y).into(), (width, height).into());
+                    state.anchor_rect = Rectangle::new((near(x), near(y)).into(), (near(width), near(height)).into());
                 }
             }
             xdg_positioner::Request::SetAnchor { anchor } => {
@@ -73,7 +76,7 @@ where
                 }
             }
             xdg_positioner::Request::SetOffset { x, y } => {
-                state.offset = (x, y).into();
+                state.offset = (near(x), near(y)).into();
             }
             xdg_positioner::Request::SetReactive => {
                 state.reactive = true;
@@ -82,7 +85,7 @@ where
                 parent_width,
                 parent_height,
             } => {
-                state.parent_size = Some((parent_width, parent_height).into());
+                state.parent_size = Some((near(parent_width).max(0), near(parent_height).max(0)).into());
             }
             xdg_positioner::Request::SetParentConfigure { serial } => {
                 state.parent_configure = Some(Serial::from(serial));

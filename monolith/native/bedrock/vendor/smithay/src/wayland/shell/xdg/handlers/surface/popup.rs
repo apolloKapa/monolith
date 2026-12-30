@@ -58,7 +58,7 @@ where
                     .unwrap()
                     .inner
                     .lock()
-                    .unwrap();
+                    .unwrap_or_else(|e| e.into_inner());
 
                 XdgShellHandler::reposition_request(state, handle, positioner_data, token);
             }
@@ -85,7 +85,7 @@ where
                     .get::<XdgPopupSurfaceData>()
                     .unwrap()
                     .lock()
-                    .unwrap() = Default::default();
+                    .unwrap_or_else(|e| e.into_inner()) = Default::default();
 
                 let mut guard = states.cached_state.get::<SurfaceCachedState>();
                 *guard.pending() = Default::default();

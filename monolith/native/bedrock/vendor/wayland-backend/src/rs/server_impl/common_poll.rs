@@ -52,7 +52,7 @@ impl<D> InnerBackend<D> {
     }
 
     pub fn flush(&self, client: Option<ClientId>) -> std::io::Result<()> {
-        self.state.lock().unwrap().flush(client)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).flush(client)
     }
 
     pub fn handle(&self) -> Handle {
@@ -60,7 +60,7 @@ impl<D> InnerBackend<D> {
     }
 
     pub fn poll_fd(&self) -> BorrowedFd<'_> {
-        let raw_fd = self.state.lock().unwrap().poll_fd.as_raw_fd();
+        let raw_fd = self.state.lock().unwrap_or_else(|e| e.into_inner()).poll_fd.as_raw_fd();
         // This allows the lifetime of the BorrowedFd to be tied to &self rather than the lock guard,
         // which is the real safety concern
         unsafe { BorrowedFd::borrow_raw(raw_fd) }
@@ -72,7 +72,7 @@ impl<D> InnerBackend<D> {
         client_id: InnerClientId,
     ) -> std::io::Result<usize> {
         let ret = self.dispatch_events_for(data, client_id);
-        let cleanup = self.state.lock().unwrap().cleanup();
+        let cleanup = self.state.lock().unwrap_or_else(|e| e.into_inner()).cleanup();
         cleanup(&self.handle(), data);
         ret
     }
@@ -99,7 +99,7 @@ impl<D> InnerBackend<D> {
                     dispatched += count;
                 }
             }
-            let cleanup = self.state.lock().unwrap().cleanup();
+            let cleanup = self.state.lock().unwrap_or_else(|e| e.into_inner()).cleanup();
             cleanup(&self.handle(), data);
         }
 
@@ -134,7 +134,7 @@ impl<D> InnerBackend<D> {
                     dispatched += count;
                 }
             }
-            let cleanup = self.state.lock().unwrap().cleanup();
+            let cleanup = self.state.lock().unwrap_or_else(|e| e.into_inner()).cleanup();
             cleanup(&self.handle(), data);
         }
 
@@ -148,7 +148,7 @@ impl<D> InnerBackend<D> {
     ) -> std::io::Result<usize> {
         let mut dispatched = 0;
         let handle = self.handle();
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             let action = {
                 let state = &mut *state;
@@ -269,7 +269,7 @@ impl<D> InnerBackend<D> {
                         );
                     }
                     // acquire the lock again and continue
-                    state = self.state.lock().unwrap();
+                    state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     if is_destructor {
                         if let Ok(client) = state.clients.get_client_mut(client_id.clone()) {
                             client.send_delete_id(object_id);
@@ -304,7 +304,7 @@ impl<D> InnerBackend<D> {
                     // so lets release and relock the state again, to avoid a deadlock
                     std::mem::drop(state);
                     std::mem::drop(object);
-                    state = self.state.lock().unwrap();
+                    state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 }
                 DispatchAction::Bind { object, client, global, handler } => {
                     // temporarily unlock the state Mutex while this request is dispatched
@@ -317,7 +317,7 @@ impl<D> InnerBackend<D> {
                         ObjectId { id: object.clone() },
                     );
                     // acquire the lock again and continue
-                    state = self.state.lock().unwrap();
+                    state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     if let Ok(client) = state.clients.get_client_mut(client.clone()) {
                         client.map.with(object.id, |obj| obj.data.user_data = child_data).unwrap();
                     }

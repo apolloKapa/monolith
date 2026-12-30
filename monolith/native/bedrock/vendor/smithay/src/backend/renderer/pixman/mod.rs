@@ -191,7 +191,7 @@ impl TextureAccessor<'_> {
     where
         F: for<'a> FnOnce(&'a mut Image<'static, 'static>) -> R,
     {
-        let mut image = self.image.lock().unwrap();
+        let mut image = self.image.lock().unwrap_or_else(|e| e.into_inner());
 
         #[cfg(feature = "wayland_frontend")]
         if let Some(buffer) = self.buffer.as_ref() {
@@ -247,20 +247,20 @@ impl PixmanTexture {
 
 impl Texture for PixmanTexture {
     fn width(&self) -> u32 {
-        self.0 .0.image.lock().unwrap().width() as u32
+        self.0 .0.image.lock().unwrap_or_else(|e| e.into_inner()).width() as u32
     }
 
     fn height(&self) -> u32 {
-        self.0 .0.image.lock().unwrap().height() as u32
+        self.0 .0.image.lock().unwrap_or_else(|e| e.into_inner()).height() as u32
     }
 
     fn size(&self) -> Size<i32, BufferCoords> {
-        let lock = self.0 .0.image.lock().unwrap();
+        let lock = self.0 .0.image.lock().unwrap_or_else(|e| e.into_inner());
         Size::from((lock.width() as i32, lock.height() as i32))
     }
 
     fn format(&self) -> Option<DrmFourcc> {
-        DrmFourcc::try_from(self.0 .0.image.lock().unwrap().format()).ok()
+        DrmFourcc::try_from(self.0 .0.image.lock().unwrap_or_else(|e| e.into_inner()).format()).ok()
     }
 }
 
@@ -289,7 +289,7 @@ impl PixmanFrame<'_, '_> {
         let mut binding;
         let target_image = match &mut self.target.0 {
             PixmanTargetInternal::Dmabuf { image, .. } => {
-                binding = image.0.image.lock().unwrap();
+                binding = image.0.image.lock().unwrap_or_else(|e| e.into_inner());
                 &mut *binding
             }
             PixmanTargetInternal::Image(b) => b,
@@ -400,7 +400,7 @@ impl Frame for PixmanFrame<'_, '_> {
         let mut binding;
         let target_image = match &mut self.target.0 {
             PixmanTargetInternal::Dmabuf { image, .. } => {
-                binding = image.0.image.lock().unwrap();
+                binding = image.0.image.lock().unwrap_or_else(|e| e.into_inner());
                 &mut *binding
             }
             PixmanTargetInternal::Image(b) => b,
@@ -933,7 +933,7 @@ impl ImportMem for PixmanRenderer {
             return Err(PixmanError::ImportFailed);
         }
 
-        let mut image = texture.0 .0.image.lock().unwrap();
+        let mut image = texture.0 .0.image.lock().unwrap_or_else(|e| e.into_inner());
         let stride = image.stride();
         let expected_len = stride * image.height();
 
@@ -1020,7 +1020,7 @@ impl ExportMem for PixmanRenderer {
         let target_image = match &target.0 {
             PixmanTargetInternal::Dmabuf { dmabuf, image } => {
                 dmabuf.sync_plane(0, DmabufSyncFlags::START | DmabufSyncFlags::READ)?;
-                binding = image.0.image.lock().unwrap();
+                binding = image.0.image.lock().unwrap_or_else(|e| e.into_inner());
                 &*binding
             }
             PixmanTargetInternal::Image(b) => *b,

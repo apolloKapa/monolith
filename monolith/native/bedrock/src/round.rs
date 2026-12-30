@@ -222,6 +222,7 @@ uniform vec4 shape;      // its corner, the continuous corner's reach and power,
 uniform vec4 how;        // how much it is glass, the frost (pixels), 1 when its edge bends, how vivid
 uniform vec4 shade;      // the tint and how much of it
 uniform vec2 keep;       // the brightness it's held under (dark: y) or over (light), 0 none; 1 when dark
+uniform vec4 ear;        // the curves joining it to the screen's edge: size, their row from its top, 1 hanging from it (else -1); or (w) which of its corners is cut out round: 1 top left, 2 top right, 3 bottom left, 4 bottom right
 
 float box(vec2 p, vec2 hh, float r, float e, float n) {
     if (n > 2.05) {
@@ -262,6 +263,9 @@ vec3 lean(float u, float v, float r, float m) {
 float lin(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
 float unlin(float c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }
 
+// the picture there, at the screen's edge no further than it goes (it came round from the other side)
+vec3 seen(vec2 at) { return texture2D(tex, clamp(at, 0.5 / tex_size, 1.0 - 0.5 / tex_size)).rgb; }
+
 void main() {
     float s = max(shape.w, 0.01);
     float k = how.x;
@@ -271,13 +275,34 @@ void main() {
     float m = min(hh.x, hh.y);
     float r = min(shape.x, m);
     float cover = clamp(0.5 - box(p, hh, r, shape.y, shape.z) * s, 0.0, 1.0);
+    // (beside its ears it goes on past its side, less the further from the edge they join it to)
+    float wide = 0.0;
+    if (ear.x > 0.0) {
+        float down = (p.y + hh.y - ear.y) * ear.z;
+        float out_x = abs(p.x) - hh.x;
+        if (down < ear.x && out_x > -1.0) {
+            float dn = max(down, 0.0);
+            wide = ear.x - sqrt(max(ear.x * ear.x - (ear.x - dn) * (ear.x - dn), 0.0));
+            if (out_x <= 0.0) cover = 1.0;
+            else cover = out_x < ear.x ? clamp(0.5 + (length(vec2(ear.x - out_x, ear.x - dn)) - ear.x) * s, 0.0, 1.0) : 0.0;
+        } else if (down < ear.x) {
+            float dn = max(down, 0.0);
+            wide = ear.x - sqrt(max(ear.x * ear.x - (ear.x - dn) * (ear.x - dn), 0.0));
+        }
+    }
+    if (ear.w > 0.5) {
+        vec2 o = vec2(ear.w > 1.5 && ear.w < 2.5 || ear.w > 3.5 ? hh.x : -hh.x, ear.w > 2.5 ? hh.y : -hh.y);
+        vec2 q = (p - o) / (2.0 * hh);
+        float f = max(length(q), 0.001);
+        cover *= clamp(0.5 + (f - 1.0) * f / max(length(q / (2.0 * hh)), 0.0001) * s, 0.0, 1.0);
+    }
     if (cover <= 0.0) { gl_FragColor = vec4(0.0); return; }
     vec4 plain = texture2D(tex, v_coords);
     vec2 off = vec2(0.0);
     vec2 split = vec2(0.0);
     if (how.z > 0.5) {
         float zr = clamp(m * 0.8, 8.0, 34.0);
-        vec3 ln = lean(hh.x - abs(p.x), hh.y - abs(p.y), r, m);
+        vec3 ln = lean(hh.x + wide - abs(p.x), hh.y - abs(p.y), r, m);
         float d = ln.x;
         if (d < zr) {
             vec2 n = ln.yz * vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
@@ -295,7 +320,7 @@ void main() {
     float far = how.y * k;
     vec3 col;
     if (far < 0.6) {
-        col = vec3(texture2D(tex, base + sp).r, texture2D(tex, base).g, texture2D(tex, base - sp).b);
+        col = vec3(seen(base + sp).r, seen(base).g, seen(base - sp).b);
     } else {
         float taps = clamp(floor(10.0 + far * 2.5), 12.0, 48.0);
         float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -309,8 +334,8 @@ void main() {
             float a = f * 2.3999632 + turn;
             float w = exp(-2.5 * rr * rr);
             vec2 o = base + vec2(cos(a), sin(a)) * (rr * far) * px;
-            vec3 c = texture2D(tex, o).rgb;
-            if (prism) { c.r = texture2D(tex, o + sp).r; c.b = texture2D(tex, o - sp).b; }
+            vec3 c = seen(o);
+            if (prism) { c.r = seen(o + sp).r; c.b = seen(o - sp).b; }
             acc += c * w;
             sum += w;
         }
@@ -408,6 +433,7 @@ fn prepare_gles(r: &mut GlesRenderer) {
         UniformName::new("how", UniformType::_4f),
         UniformName::new("shade", UniformType::_4f),
         UniformName::new("keep", UniformType::_2f),
+        UniformName::new("ear", UniformType::_4f),
     ];
     let l = match r.compile_custom_texture_shader(LENS, &names) {
         Ok(l) => Some(l),

@@ -93,6 +93,7 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
     fn new_override_redirect_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
 
     fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        let _slow = crate::slow::span("an X11 window opened");
         let _ = window.set_mapped(true);
         // (asked for fullscreen before it showed (_NET_WM_STATE set before the map, as most games
         // and Wine do): fullscreen as it comes. It came up as a small floating window. What it

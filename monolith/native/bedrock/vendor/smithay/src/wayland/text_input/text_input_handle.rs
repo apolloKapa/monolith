@@ -72,7 +72,7 @@ pub struct TextInputHandle {
 
 impl TextInputHandle {
     pub(super) fn add_instance(&self, instance: &ZwpTextInputV3) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.instances.push(Instance {
             instance: instance.clone(),
             serial: 0,
@@ -84,7 +84,7 @@ impl TextInputHandle {
         if let Some(instance) = self
             .inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .instances
             .iter_mut()
             .find(|instance| instance.instance == *text_input)
@@ -95,20 +95,20 @@ impl TextInputHandle {
 
     /// Return the currently focused surface.
     pub fn focus(&self) -> Option<WlSurface> {
-        self.inner.lock().unwrap().focus.clone()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).focus.clone()
     }
 
     /// Advance the focus for the client to `surface`.
     ///
     /// This doesn't send any 'enter' or 'leave' events.
     pub fn set_focus(&self, surface: Option<WlSurface>) {
-        self.inner.lock().unwrap().focus = surface;
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).focus = surface;
     }
 
     /// Send `leave` on the text-input instance for the currently focused
     /// surface.
     pub fn leave(&self) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         // Leaving clears the active text input.
         inner.active_text_input_id = None;
         // NOTE: we implement it in a symmetrical way with `enter`.
@@ -120,7 +120,7 @@ impl TextInputHandle {
     /// Send `enter` on the text-input instance for the currently focused
     /// surface.
     pub fn enter(&self) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         // NOTE: protocol states that if we have multiple text inputs enabled, `enter` must
         // be send for each of them.
         inner.with_focused_client_all_text_inputs(|text_input, focus, _| {
@@ -131,7 +131,7 @@ impl TextInputHandle {
     /// The `discard_state` is used when the input-method signaled that
     /// the state should be discarded and wrong serial sent.
     pub fn done(&self, discard_state: bool) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.with_active_text_input(|text_input, _, serial| {
             if discard_state {
                 debug!("discarding text-input state due to serial");
@@ -148,7 +148,7 @@ impl TextInputHandle {
     where
         F: FnMut(&ZwpTextInputV3, &WlSurface),
     {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.with_focused_client_all_text_inputs(|ti, surface, _| {
             f(ti, surface);
         });
@@ -159,7 +159,7 @@ impl TextInputHandle {
     where
         F: FnMut(&ZwpTextInputV3, &WlSurface),
     {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.with_active_text_input(|ti, surface, _| {
             f(ti, surface);
         });
@@ -171,7 +171,7 @@ impl TextInputHandle {
     where
         F: FnMut(u32),
     {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut should_default = true;
         inner.with_active_text_input(|_, _, serial| {
             should_default = false;
@@ -224,7 +224,7 @@ where
             }
         };
 
-        let mut guard = data.handle.inner.lock().unwrap();
+        let mut guard = data.handle.inner.lock().unwrap_or_else(|e| e.into_inner());
         let pending_state = match guard.instances.iter_mut().find_map(|instance| {
             if instance.instance == *resource {
                 Some(&mut instance.pending_state)
@@ -257,7 +257,7 @@ where
                 pending_state.content_type = hint.into_result().ok().zip(purpose.into_result().ok());
             }
             zwp_text_input_v3::Request::SetCursorRectangle { x, y, width, height } => {
-                pending_state.cursor_rectangle = Some(Rectangle::new((x, y).into(), (width, height).into()));
+                pending_state.cursor_rectangle = Some(Rectangle::new((x, y).into(), (width.max(0), height.max(0)).into()));
             }
             zwp_text_input_v3::Request::Commit => {
                 let mut new_state = mem::take(pending_state);
@@ -331,7 +331,7 @@ where
     fn destroyed(state: &mut D, _client: ClientId, text_input: &ZwpTextInputV3, data: &TextInputUserData) {
         let destroyed_id = text_input.id();
         let deactivate_im = {
-            let mut inner = data.handle.inner.lock().unwrap();
+            let mut inner = data.handle.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.instances.retain(|inst| inst.instance.id() != destroyed_id);
             // (Bedrock: gone while in use: the app's others may be used)
             if inner.active_text_input_id.as_ref() == Some(&destroyed_id) {

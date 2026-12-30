@@ -45,7 +45,7 @@ where
                 let serial = Serial::from(serial);
                 let configure = compositor::with_states(&surface, |states| {
                     let surface_data = states.data_map.get::<Mutex<LockSurfaceAttributes>>();
-                    surface_data.unwrap().lock().unwrap().ack_configure(serial)
+                    surface_data.unwrap().lock().unwrap_or_else(|e| e.into_inner()).ack_configure(serial)
                 });
 
                 match configure {
@@ -166,7 +166,7 @@ impl LockSurface {
         compositor::with_states(&self.surface, |states| {
             // Get surface attributes.
             let attributes = states.data_map.get::<Mutex<LockSurfaceAttributes>>();
-            let mut attributes = attributes.unwrap().lock().unwrap();
+            let mut attributes = attributes.unwrap().lock().unwrap_or_else(|e| e.into_inner());
 
             // Create our new configure event.
             let pending = match self.get_pending_state(&mut attributes) {
@@ -200,7 +200,7 @@ impl LockSurface {
     {
         compositor::with_states(&self.surface, |states| {
             let attributes = states.data_map.get::<Mutex<LockSurfaceAttributes>>();
-            let mut attributes = attributes.unwrap().lock().unwrap();
+            let mut attributes = attributes.unwrap().lock().unwrap_or_else(|e| e.into_inner());
 
             // Ensure pending state is initialized.
             let current = attributes.current;
@@ -219,7 +219,7 @@ impl LockSurface {
                 .get::<Mutex<LockSurfaceAttributes>>()
                 .unwrap()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .current
         })
     }

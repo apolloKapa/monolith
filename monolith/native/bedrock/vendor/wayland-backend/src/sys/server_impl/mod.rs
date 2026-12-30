@@ -375,7 +375,7 @@ impl<D> InnerBackend<D> {
     }
 
     pub fn flush(&mut self, client: Option<ClientId>) -> std::io::Result<()> {
-        self.state.lock().unwrap().flush(client)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).flush(client)
     }
 
     pub fn handle(&self) -> Handle {
@@ -412,7 +412,7 @@ impl<D> InnerBackend<D> {
         });
 
         let pending_destructors =
-            std::mem::take(&mut self.state.lock().unwrap().pending_destructors);
+            std::mem::take(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()).pending_destructors);
         for (object, client_id, object_id) in pending_destructors {
             let handle = self.handle();
             object.clone().destroyed(&handle, data, client_id, object_id);
@@ -487,7 +487,7 @@ impl InnerHandle {
     }
 
     pub fn object_info(&self, id: InnerObjectId) -> Result<ObjectInfo, InvalidId> {
-        self.state.lock().unwrap().object_info(id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).object_info(id)
     }
 
     pub fn insert_client(
@@ -495,23 +495,23 @@ impl InnerHandle {
         stream: UnixStream,
         data: Arc<dyn ClientData>,
     ) -> std::io::Result<InnerClientId> {
-        self.state.lock().unwrap().insert_client(stream, data)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).insert_client(stream, data)
     }
 
     pub fn get_client(&self, id: InnerObjectId) -> Result<ClientId, InvalidId> {
-        self.state.lock().unwrap().get_client(id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).get_client(id)
     }
 
     pub fn get_client_data(&self, id: InnerClientId) -> Result<Arc<dyn ClientData>, InvalidId> {
-        self.state.lock().unwrap().get_client_data(id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).get_client_data(id)
     }
 
     pub fn get_client_credentials(&self, id: InnerClientId) -> Result<Credentials, InvalidId> {
-        self.state.lock().unwrap().get_client_credentials(id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).get_client_credentials(id)
     }
 
     pub fn with_all_clients(&self, mut f: impl FnMut(ClientId)) {
-        self.state.lock().unwrap().with_all_clients(&mut f)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).with_all_clients(&mut f)
     }
 
     pub fn with_all_objects_for(
@@ -519,7 +519,7 @@ impl InnerHandle {
         client_id: InnerClientId,
         mut f: impl FnMut(ObjectId),
     ) -> Result<(), InvalidId> {
-        self.state.lock().unwrap().with_all_objects_for(client_id, &mut f)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).with_all_objects_for(client_id, &mut f)
     }
 
     pub fn object_for_protocol_id(
@@ -528,7 +528,7 @@ impl InnerHandle {
         interface: &'static Interface,
         protocol_id: u32,
     ) -> Result<ObjectId, InvalidId> {
-        self.state.lock().unwrap().object_for_protocol_id(client_id, interface, protocol_id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).object_for_protocol_id(client_id, interface, protocol_id)
     }
 
     pub fn create_object<D: 'static>(
@@ -538,7 +538,7 @@ impl InnerHandle {
         version: u32,
         data: Arc<dyn ObjectData<D>>,
     ) -> Result<ObjectId, InvalidId> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Keep this guard alive while the code is run to protect the C state
         let _state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
@@ -566,7 +566,7 @@ impl InnerHandle {
     }
 
     pub fn destroy_object<D: 'static>(&self, id: &ObjectId) -> Result<(), InvalidId> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Keep this guard alive while the code is run to protect the C state
         let state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
@@ -595,14 +595,14 @@ impl InnerHandle {
     }
 
     pub fn send_event(&self, msg: Message<ObjectId, RawFd>) -> Result<(), InvalidId> {
-        self.state.lock().unwrap().send_event(msg)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).send_event(msg)
     }
 
     pub fn get_object_data<D: 'static>(
         &self,
         id: InnerObjectId,
     ) -> Result<Arc<dyn ObjectData<D>>, InvalidId> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Keep this guard alive while the code is run to protect the C state
         let _state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
@@ -639,7 +639,7 @@ impl InnerHandle {
         &self,
         id: InnerObjectId,
     ) -> Result<Arc<dyn std::any::Any + Send + Sync>, InvalidId> {
-        self.state.lock().unwrap().get_object_data_any(id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).get_object_data_any(id)
     }
 
     pub fn set_object_data<D: 'static>(
@@ -647,7 +647,7 @@ impl InnerHandle {
         id: InnerObjectId,
         data: Arc<dyn ObjectData<D>>,
     ) -> Result<(), InvalidId> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Keep this guard alive while the code is run to protect the C state
         let _state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
@@ -683,11 +683,11 @@ impl InnerHandle {
     }
 
     pub fn post_error(&self, object_id: InnerObjectId, error_code: u32, message: CString) {
-        self.state.lock().unwrap().post_error(object_id, error_code, message)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).post_error(object_id, error_code, message)
     }
 
     pub fn kill_client(&self, client_id: InnerClientId, reason: DisconnectReason) {
-        self.state.lock().unwrap().kill_client(client_id, reason)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).kill_client(client_id, reason)
     }
 
     pub fn create_global<D: 'static>(
@@ -697,7 +697,7 @@ impl InnerHandle {
         handler: Arc<dyn GlobalHandler<D>>,
     ) -> InnerGlobalId {
         let display = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let state = (&mut *state as &mut dyn ErasedState)
                 .downcast_mut::<State<D>>()
                 .expect("Wrong type parameter passed to Handle::create_global().");
@@ -742,7 +742,7 @@ impl InnerHandle {
             (*udata).ptr = ret;
         }
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
             .expect("Wrong type parameter passed to Handle::create_global().");
@@ -755,7 +755,7 @@ impl InnerHandle {
     pub fn disable_global<D: 'static>(&self, id: InnerGlobalId) {
         // check that `D` is correct
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let _state = (&mut *state as &mut dyn ErasedState)
                 .downcast_mut::<State<D>>()
                 .expect("Wrong type parameter passed to Handle::disable_global().");
@@ -784,7 +784,7 @@ impl InnerHandle {
 
     pub fn remove_global<D: 'static>(&self, id: InnerGlobalId) {
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let state = (&mut *state as &mut dyn ErasedState)
                 .downcast_mut::<State<D>>()
                 .expect("Wrong type parameter passed to Handle::remove_global().");
@@ -807,12 +807,12 @@ impl InnerHandle {
     }
 
     pub fn global_info(&self, id: InnerGlobalId) -> Result<GlobalInfo, InvalidId> {
-        self.state.lock().unwrap().global_info(id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).global_info(id)
     }
 
     #[cfg(feature = "libwayland_server_1_22")]
     pub fn global_name(&self, global: InnerGlobalId, client: InnerClientId) -> Option<u32> {
-        self.state.lock().unwrap().global_name(global, client)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).global_name(global, client)
     }
 
     /// Returns the handler which manages the visibility and notifies when a client has bound the global.
@@ -820,7 +820,7 @@ impl InnerHandle {
         &self,
         id: InnerGlobalId,
     ) -> Result<Arc<dyn GlobalHandler<D>>, InvalidId> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Keep this guard alive while the code is run to protect the C state
         let _state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
@@ -838,7 +838,7 @@ impl InnerHandle {
     }
 
     pub fn flush(&mut self, client: Option<ClientId>) -> std::io::Result<()> {
-        self.state.lock().unwrap().flush(client)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).flush(client)
     }
 
     #[cfg(feature = "libwayland_server_1_23")]
@@ -855,11 +855,11 @@ impl InnerHandle {
 
     #[cfg(feature = "libwayland_server_1_23")]
     pub fn set_client_max_buffer_size(&self, client: InnerClientId, max_buffer_size: usize) {
-        self.state.lock().unwrap().set_client_max_buffer_size(client, max_buffer_size)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).set_client_max_buffer_size(client, max_buffer_size)
     }
 
     pub fn display_ptr(&self) -> *mut wl_display {
-        self.state.lock().unwrap().display_ptr()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).display_ptr()
     }
 }
 
@@ -1401,6 +1401,52 @@ unsafe fn client_user_data(client: *mut wl_client) -> Option<*mut ClientUserData
     }
 }
 
+// Bedrock: a panic in what handles one app's request (Bedrock's code or smithay's) ended the whole
+// session, every open app with it: a panic can't pass through the C library that called us, so the
+// program was stopped there and then. It's caught here instead: the panic is in the log as before,
+// with a line saying what it came in, the one app is told the compositor met an error and is
+// closed, and the session goes on. So many one after another that something lasting must be
+// broken (a lock left poisoned): Bedrock stops, as it did at the first.
+fn contained<R>(what: &str, f: impl FnOnce() -> R) -> Option<R> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => Some(r),
+        Err(_) => {
+            caught(what);
+            None
+        }
+    }
+}
+
+/// how many caught panics in how many seconds are too many
+const TOO_MANY: (usize, u64) = (5, 30);
+
+fn caught(what: &str) {
+    static WHEN: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
+    let mut when = WHEN.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    when.retain(|t| now.duration_since(*t).as_secs() < TOO_MANY.1);
+    when.push(now);
+    if too_many(when.len()) {
+        eprintln!("bedrock: {} panics within {} s, the last one in {what}: Bedrock stops", when.len(), TOO_MANY.1);
+        std::process::abort();
+    }
+    eprintln!("bedrock: that panic came in {what}: a bug in Bedrock. Only the app it was for is closed, the session goes on (please report the lines above)");
+}
+
+fn too_many(n: usize) -> bool {
+    n >= TOO_MANY.0
+}
+
+/// the app that a caught panic was for: told, and closed by the library after this request
+unsafe fn refuse(resource: *mut wl_resource, client_id: &InnerClientId) {
+    if !client_id.alive.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let msg = CString::new("the compositor met an error of its own while handling this request (a bug in Bedrock, see its log)").unwrap_or_default();
+    // (3: wl_display's "implementation" error)
+    ffi_dispatch!(wayland_server_handle(), wl_resource_post_error, resource, 3, msg.as_ptr());
+}
+
 unsafe extern "C" fn client_destroy_notify(listener: *mut wl_listener, client_ptr: *mut c_void) {
     // Safety: if this function is invoked by libwayland its arguments must be valid
     let data = unsafe {
@@ -1412,12 +1458,11 @@ unsafe extern "C" fn client_destroy_notify(listener: *mut wl_listener, client_pt
     // only notify the killing if it was not already
     if data.alive.load(Ordering::Acquire) {
         data.alive.store(false, Ordering::Release);
-        data.data.disconnected(
-            ClientId {
-                id: InnerClientId { ptr: client_ptr as *mut wl_client, alive: data.alive.clone() },
-            },
-            DisconnectReason::ConnectionClosed,
-        );
+        let id = ClientId {
+            id: InnerClientId { ptr: client_ptr as *mut wl_client, alive: data.alive.clone() },
+        };
+        // (Bedrock: see `contained`)
+        contained("an app's leaving", || data.data.disconnected(id, DisconnectReason::ConnectionClosed));
     }
 }
 
@@ -1434,6 +1479,9 @@ unsafe extern "C" fn global_bind<D: 'static>(
 
     // Safety: libwayland invoked us with a valid wl_client
     let client_id = match unsafe { client_id_from_ptr(client) } {
+        // (Bedrock: a client told of its error outside its own turn still gets one more request
+        // read, and when that one was a bind the session ended)
+        Some(id) if !id.alive.load(Ordering::Acquire) => return,
         Some(id) => id,
         None => return,
     };
@@ -1455,15 +1503,22 @@ unsafe extern "C" fn global_bind<D: 'static>(
         );
         // Safety: resource was just created, it must be valid
         let (object_id, udata) = unsafe { init_resource(resource, global_udata.interface, None) };
-        let obj_data = global_udata.handler.clone().bind(
-            &Handle { handle: InnerHandle { state: state_arc.clone() } },
-            data,
-            ClientId { id: client_id },
-            GlobalId { id: global_id },
-            ObjectId { id: object_id },
-        );
-        // Safety: udata was just created, it is valid
-        unsafe { (*udata).data = obj_data };
+        // (Bedrock: see `contained`)
+        let whose = client_id.clone();
+        let obj_data = contained("an app's first words to a part of the desktop (bind)", || {
+            global_udata.handler.clone().bind(
+                &Handle { handle: InnerHandle { state: state_arc.clone() } },
+                data,
+                ClientId { id: client_id },
+                GlobalId { id: global_id },
+                ObjectId { id: object_id },
+            )
+        });
+        match obj_data {
+            // Safety: udata was just created, it is valid
+            Some(obj_data) => unsafe { (*udata).data = obj_data },
+            None => unsafe { refuse(resource, &whose) },
+        }
     })
 }
 
@@ -1482,7 +1537,7 @@ unsafe extern "C" fn global_filter<D: 'static>(
 
     // Safety: skip processing globals that do not belong to us
     let is_known_global = HANDLE.with(|(state_arc, _)| {
-        let guard = state_arc.lock().unwrap();
+        let guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
         guard.is_known_global(global)
     });
     if !is_known_global {
@@ -1648,16 +1703,24 @@ unsafe extern "C" fn resource_dispatcher<D: 'static>(
     // Safety: the client ptr is valid and provided by libwayland
     let client_id = unsafe { client_id_from_ptr(client) }.unwrap();
 
-    let ret = HANDLE.with(|&(ref state_arc, data_ptr)| {
-        // Safety: the data pointer has been set by outside code and is valid
-        let data = unsafe { &mut *(data_ptr as *mut D) };
-        udata.data.clone().request(
-            &Handle { handle: InnerHandle { state: state_arc.clone() } },
-            data,
-            ClientId { id: client_id.clone() },
-            Message { sender_id: object_id.clone(), opcode: opcode as u16, args: parsed_args },
-        )
+    // (Bedrock: see `contained`. What the request was to make stays empty: it goes with the app)
+    let ret = contained("an app's request", || {
+        HANDLE.with(|&(ref state_arc, data_ptr)| {
+            // Safety: the data pointer has been set by outside code and is valid
+            let data = unsafe { &mut *(data_ptr as *mut D) };
+            udata.data.clone().request(
+                &Handle { handle: InnerHandle { state: state_arc.clone() } },
+                data,
+                ClientId { id: client_id.clone() },
+                Message { sender_id: object_id.clone(), opcode: opcode as u16, args: parsed_args },
+            )
+        })
     });
+    let Some(ret) = ret else {
+        eprintln!("bedrock: (the request was {}.{})", interface.name, message_desc.name);
+        unsafe { refuse(resource, &client_id) };
+        return 0;
+    };
 
     if message_desc.is_destructor {
         ffi_dispatch!(wayland_server_handle(), wl_resource_destroy, resource);
@@ -1704,12 +1767,15 @@ unsafe extern "C" fn resource_destructor<D: 'static>(resource: *mut wl_resource)
         HANDLE.with(|&(ref state_arc, data_ptr)| {
             // Safety: the data pointer have been set by outside code and are valid
             let data = unsafe { &mut *(data_ptr as *mut D) };
-            udata.data.destroyed(
-                &Handle { handle: InnerHandle { state: state_arc.clone() } },
-                data,
-                ClientId { id: client_id },
-                ObjectId { id: object_id },
-            );
+            // (Bedrock: see `contained`)
+            contained("the clearing up of something an app had", || {
+                udata.data.destroyed(
+                    &Handle { handle: InnerHandle { state: state_arc.clone() } },
+                    data,
+                    ClientId { id: client_id },
+                    ObjectId { id: object_id },
+                )
+            });
         });
     } else {
         PENDING_DESTRUCTORS.with(|&pending_ptr| {

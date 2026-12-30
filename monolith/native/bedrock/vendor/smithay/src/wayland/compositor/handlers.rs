@@ -29,6 +29,22 @@ use super::{
 
 use tracing::trace;
 
+/// Bedrock: "all of it" is often said as a box two billion wide. Turned with a turned picture, its
+/// edges could go round to the other end of the numbers. The same box, its edges no farther out
+/// than any window can be
+fn within<Kind>(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Kind> {
+    const FAR: i32 = 1 << 24;
+    let edge = |n: i32| n.clamp(-FAR, FAR);
+    let (x0, y0) = (edge(x), edge(y));
+    let (x1, y1) = (edge(x.saturating_add(w)), edge(y.saturating_add(h)));
+    Rectangle::new((x0, y0).into(), ((x1 - x0).max(0), (y1 - y0).max(0)).into())
+}
+
+/// (a place, no farther than a window can be)
+fn near(n: i32) -> i32 {
+    n.clamp(-100_000, 100_000)
+}
+
 /*
  * wl_compositor
  */
@@ -174,7 +190,7 @@ where
     ) {
         match request {
             wl_surface::Request::Attach { buffer, x, y } => {
-                let offset: Point<i32, Client> = (x, y).into();
+                let offset: Point<i32, Client> = (near(x), near(y)).into();
                 let offset = (x != 0 || y != 0).then_some(offset);
 
                 // If version predates 5 just use the offset
@@ -211,6 +227,11 @@ where
                 });
             }
             wl_surface::Request::Damage { x, y, width, height } => {
+                // Bedrock: as damage_buffer below
+                if width < 0 || height < 0 {
+                    return;
+                }
+
                 let client_scale = state.client_compositor_state(client).client_scale();
                 PrivateSurfaceData::with_states(surface, |states| {
                     states
@@ -219,7 +240,7 @@ where
                         .pending()
                         .damage
                         .push(Damage::Surface(
-                            Rectangle::<i32, Client>::new((x, y).into(), (width, height).into())
+                            within::<Client>(x, y, width, height)
                                 .to_f64()
                                 .to_logical(client_scale)
                                 .to_i32_round(),
@@ -241,7 +262,7 @@ where
             wl_surface::Request::SetOpaqueRegion { region } => {
                 let attributes = region.map(|r| {
                     let attributes_mutex = &r.data::<RegionUserData>().unwrap().inner;
-                    attributes_mutex.lock().unwrap().clone()
+                    attributes_mutex.lock().unwrap_or_else(|e| e.into_inner()).clone()
                 });
                 PrivateSurfaceData::with_states(surface, |states| {
                     states
@@ -254,7 +275,7 @@ where
             wl_surface::Request::SetInputRegion { region } => {
                 let attributes = region.map(|r| {
                     let attributes_mutex = &r.data::<RegionUserData>().unwrap().inner;
-                    attributes_mutex.lock().unwrap().clone()
+                    attributes_mutex.lock().unwrap_or_else(|e| e.into_inner()).clone()
                 });
                 PrivateSurfaceData::with_states(surface, |states| {
                     states
@@ -296,7 +317,8 @@ where
                             .cached_state
                             .get::<SurfaceAttributes>()
                             .pending()
-                            .buffer_scale = scale;
+                            // (Bedrock: a scale past this is no scale)
+                            .buffer_scale = scale.min(64);
                     });
                 } else {
                     surface.post_error(wl_surface::Error::InvalidScale, "Scale must be positive");
@@ -313,10 +335,7 @@ where
                         .get::<SurfaceAttributes>()
                         .pending()
                         .damage
-                        .push(Damage::Buffer(Rectangle::new(
-                            (x, y).into(),
-                            (width, height).into(),
-                        )))
+                        .push(Damage::Buffer(within(x, y, width, height)))
                 });
             }
             wl_surface::Request::Offset { x, y } => {
@@ -327,7 +346,7 @@ where
                         .get::<SurfaceAttributes>()
                         .pending()
                         .buffer_delta = Some(
-                        Point::<i32, Client>::from((x, y))
+                        Point::<i32, Client>::from((near(x), near(y)))
                             .to_f64()
                             .to_logical(client_scale)
                             .to_i32_round(),
@@ -393,20 +412,22 @@ where
         _dhandle: &DisplayHandle,
         _init: &mut wayland_server::DataInit<'_, D>,
     ) {
-        let mut guard = data.inner.lock().unwrap();
+        let mut guard = data.inner.lock().unwrap_or_else(|e| e.into_inner());
         let client_scale = state.client_compositor_state(client).client_scale();
 
         match request {
             wl_region::Request::Add { x, y, width, height } => guard.rects.push((
                 RectangleKind::Add,
-                Rectangle::<i32, Client>::new((x, y).into(), (width, height).into())
+                // (Bedrock: less than nothing is nothing)
+                within::<Client>(x, y, width, height)
                     .to_f64()
                     .to_logical(client_scale)
                     .to_i32_round(),
             )),
             wl_region::Request::Subtract { x, y, width, height } => guard.rects.push((
                 RectangleKind::Subtract,
-                Rectangle::<i32, Client>::new((x, y).into(), (width, height).into())
+                // (Bedrock: less than nothing is nothing)
+                within::<Client>(x, y, width, height)
                     .to_f64()
                     .to_logical(client_scale)
                     .to_i32_round(),
@@ -584,7 +605,7 @@ where
                         .cached_state
                         .get::<SubsurfaceCachedState>()
                         .pending()
-                        .location = Point::<i32, Client>::from((x, y))
+                        .location = Point::<i32, Client>::from((near(x), near(y)))
                         .to_f64()
                         .to_logical(client_scale)
                         .to_i32_round();

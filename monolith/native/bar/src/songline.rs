@@ -29,6 +29,13 @@ pub const DOWN: f32 = 1.8;
 const BACK: f32 = 0.55;
 /// how far ahead of the song its line was shown as it went back (a part of the line), and when
 static AHEAD: Mutex<[(f32, f64); 2]> = Mutex::new([(0.0, -9.0); 2]);
+/// a song started over: its record is wound back a turn in this long, then plays on (s)
+const WIND: f64 = 1.0;
+/// how far each record has been wound back: up to `since` (turns, and how fast it went then, turns
+/// a second), and how far it's to come from there
+#[derive(Clone, Copy)]
+struct Wound { at: f64, speed: f64, by: f64, since: f64 }
+static WOUND: Mutex<[Wound; 2]> = Mutex::new([Wound { at: 0.0, speed: 0.0, by: 0.0, since: -9.0 }; 2]);
 /// what comes out with the playing (the Record look's disc) takes this long, out or back (s)
 const OUT: f32 = 0.38;
 
@@ -97,14 +104,53 @@ pub fn speed(of: Of) -> f32 {
 
 /// the song's place is `now` (s, of how many), and was `was` a moment ago: gone back (the button
 /// pressed, another song), its line runs back there from where it was shown instead of jumping
-pub fn placed(of: Of, was: (f64, f64), now: (f64, f64)) -> bool {
+/// `same`: it's the same song. Back at its start (the button pressed, or it plays again), its
+/// record is wound back too
+pub fn placed(of: Of, was: (f64, f64), now: (f64, f64), same: bool) -> bool {
+    let wound = same && started_over(was.0, now.0) && wind(of);
     let part = |(at, len): (f64, f64)| if len > 0.0 { (at / len).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let shown = (part(was) + ahead(of)).min(1.0);
     let off = shown - part(now);
-    if was.0 - now.0 < 1.2 || off < 0.01 || !crate::draw::animations_on() || crate::draw::still() { return false; }
+    if was.0 - now.0 < 1.2 || off < 0.01 || !crate::draw::animations_on() || crate::draw::still() { return wound; }
     AHEAD.lock().unwrap_or_else(|e| e.into_inner())[of as usize] = (off, crate::draw::clock());
     true
 }
+/// from `was` to `now` (s) in the same song: it began again (its place is told a moment late, up to
+/// a look of the shell's at the player)
+fn started_over(was: f64, now: f64) -> bool { was - now >= 1.2 && now < 3.0 }
+/// how far a record is wound back `t` s after that began (turns), and how fast it goes (turns a
+/// second): out of what it did before and to a stop at the end, no jolt at either
+fn winds(w: &Wound, t: f64) -> (f64, f64) {
+    let k = (t / WIND).clamp(0.0, 1.0);
+    (w.at + w.by * k * k * (3.0 - 2.0 * k) + w.speed * WIND * k * (1.0 - k) * (1.0 - k),
+     w.by * 6.0 * k * (1.0 - k) / WIND + w.speed * (1.0 - k) * (1.0 - 3.0 * k))
+}
+fn winding_for(w: &Wound) -> f64 { (crate::draw::clock() - w.since).max(0.0) * crate::draw::anim_speed().max(0.05) as f64 }
+/// the record wound back from now (pressed again on its way: a turn more, from where it is)
+fn wind(of: Of) -> bool {
+    if !crate::draw::animations_on() || crate::draw::still() || crate::draw::motion().reduced { return false; }
+    let mut g = WOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let w = &mut g[of as usize];
+    let (at, speed) = winds(w, winding_for(w));
+    // (to a whole turn: a record that stands stands as it did)
+    *w = Wound { at, speed, by: (w.at + w.by + 1.0) - at, since: crate::draw::clock() };
+    true
+}
+/// how far the song's records have been wound back in all (turns; a whole number at rest): taken
+/// off how far each has turned
+pub fn wound(of: Of) -> f64 {
+    let w = WOUND.lock().unwrap_or_else(|e| e.into_inner())[of as usize];
+    if crate::draw::animations_on() { winds(&w, winding_for(&w)).0 } else { w.at + w.by }
+}
+/// they're being wound back now
+pub fn winding(of: Of) -> bool {
+    let w = WOUND.lock().unwrap_or_else(|e| e.into_inner())[of as usize];
+    crate::draw::animations_on() && winding_for(&w) < WIND
+}
+/// how far the black record (island::record_disc) has turned, in s at its speed: once round in
+/// 1.8, and wound back twice round (it turns fast: once is hardly seen)
+pub fn record(of: Of) -> f64 { spun(of) - wound(of) * 2.0 * 1.8 }
+
 /// how much of the way back is left, `t` s after it set off: 1 all of it, 0 there. It eases off and in
 fn left(t: f32) -> f32 {
     let k = (t / BACK).clamp(0.0, 1.0);
@@ -235,6 +281,26 @@ mod tests {
         assert!((turned(true, 0.0, v, 1.0).1 - v).abs() < 1e-5);
         // (Animations off: at once)
         assert_eq!((turned(false, 3.0, 1.0, 0.0), turned(true, 3.0, 0.0, 0.0)), ((0.0, 0.0), (3.0, 1.0)));
+    }
+    /// a song started over: its record goes backwards a turn and plays on, with no jolt; pressed
+    /// again on the way, it goes on back from there
+    #[test]
+    fn a_record_is_wound_back_and_plays_on() {
+        let w = Wound { at: 3.0, speed: 0.0, by: 1.0, since: 0.0 };
+        assert_eq!((winds(&w, 0.0), winds(&w, WIND), winds(&w, 99.0)), ((3.0, 0.0), (4.0, 0.0), (4.0, 0.0)));
+        // (as it's seen, on a record at an eighth of a turn a second: forward, back, forward)
+        let seen = |t: f64| t / 8.0 - winds(&w, t).0;
+        let step = |t: f64| seen(t + 0.01) - seen(t);
+        assert!(step(0.0) > 0.0 && step(WIND / 2.0) < -0.01 && step(WIND) > 0.0);
+        let mut was = 3.0;
+        for i in 1..=100 { let v = winds(&w, i as f64 * WIND / 100.0).0; assert!(v >= was && v - was < 0.016, "{i}"); was = v; }
+        // (again half way: as fast as it went, and to a whole turn)
+        let (at, speed) = winds(&w, 0.5);
+        let again = Wound { at, speed, by: 5.0 - at, since: 0.0 };
+        assert!((winds(&again, 0.0).1 - speed).abs() < 1e-9 && (winds(&again, 1e-4).0 - at - speed * 1e-4).abs() < 1e-6);
+        assert_eq!(winds(&again, WIND).0, 5.0);
+        // (the start of the same song, not a jump back inside it, nor the clock put right a little)
+        assert!(started_over(100.0, 0.1) && started_over(2.0, 0.0) && !started_over(100.0, 60.0) && !started_over(0.9, 0.0));
     }
     #[test]
     fn the_line_runs_back_in_small_steps() {

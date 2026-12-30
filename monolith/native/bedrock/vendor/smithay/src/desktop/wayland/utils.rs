@@ -67,7 +67,7 @@ where
             let mut loc = *loc;
             let data = states.data_map.get::<RendererSurfaceStateUserData>();
 
-            if let Some(surface_view) = data.and_then(|d| d.lock().unwrap().surface_view) {
+            if let Some(surface_view) = data.and_then(|d| d.lock().unwrap_or_else(|e| e.into_inner()).surface_view) {
                 loc += surface_view.offset;
                 // Update the bounding box.
                 bounding_box = bounding_box.merge(Rectangle::new(loc, surface_view.dst));
@@ -108,7 +108,7 @@ where
             let mut location = *location;
             let data = states.data_map.get::<RendererSurfaceStateUserData>();
 
-            if let Some(surface_view) = data.and_then(|d| d.lock().unwrap().surface_view) {
+            if let Some(surface_view) = data.and_then(|d| d.lock().unwrap_or_else(|e| e.into_inner()).surface_view) {
                 location += surface_view.offset;
                 if surface_type.contains(WindowSurfaceType::SUBSURFACE) {
                     TraversalAction::DoChildren(location)
@@ -124,13 +124,13 @@ where
             let mut location = *location;
             let data = states.data_map.get::<RendererSurfaceStateUserData>();
 
-            if let Some(surface_view) = data.and_then(|d| d.lock().unwrap().surface_view) {
+            if let Some(surface_view) = data.and_then(|d| d.lock().unwrap_or_else(|e| e.into_inner()).surface_view) {
                 location += surface_view.offset;
 
                 let contains_the_point = data
                     .map(|data| {
                         data.lock()
-                            .unwrap()
+                            .unwrap_or_else(|e| e.into_inner())
                             .contains_point(&*states.cached_state.get().current(), point - location.to_f64())
                     })
                     .unwrap_or(false);
@@ -174,7 +174,7 @@ pub fn surface_primary_scanout_output(
         .data_map
         .insert_if_missing_threadsafe(SurfacePrimaryScanoutOutput::default);
     let surface_primary_scanout_output = states.data_map.get::<SurfacePrimaryScanoutOutput>().unwrap();
-    surface_primary_scanout_output.lock().unwrap().current_output()
+    surface_primary_scanout_output.lock().unwrap_or_else(|e| e.into_inner()).current_output()
 }
 
 /// Update the surface primary scan-out output from a output render report
@@ -201,7 +201,7 @@ where
         .unwrap();
     surface_primary_scanout_output
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .update_from_render_element_states(surface, output, states, compare)
 }
 
@@ -486,7 +486,7 @@ struct SurfaceFrameThrottlingState(Mutex<Option<Duration>>);
 impl SurfaceFrameThrottlingState {
     pub fn update(&self, time: Duration, throttle: Option<Duration>) -> bool {
         if let Some(throttle) = throttle {
-            let mut guard = self.0.lock().unwrap();
+            let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
             let send_throttled_frame = guard
                 .map(|last| time.saturating_sub(last) > throttle)
                 .unwrap_or(true);

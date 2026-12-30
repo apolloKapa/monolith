@@ -45,7 +45,7 @@ where
             },
         );
 
-        let mut inner = global_data.output.inner.0.lock().unwrap();
+        let mut inner = global_data.output.inner.0.lock().unwrap_or_else(|e| e.into_inner());
 
         let span = warn_span!("output_bind", name = inner.name);
         let _enter = span.enter();
@@ -126,7 +126,7 @@ where
             o.inner
                 .0
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .instances
                 .retain(|o| o.id() != output.id());
         }
@@ -189,7 +189,7 @@ where
                         },
                     )
                 });
-                let mut inner = output.inner.0.lock().unwrap();
+                let mut inner = output.inner.0.lock().unwrap_or_else(|e| e.into_inner());
 
                 let xdg_output = XdgOutput::new(&inner);
 
@@ -247,7 +247,7 @@ where
         data.xdg_output
             .inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .instances
             .retain(|o| o.id() != xdg_output.id());
     }

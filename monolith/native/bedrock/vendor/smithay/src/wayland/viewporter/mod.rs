@@ -135,7 +135,7 @@ where
                     states
                         .data_map
                         .get::<ViewporterSurfaceState>()
-                        .map(|v| v.lock().unwrap().is_some())
+                        .map(|v| v.lock().unwrap_or_else(|e| e.into_inner()).is_some())
                         .unwrap_or(false)
                 });
 
@@ -169,7 +169,7 @@ where
                             .get::<ViewporterSurfaceState>()
                             .unwrap()
                             .lock()
-                            .unwrap() = Some(ViewportMarker(viewport.downgrade()));
+                            .unwrap_or_else(|e| e.into_inner()) = Some(ViewportMarker(viewport.downgrade()));
                     }
 
                     inserted
@@ -213,7 +213,7 @@ where
                             .get::<ViewporterSurfaceState>()
                             .unwrap()
                             .lock()
-                            .unwrap()
+                            .unwrap_or_else(|e| e.into_inner())
                             .take();
                         *states.cached_state.get::<ViewportCachedState>().pending() =
                             ViewportCachedState::default();
@@ -290,7 +290,7 @@ where
                         None
                     } else {
                         let client_scale = state.client_compositor_state(client).client_scale();
-                        let dst = Size::<_, Client>::from((width, height))
+                        let dst = Size::<_, Client>::from((width.min(100_000), height.min(100_000)))
                             .to_f64()
                             .to_logical(client_scale)
                             .to_i32_round();
@@ -327,7 +327,7 @@ fn viewport_pre_commit_hook<D: 'static>(
             .get::<ViewporterSurfaceState>()
             .unwrap()
             .lock()
-            .unwrap();
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(viewport) = &*viewport {
             let mut guard = states.cached_state.get::<ViewportCachedState>();
             let viewport_state = guard.pending();
@@ -362,7 +362,7 @@ pub fn ensure_viewport_valid(states: &SurfaceData, buffer_size: Size<i32, Logica
         .get::<ViewporterSurfaceState>()
         .unwrap()
         .lock()
-        .unwrap();
+        .unwrap_or_else(|e| e.into_inner());
 
     if let Some(viewport) = &*viewport {
         let mut guard = states.cached_state.get::<ViewportCachedState>();

@@ -62,7 +62,9 @@ pub struct Card {
     /// the bar's line, carried round it while it's joined (its colour, its width)
     pub line: Option<(tiny_skia::Color, f32)>,
     /// where the bar's line is open for it, as last drawn (logical, on the screen)
-    pub mouth: Option<(f32, f32)>,
+    pub mouth: Option<(f32, f32, crate::joined::Bend)>,
+    /// Bedrock's glass was laid behind it as last drawn
+    pub glassy: bool,
     /// where its top is (logical x), following the card's place
     top_x: Option<f32>,
     /// joined: its picture as a card of its own (round all round), shown once it's torn off
@@ -79,7 +81,7 @@ pub struct Card {
 impl Card {
     pub fn new(id: u32, pic: Pixmap, w: f32, h: f32, home: (f32, f32)) -> Card {
         Card { id, pic, w, h, home, phase: Phase::Held, dx: 0.0, px: home.0, py: home.1, vx: 0.0, vy: 0.0, spin: 0.0, rot: 0.0, travelled: 0.0,
-            theta: 0.0, omega: 0.0, last_dx: 0.0, ptr_v: 0.0, ptr_a: 0.0, since: Instant::now(), back_from: 0.0, fade: 1.0, frames: 0, from_list: false, scattered: false, dangle: true, join: None, line: None, mouth: None, top_x: None, free_pic: None, rip: false, torn: None, flown: 0.0 }
+            theta: 0.0, omega: 0.0, last_dx: 0.0, ptr_v: 0.0, ptr_a: 0.0, since: Instant::now(), back_from: 0.0, fade: 1.0, frames: 0, from_list: false, scattered: false, dangle: true, join: None, line: None, mouth: None, glassy: false, top_x: None, free_pic: None, rip: false, torn: None, flown: 0.0 }
     }
     /// held or springing back: hanging off the stack
     pub fn hanging(&self) -> bool { matches!(self.phase, Phase::Held | Phase::Back) }
@@ -306,6 +308,7 @@ impl Card {
     /// drawn at the screen's scale `s`; returns the box it may touch (pixels: x, y, w, h)
     pub fn draw(&mut self, pm: &mut PixmapMut, s: f32) -> (i32, i32, i32, i32) {
         self.mouth = None;
+        self.glassy = false;
         if let (true, Some((col, ear, b0, b1))) = (self.attached(), self.join) { return self.draw_joined(pm, s, col, ear, b0, b1); }
         if let (Some(_), Some(torn)) = (self.join, self.torn) { return self.draw_torn(pm, s, torn); }
         let (pos, angle, pivot) = if self.hanging() || self.phase == Phase::Drop {
@@ -322,6 +325,35 @@ impl Card {
         let r = (self.w * self.w + self.h * self.h).sqrt() / 2.0 + 3.0;
         (((cx - r) * s).floor() as i32, ((cy - r) * s).floor() as i32, (2.0 * r * s).ceil() as i32, (2.0 * r * s).ceil() as i32)
     }
+}
+
+/// the shape of a card hanging from the bar, leaned (px: its top's box, its far corners, the curves
+/// at its top's two ends, how far across it goes for each px down), as panes of glass: straight, one
+/// box and its two curves; leaned, rows of it, each no taller than it moves a pixel in
+fn hung((x, y, w, h): (f32, f32, f32, f32), r: f32, (el, er): (f32, f32), lean: f32) -> Vec<crate::finish::Flat> {
+    use crate::finish::Flat;
+    let (x0, x1, y, h) = (x.round(), (x + w).round(), y.round(), h.round());
+    let r = r.min(h / 2.0).min(w / 2.0).max(0.0);
+    if lean.abs() * h < 0.75 {
+        let mut v = vec![Flat::Hang(x0, y, x1 - x0, h, r)];
+        if el >= 1.0 { v.push(Flat::Cut(x0 - el, y, el, el, 3)); }
+        if er >= 1.0 { v.push(Flat::Cut(x1, y, er, er, 4)); }
+        return v;
+    }
+    // (how far in a round corner is, `d` from its end)
+    let round = |r: f32, d: f32| if d < r { r - (r * r - (r - d) * (r - d)).max(0.0).sqrt() } else { 0.0 };
+    let tall = (1.0 / lean.abs()).floor().clamp(1.0, 8.0);
+    let mut v = Vec::new();
+    let mut at = 0.0;
+    while at < h {
+        let n = if at < el.max(er) || at + tall > h - r { tall.min(2.0) } else { tall }.min(h - at);
+        let mid = at + n / 2.0;
+        let (by, inside) = (lean * mid, round(r, h - mid));
+        let (a, b) = (x + by + inside - round(el, mid), x + w + by - inside + round(er, mid));
+        if b - a >= 1.0 { v.push(Flat::Box(a, y + at, b - a, n, 0.0)); }
+        at += n;
+    }
+    v
 }
 
 impl Card {
@@ -382,10 +414,18 @@ impl Card {
         let lean = (x - top) / self.h.max(1.0);
         let fade = self.fade.clamp(0.0, 1.0);
         if fade > 0.003 {
+            let see = col.alpha() < 0.995 && crate::draw::look().liquid && crate::finish::real();
             let pull = (x - top).abs() * 0.6;
             let (el, er) = (ear + if x > top { pull } else { 0.0 }, ear + if x < top { pull } else { 0.0 });
             let el = el.min(top - b0).min(self.h / 2.0).max(0.0);
             let er = er.min(b1 - top - self.w).min(self.h / 2.0).max(0.0);
+            // (Bedrock's glass behind it, as the card had in its place: without, it lost its frost
+            // the moment it was picked up)
+            if see {
+                let r = crate::notify::corner(self.w, self.h) * s;
+                self.glassy = true;
+                crate::finish::flat(pm, &hung((top * s, y * s, self.w * s, self.h * s), r, (el * s, er * s), lean), fade);
+            }
             // (the ears and the card one picture, leaned together: the ears' sides follow the card's)
             let m = (el.max(er) * s).ceil();
             // (and room over them for the bar's line, opened there and carried on round the card)
@@ -397,8 +437,8 @@ impl Card {
                 if let Some((lc, lw)) = self.line {
                     let r = crate::notify::corner(self.w, self.h) * s;
                     crate::notify::draw_line(&mut all.as_mut(), (m, m + self.pic.width() as f32), up, self.h * s, r, (el * s, er * s), 1.0, (lc, lw * s), col);
-                    self.mouth = Some((top - el, top + self.w + er));
                 }
+                self.mouth = Some((top - el, top + self.w + er, (el, er, lean)));
                 let t = Transform::from_row(1.0, 0.0, lean, 1.0, top * s - m - lean * up, y * s - up);
                 let paint = PixmapPaint { opacity: fade, quality: if lean.abs() < 0.001 { FilterQuality::Nearest } else { FilterQuality::Bilinear }, ..Default::default() };
                 pm.draw_pixmap(0, 0, all.as_ref(), &paint, t, None);
@@ -408,6 +448,29 @@ impl Card {
         let over = self.line.map_or(0, |l| (l.1 * s).ceil() as i32 + 1);
         let x0 = x.min(top) - reach;
         (((x0) * s).floor() as i32, (y * s).floor() as i32 - 1 - over, ((x.max(top) - x0 + self.w + reach) * s).ceil() as i32, ((self.h + 4.0) * s).ceil() as i32 + over)
+    }
+}
+
+#[cfg(test)]
+mod hung_test {
+    use super::hung;
+    use crate::finish::Flat;
+    /// the glass behind a card pulled along the bar is the card's own shape: whole when it's
+    /// straight, rows of it when it leans, one under the other with nothing between
+    #[test]
+    fn follows_the_card() {
+        let v = hung((100.0, 45.0, 388.0, 84.0), 12.0, (14.0, 14.0), 0.0);
+        assert_eq!(v, vec![Flat::Hang(100.0, 45.0, 388.0, 84.0, 12.0), Flat::Cut(86.0, 45.0, 14.0, 14.0, 3), Flat::Cut(488.0, 45.0, 14.0, 14.0, 4)]);
+        let v = hung((100.0, 45.0, 388.0, 84.0), 12.0, (14.0, 14.0), 0.5);
+        let mut y = 45.0;
+        for f in &v {
+            let Flat::Box(x, y0, w, h, _) = *f else { panic!("{f:?}") };
+            assert_eq!(y0, y);
+            let mid = 100.0 + 0.5 * (y0 - 45.0 + h / 2.0) + 194.0;
+            assert!((x + w / 2.0 - mid).abs() < 0.6 && w > 360.0 && w < 418.0, "{f:?}");
+            y += h;
+        }
+        assert_eq!(y, 129.0);
     }
 }
 

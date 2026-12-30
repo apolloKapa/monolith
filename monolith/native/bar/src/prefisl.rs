@@ -138,11 +138,12 @@ thread_local! { static KEPT: std::cell::RefCell<Option<(String, tiny_skia::Pixma
 thread_local! { static USED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) }; }
 
 /// the scene's pictures (a window's size each, the soft one too) are let go once Settings hasn't
-/// drawn with them for two minutes: closed, they were kept for good. Not sooner: drawing the
-/// forest again is most of what Settings' first picture takes (60 of its 80 ms), and opened
-/// again a moment later it should be there at once, as the pages' own pictures are (kept_idle).
+/// drawn with them for ten seconds (two minutes until 8.2.7): closed, they were kept for good.
+/// Not at once: drawing the forest again is most of what Settings' first picture takes (60 of
+/// its 80 ms), and opened again a moment later it should be there at once, as the pages' own
+/// pictures are (kept_idle). Never while Settings is open (the shell's rest asks only then).
 /// Once a second, from the shell's rest; true: something went
-pub const SCENE_KEPT_S: u64 = 120;
+pub const SCENE_KEPT_S: u64 = crate::pages::KEPT_S;
 pub fn idle() -> bool { idle_at(std::time::Instant::now()) }
 fn idle_at(now: std::time::Instant) -> bool {
     let Some(t) = USED.with(|u| u.get()) else { return false };
@@ -301,15 +302,20 @@ fn desert(p: &Painter, pm: &mut PixmapMut, stars: bool) {
 }
 
 fn forest(p: &Painter, pm: &mut PixmapMut) {
+    // (a big window's in strips, one for each of a few cores: it was most of the wait for Settings'
+    // first picture)
+    let n = if pm.width() * pm.height() < 400_000 { 1 } else { crate::lock::hands() };
+    forest_in(&trees(p), pm, n);
+}
+/// a part of the drawing: a box across it with its shading, or a shape in one colour
+enum Part { Band(f32, f32, tiny_skia::Shader<'static>), Shape(tiny_skia::Path, Color) }
+/// the forest's parts, from the back to the front
+fn trees(p: &Painter) -> Vec<Part> {
     use tiny_skia::*;
-    let t = covers(pm.width() as f32, pm.height() as f32);
+    let mut out = Vec::new();
     let down = |a: Color, b: Color, y0: f32, y1: f32| LinearGradient::new(Point::from_xy(0.0, y0), Point::from_xy(0.0, y1), vec![GradientStop::new(0.0, a), GradientStop::new(1.0, b)], SpreadMode::Pad, Transform::identity());
-    let mut band = |pm: &mut PixmapMut, y: f32, hh: f32, sh: Option<Shader<'static>>| {
-        let (Some(shader), Some(r)) = (sh, Rect::from_xywh(0.0, y, 1440.0, hh)) else { return };
-        pm.fill_rect(r, &Paint { shader, anti_alias: true, ..Default::default() }, t, None);
-    };
-    band(pm, 0.0, 810.0, down(wood(p, 0.604, 1.0), wood(p, 0.816, 1.0), 0.0, 810.0));
-    if let Some(moon) = PathBuilder::from_circle(420.0, 210.0, 60.0) { fill_path(pm, &moon, wood(p, 0.957, 0.8), t); }
+    if let Some(sh) = down(wood(p, 0.604, 1.0), wood(p, 0.816, 1.0), 0.0, 810.0) { out.push(Part::Band(0.0, 810.0, sh)); }
+    if let Some(moon) = PathBuilder::from_circle(420.0, 210.0, 60.0) { out.push(Part::Shape(moon, wood(p, 0.957, 0.8))); }
     for (n, (base, tall, grey, trees)) in PINES.iter().enumerate() {
         let col = wood(p, *grey as f32 / 255.0, 1.0);
         let mut b = PathBuilder::new();
@@ -321,11 +327,34 @@ fn forest(p: &Painter, pm: &mut PixmapMut) {
             for j in (1..=m).rev() { let f = j as f32 / m as f32; b.line_to(x - tw * f * 0.5, base - th + th * f - th * 0.025); b.line_to(x - tw * f, base - th + th * f); }
             b.close();
         }
-        if let Some(path) = b.finish() { fill_path(pm, &path, col, t); }
-        if *base < 810.0 { band(pm, base - 20.0, 830.0 - base, Some(Shader::SolidColor(col))); }
+        if let Some(path) = b.finish() { out.push(Part::Shape(path, col)); }
+        if *base < 810.0 { out.push(Part::Band(base - 20.0, 830.0 - base, Shader::SolidColor(col))); }
         // (fog between this row and the next)
-        if n < 4 { let (y0, y1) = (base - tall * 0.8, base + tall * 0.3); band(pm, y0, y1 - y0, down(wood(p, 0.824, 0.0), wood(p, 0.824, 0.5), y0, y1)); }
+        if n < 4 { let (y0, y1) = (base - tall * 0.8, base + tall * 0.3); if let Some(sh) = down(wood(p, 0.824, 0.0), wood(p, 0.824, 0.5), y0, y1) { out.push(Part::Band(y0, y1 - y0, sh)); } }
     }
+    out
+}
+/// …drawn over `pm` in `n` strips at once
+fn forest_in(parts: &[Part], pm: &mut PixmapMut, n: usize) {
+    let (w, h) = (pm.width(), pm.height());
+    let t = covers(w as f32, h as f32);
+    let draw = |pm: &mut PixmapMut, t: tiny_skia::Transform| for part in parts {
+        match part {
+            Part::Band(y, hh, sh) => if let Some(r) = tiny_skia::Rect::from_xywh(0.0, *y, 1440.0, *hh) { pm.fill_rect(r, &tiny_skia::Paint { shader: sh.clone(), anti_alias: true, ..Default::default() }, t, None); },
+            Part::Shape(path, c) => fill_path(pm, path, *c, t),
+        }
+    };
+    if n < 2 { return draw(pm, t); }
+    let rows = h.div_ceil(n as u32).max(1);
+    std::thread::scope(|sc| {
+        for (i, strip) in pm.data_mut().chunks_mut((rows * w * 4) as usize).enumerate() {
+            let draw = &draw;
+            sc.spawn(move || {
+                let hh = (strip.len() / (w as usize * 4)) as u32;
+                if let Some(mut pm) = PixmapMut::from_bytes(strip, w, hh) { draw(&mut pm, t.post_translate(0.0, -((i as u32 * rows) as f32))); }
+            });
+        }
+    });
 }
 
 fn fill_path(pm: &mut PixmapMut, path: &tiny_skia::Path, c: Color, t: tiny_skia::Transform) {
@@ -340,7 +369,14 @@ fn fill_path(pm: &mut PixmapMut, path: &tiny_skia::Path, c: Color, t: tiny_skia:
 /// tall it came out. The columns are picked once for a page: a piece never hops to the other one
 /// because something opened in it
 #[derive(Default)]
-pub struct Isl { pub boxes: Vec<[f32; 4]>, key: (&'static str, u32, Vec<usize>), side: Vec<u8>, high: Vec<f32>, set: bool, wide: Vec<usize>, pub again: bool }
+pub struct Isl { pub boxes: Vec<[f32; 4]>, key: PageKey, side: Vec<u8>, high: Vec<f32>, set: bool, wide: Vec<usize>, pub again: bool,
+    /// its heights are those it had when it was last open (KNOWN), not yet seen to be right
+    known: bool }
+
+type PageKey = (&'static str, u32, Vec<usize>);
+// (what each page came out as, for the next time it's opened: without it a page was drawn three
+// times over for its first picture, only to know how tall its pieces are)
+thread_local! { static KNOWN: std::cell::RefCell<std::collections::HashMap<PageKey, (Vec<u8>, Vec<f32>)>> = std::cell::RefCell::new(std::collections::HashMap::new()); }
 
 /// a row that begins a piece: one with a group's name
 fn named(r: &Row) -> bool {
@@ -402,7 +438,12 @@ impl Lay {
         let cw = (pw - GAP) / 2.0 - 2.0 * IN;
         isl.again = false;
         isl.boxes.clear();
-        if isl.key != key {
+        let had = if isl.key != key { KNOWN.with(|k| k.borrow().get(&key).cloned()) } else { None };
+        if let Some((side, high)) = had {
+            (isl.side, isl.high, isl.set, isl.known, isl.key) = (side, high, true, true, key);
+            isl.wide.clear();
+        } else if isl.key != key {
+            isl.known = false;
             let n = key.2.len();
             // (a switch or two over the whole page, before its groups: across the top)
             let lead = rows.first().is_some_and(|r| intro(r)) as usize;
@@ -461,6 +502,19 @@ impl Lay {
             }
             isl.set = true;
             isl.again = true;
+        } else if !isl.again {
+            isl.known = false;
+            KNOWN.with(|k| {
+                let mut k = k.borrow_mut();
+                if k.get(&isl.key).is_some_and(|x| x.0 == isl.side && x.1 == isl.high) { return; }
+                if k.len() >= 128 { k.clear(); }
+                k.insert(isl.key.clone(), (isl.side.clone(), isl.high.clone()));
+            });
+        } else if isl.known {
+            // (not as it was: laid out from nothing, as a page never seen)
+            KNOWN.with(|k| k.borrow_mut().remove(&isl.key));
+            isl.known = false;
+            isl.key = Default::default();
         }
         self.cols[0].max(self.cols[1]) - GAP
     }
@@ -743,7 +797,7 @@ const PINES: [(f32, f32, u8, &[(u16, u16)]); 5] = [
 mod tests {
     use super::*;
 
-    /// the backdrop's pictures stay while Settings draws with them and go two minutes after
+    /// the backdrop's pictures stay while Settings draws with them and go ten seconds after
     #[test]
     fn the_scene_is_let_go_after_settings_closed() {
         let t0 = std::time::Instant::now();
@@ -838,6 +892,41 @@ mod tests {
         }
         let end = l.done(isl, y);
         (out, end)
+    }
+
+    #[test]
+    fn a_page_opened_again_is_drawn_once() {
+        let (a, n) = (row(Ctl::Info, "a"), |t| row(Ctl::Head, t));
+        let rows = [n("One"), a, n("Two"), a, a, n("Three"), a];
+        let settle = |isl: &mut Isl, high: &[f32]| { let mut k = 1; let mut l = drawn(isl, &rows, high, 1100.0); while isl.again && k < 9 { l = drawn(isl, &rows, high, 1100.0); k += 1; } (l, k) };
+        let high = [42.0, 60.0, 42.0, 60.0, 60.0, 42.0, 60.0];
+        let (l, k) = settle(&mut Isl::default(), &high);
+        assert!(k > 1);
+        assert_eq!(settle(&mut Isl::default(), &high), (l, 1), "known: right the first time");
+        // (what's in it is taller now: as if it had never been open)
+        let mut more = high; more[1] = 500.0;
+        let (m, k) = settle(&mut Isl::default(), &more);
+        assert!(k <= 4, "{k}");
+        KNOWN.with(|k| k.borrow_mut().clear());
+        assert_eq!(settle(&mut Isl::default(), &more).0, m);
+    }
+    #[test]
+    fn the_forest_is_the_same_in_strips() {
+        let p = Painter::new();
+        for (w, h) in [(1160u32, 820u32), (2321, 1643)] {
+            let (mut a, mut b) = (tiny_skia::Pixmap::new(w, h).unwrap(), tiny_skia::Pixmap::new(w, h).unwrap());
+            let l = trees(&p);
+            let t = std::time::Instant::now();
+            forest_in(&l, &mut a.as_mut(), 1);
+            let one = t.elapsed();
+            let t = std::time::Instant::now();
+            forest_in(&l, &mut b.as_mut(), 8);
+            println!("forest {w}x{h}: {one:?} whole, {:?} in strips", t.elapsed());
+            let off = a.data().iter().zip(b.data()).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+            let far = a.data().iter().zip(b.data()).filter(|(x, y)| x.abs_diff(**y) > 2).count();
+            // (a tree's slanted edge falls a hair elsewhere: a few pixels in a hundred thousand, too little to see)
+            assert!(far * 5_000 < a.data().len() && off <= 16, "{off} at most, {far} by more than 2");
+        }
     }
 
     #[test]

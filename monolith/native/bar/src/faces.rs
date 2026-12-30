@@ -679,8 +679,11 @@ pub fn record(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
     // record's speed, the way it goes)
     let turn = {
         let base = f64::from_bits(SPIN.load(std::sync::atomic::Ordering::Relaxed));
-        let k = opt_num(o, "spinSpeed", 1.0).clamp(0.0, 40.0) * if opt_str(o, "spinDir", "cw") == "ccw" { -1.0 } else { 1.0 };
-        (base * k).rem_euclid(360.0) as f32
+        let way = if opt_str(o, "spinDir", "cw") == "ccw" { -1.0 } else { 1.0 };
+        let k = opt_num(o, "spinSpeed", 1.0).clamp(0.0, 40.0) * way;
+        // (the song started over: wound back, a turn whatever its speed; one set to stand stands)
+        let back = if k == 0.0 { 0.0 } else { crate::songline::wound(crate::songline::Of::Shell) * 360.0 * way };
+        (base * k - back).rem_euclid(360.0) as f32
     };
     // ── the sound around it: its levels as bars, dots or a wave (short at rest) ──
     let style = opt_str(o, "ringStyle", "bars");

@@ -68,7 +68,7 @@ pub fn is_valid_parent(child: &WlSurface, parent: &WlSurface) -> bool {
         compositor::with_states(&parent, |states| {
             if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
                 // Get xdg-toplevel parent.
-                let role = data.lock().unwrap();
+                let role = data.lock().unwrap_or_else(|e| e.into_inner());
                 next_parent = role.parent.clone();
             } else {
                 // Reached a surface we don't know how to get a parent of.

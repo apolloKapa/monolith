@@ -147,7 +147,7 @@ impl AlphaModifierSurfaceUserData {
     }
 
     fn wl_surface(&self) -> Option<WlSurface> {
-        self.0.lock().unwrap().upgrade().ok()
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).upgrade().ok()
     }
 }
 

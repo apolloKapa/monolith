@@ -31,7 +31,7 @@ where
         self.arc
             .internal
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .focus
             .as_ref()
             .map(|f| f.0.same_client_as(id))
@@ -40,7 +40,7 @@ where
 
     /// Return all raw [`WlKeyboard`] instances for a particular [`Client`]
     pub fn client_keyboards<'a>(&'a self, client: &Client) -> impl Iterator<Item = WlKeyboard> + 'a {
-        let guard = self.arc.known_kbds.lock().unwrap();
+        let guard = self.arc.known_kbds.lock().unwrap_or_else(|e| e.into_inner());
 
         new_locked_obj_iter_from_vec(guard, client.id())
     }
@@ -55,7 +55,7 @@ where
         trace!("Sending keymap to client");
 
         // prepare a tempfile with the keymap, to send it to the client
-        let keymap_file = self.arc.keymap.lock().unwrap();
+        let keymap_file = self.arc.keymap.lock().unwrap_or_else(|e| e.into_inner());
         let ret = keymap_file.send(&kbd);
 
         if let Err(e) = ret {
@@ -66,7 +66,7 @@ where
             return;
         };
 
-        let guard = self.arc.internal.lock().unwrap();
+        let guard = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         if kbd.version() >= 4 {
             kbd.repeat_info(guard.repeat_rate, guard.repeat_delay);
         }
@@ -85,7 +85,7 @@ where
                 );
             }
         }
-        self.arc.known_kbds.lock().unwrap().push(kbd.downgrade());
+        self.arc.known_kbds.lock().unwrap_or_else(|e| e.into_inner()).push(kbd.downgrade());
     }
 }
 
@@ -134,7 +134,7 @@ where
                 .arc
                 .known_kbds
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .retain(|k| k.id() != keyboard.id())
         }
     }
@@ -146,7 +146,7 @@ pub(crate) fn for_each_focused_kbds<D: SeatHandler + 'static>(
     mut f: impl FnMut(WlKeyboard),
 ) {
     if let Some(keyboard) = seat.get_keyboard() {
-        let inner = keyboard.arc.known_kbds.lock().unwrap();
+        let inner = keyboard.arc.known_kbds.lock().unwrap_or_else(|e| e.into_inner());
         for kbd in &*inner {
             let Ok(kbd) = kbd.upgrade() else {
                 continue;
@@ -166,7 +166,7 @@ pub fn serialize_pressed_keys(keys: impl Iterator<Item = Keycode>) -> Vec<u8> {
 
 impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
     fn enter(&self, seat: &Seat<D>, state: &mut D, keys: Vec<KeysymHandle<'_>>, serial: Serial) {
-        *seat.get_keyboard().unwrap().arc.last_enter.lock().unwrap() = Some(serial);
+        *seat.get_keyboard().unwrap().arc.last_enter.lock().unwrap_or_else(|e| e.into_inner()) = Some(serial);
         for_each_focused_kbds(seat, self, |kbd| {
             kbd.enter(
                 serial.into(),
@@ -193,7 +193,7 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
     }
 
     fn leave(&self, seat: &Seat<D>, state: &mut D, serial: Serial) {
-        *seat.get_keyboard().unwrap().arc.last_enter.lock().unwrap() = None;
+        *seat.get_keyboard().unwrap().arc.last_enter.lock().unwrap_or_else(|e| e.into_inner()) = None;
         for_each_focused_kbds(seat, self, |kbd| kbd.leave(serial.into(), self));
         let text_input = seat.text_input();
         let input_method = seat.input_method();

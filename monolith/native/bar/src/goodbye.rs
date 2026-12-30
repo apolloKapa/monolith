@@ -53,7 +53,11 @@ fn ppm(b: &[u8]) -> Option<Pixmap> {
     let (w, h): (u32, u32) = (fields[1].parse().ok()?, fields[2].parse().ok()?);
     let px = b.get(i..i + (w * h * 3) as usize)?;
     let mut pm = Pixmap::new(w, h)?;
-    for (d, s) in pm.data_mut().chunks_exact_mut(4).zip(px.chunks_exact(3)) { d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = 255; }
+    // (a stretch of it on each of a few threads: a 4K screen's is eight million pixels, and the lock waits for it)
+    let part = (w as usize * h.div_ceil(crate::lock::hands() as u32).max(1) as usize).max(1);
+    std::thread::scope(|sc| for (d, s) in pm.data_mut().chunks_mut(part * 4).zip(px.chunks(part * 3)) {
+        sc.spawn(move || for (d, s) in d.chunks_exact_mut(4).zip(s.chunks_exact(3)) { d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = 255; });
+    });
     Some(pm)
 }
 
@@ -100,8 +104,7 @@ pub fn shot(src: &Pixmap, w: u32, h: u32) -> Option<Shot> {
 fn scaled(src: &Pixmap, w: u32, h: u32, kx: f32, ky: f32) -> Option<Pixmap> {
     let mut out = Pixmap::new(w, h)?;
     let (dx, dy) = ((w as f32 - src.width() as f32 * kx) / 2.0, (h as f32 - src.height() as f32 * ky) / 2.0);
-    let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
-    out.draw_pixmap(0, 0, src.as_ref(), &paint, Transform::from_row(kx, 0.0, 0.0, ky, dx, dy), None);
+    crate::wall::spread(&mut out, src, Transform::from_row(kx, 0.0, 0.0, ky, dx, dy));
     Some(out)
 }
 
@@ -772,6 +775,14 @@ fn arc(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, start: f32, sweep: f32, wid
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_picture_read_in_stretches_is_whole() {
+        let (w, h) = (37usize, 23usize);
+        let mut b = format!("P6\n{w} {h}\n255\n").into_bytes();
+        b.extend((0..w * h * 3).map(|i| (i * 7 % 251) as u8));
+        let p = super::ppm(&b).unwrap();
+        for (i, d) in p.data().chunks_exact(4).enumerate() { let c = |k: usize| ((i * 3 + k) * 7 % 251) as u8; assert_eq!(d, [c(2), c(1), c(0), 255], "{i}"); }
+    }
     #[test]
     #[ignore]
     fn bench_frame() {

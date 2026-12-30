@@ -286,7 +286,7 @@ impl<D: SeatHandler + 'static> KbdInternal<D> {
         // update state
         // Offset the keycode by 8, as the evdev XKB rules reflect X's
         // broken keycode system, which starts at 8.
-        let mut xkb = self.xkb.lock().unwrap();
+        let mut xkb = self.xkb.lock().unwrap_or_else(|e| e.into_inner());
         let state_components = xkb.state.update_key(keycode, direction);
         let modifiers_changed = state_components != 0;
         if modifiers_changed {
@@ -407,17 +407,17 @@ impl<'a> KeysymHandle<'a> {
     ///
     /// If the key does not have exactly one keysym, returns [`keysyms::KEY_NoSymbol`].
     pub fn modified_sym(&self) -> Keysym {
-        self.xkb.lock().unwrap().state.key_get_one_sym(self.keycode)
+        self.xkb.lock().unwrap_or_else(|e| e.into_inner()).state.key_get_one_sym(self.keycode)
     }
 
     /// Returns the syms for the underlying keycode with all modifications by the current keymap state applied.
     pub fn modified_syms(&self) -> Vec<Keysym> {
-        self.xkb.lock().unwrap().state.key_get_syms(self.keycode).to_vec()
+        self.xkb.lock().unwrap_or_else(|e| e.into_inner()).state.key_get_syms(self.keycode).to_vec()
     }
 
     /// Returns the syms for the underlying keycode without any modifications by the current keymap state applied.
     pub fn raw_syms(&self) -> Vec<Keysym> {
-        let xkb = self.xkb.lock().unwrap();
+        let xkb = self.xkb.lock().unwrap_or_else(|e| e.into_inner());
         xkb.keymap
             .key_get_syms_by_level(self.keycode, xkb.state.key_get_layout(self.keycode), 0)
             .to_vec()
@@ -431,7 +431,7 @@ impl<'a> KeysymHandle<'a> {
     ///
     /// The `None` is returned when the underlying keycode doesn't produce a valid keysym.
     pub fn raw_latin_sym_or_raw_current_sym(&self) -> Option<Keysym> {
-        let xkb = self.xkb.lock().unwrap();
+        let xkb = self.xkb.lock().unwrap_or_else(|e| e.into_inner());
         let effective_layout = Layout(xkb.state.key_get_layout(self.keycode));
 
         // don't call `self.raw_syms()` to avoid a deadlock
@@ -493,7 +493,7 @@ impl XkbContext<'_> {
 
     /// Set layout of the keyboard to the given index.
     pub fn set_layout(&mut self, layout: Layout) {
-        let mut xkb = self.xkb.lock().unwrap();
+        let mut xkb = self.xkb.lock().unwrap_or_else(|e| e.into_inner());
 
         let state = xkb.state.update_mask(
             self.mods_state.serialized.depressed,
@@ -514,7 +514,7 @@ impl XkbContext<'_> {
 
     /// Switches layout forward cycling when it reaches the end.
     pub fn cycle_next_layout(&mut self) {
-        let xkb = self.xkb.lock().unwrap();
+        let xkb = self.xkb.lock().unwrap_or_else(|e| e.into_inner());
         let next_layout = (xkb.active_layout().0 + 1) % xkb.keymap.num_layouts();
         drop(xkb);
         self.set_layout(Layout(next_layout));
@@ -522,7 +522,7 @@ impl XkbContext<'_> {
 
     /// Switches layout backward cycling when it reaches the start.
     pub fn cycle_prev_layout(&mut self) {
-        let xkb = self.xkb.lock().unwrap();
+        let xkb = self.xkb.lock().unwrap_or_else(|e| e.into_inner());
         let num_layouts = xkb.keymap.num_layouts();
         let next_layout = (num_layouts + xkb.active_layout().0 - 1) % num_layouts;
         drop(xkb);
@@ -675,7 +675,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
             Error::BadKeymap
         })?;
 
-        let xkb = internal.xkb.lock().unwrap();
+        let xkb = internal.xkb.lock().unwrap_or_else(|e| e.into_inner());
 
         info!(name = xkb.keymap.layouts().next(), "Loaded Keymap");
 
@@ -711,7 +711,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
         keymap: &xkb::Keymap,
         mods: ModifiersState,
     ) {
-        let mut keymap_file = self.arc.keymap.lock().unwrap();
+        let mut keymap_file = self.arc.keymap.lock().unwrap_or_else(|e| e.into_inner());
         keymap_file.change_keymap(keymap);
 
         self.send_keymap(data, focus, &keymap_file, mods);
@@ -735,14 +735,14 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
 
         // Ignore request which do not change the keymap.
         let new_id = keymap_file.id();
-        if new_id == *self.arc.active_keymap.read().unwrap() {
+        if new_id == *self.arc.active_keymap.read().unwrap_or_else(|e| e.into_inner()) {
             return false;
         }
-        *self.arc.active_keymap.write().unwrap() = new_id;
+        *self.arc.active_keymap.write().unwrap_or_else(|e| e.into_inner()) = new_id;
 
         // Update keymap for every wl_keyboard.
         let known_kbds = &self.arc.known_kbds;
-        for kbd in &*known_kbds.lock().unwrap() {
+        for kbd in &*known_kbds.lock().unwrap_or_else(|e| e.into_inner()) {
             let Ok(kbd) = kbd.upgrade() else {
                 continue;
             };
@@ -768,7 +768,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
     }
 
     fn update_xkb_state(&self, data: &mut D, keymap: xkb::Keymap) {
-        let mut internal = self.arc.internal.lock().unwrap();
+        let mut internal = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
 
         let mut state = xkb::State::new(&keymap);
         for key in &internal.pressed_keys {
@@ -779,7 +779,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
         internal.led_mapping = led_mapping;
         internal.mods_state.update_with(&state);
         let leds_changed = internal.led_state.update_with(&state, &led_mapping);
-        let mut xkb = internal.xkb.lock().unwrap();
+        let mut xkb = internal.xkb.lock().unwrap_or_else(|e| e.into_inner());
         xkb.keymap = keymap.clone();
         xkb.state = state;
         drop(xkb);
@@ -811,7 +811,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
         // Construct the Keymap internally instead of accepting one as input
         // because libxkbcommon is not thread-safe.
         let keymap = xkb::Keymap::new_from_string(
-            &self.arc.internal.lock().unwrap().xkb.lock().unwrap().context,
+            &self.arc.internal.lock().unwrap_or_else(|e| e.into_inner()).xkb.lock().unwrap_or_else(|e| e.into_inner()).context,
             keymap,
             xkb::KEYMAP_FORMAT_TEXT_V1,
             xkb::KEYMAP_COMPILE_NO_FLAGS,
@@ -827,7 +827,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
     /// Change the [`XkbConfig`] used by the keyboard.
     pub fn set_xkb_config(&self, data: &mut D, xkb_config: XkbConfig<'_>) -> Result<(), Error> {
         let keymap = xkb_config
-            .compile_keymap(&self.arc.internal.lock().unwrap().xkb.lock().unwrap().context)
+            .compile_keymap(&self.arc.internal.lock().unwrap_or_else(|e| e.into_inner()).xkb.lock().unwrap_or_else(|e| e.into_inner()).context)
             .map_err(|_| {
                 debug!("Loading keymap from XkbConfig failed");
                 Error::BadKeymap
@@ -845,7 +845,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
         F: FnMut(XkbContext<'_>) -> T,
     {
         let (result, new_led_state) = {
-            let internal = &mut *self.arc.internal.lock().unwrap();
+            let internal = &mut *self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
             let mut mods_changed = false;
             let mut leds_changed = false;
             let state = XkbContext {
@@ -881,7 +881,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
     ///
     /// Overwrites any current grab.
     pub fn set_grab<G: KeyboardGrab<D> + 'static>(&self, data: &mut D, grab: G, serial: Serial) {
-        let mut inner = self.arc.internal.lock().unwrap();
+        let mut inner = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         if let GrabStatus::Active(_, handler) = &mut inner.grab {
             handler.unset(data);
         }
@@ -890,7 +890,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
 
     /// Remove any current grab on this keyboard, resetting it to the default behavior
     pub fn unset_grab(&self, data: &mut D) {
-        let mut inner = self.arc.internal.lock().unwrap();
+        let mut inner = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         if let GrabStatus::Active(_, handler) = &mut inner.grab {
             handler.unset(data);
         }
@@ -899,7 +899,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
 
     /// Check if this keyboard is currently grabbed with this serial
     pub fn has_grab(&self, serial: Serial) -> bool {
-        let guard = self.arc.internal.lock().unwrap();
+        let guard = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         match guard.grab {
             GrabStatus::Active(s, _) => s == serial,
             _ => false,
@@ -908,13 +908,13 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
 
     /// Check if this keyboard is currently being grabbed
     pub fn is_grabbed(&self) -> bool {
-        let guard = self.arc.internal.lock().unwrap();
+        let guard = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         !matches!(guard.grab, GrabStatus::None)
     }
 
     /// Returns the start data for the grab, if any.
     pub fn grab_start_data(&self) -> Option<GrabStartData<D>> {
-        let guard = self.arc.internal.lock().unwrap();
+        let guard = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         match &guard.grab {
             GrabStatus::Active(_, g) => Some(g.start_data().clone()),
             _ => None,
@@ -923,7 +923,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
 
     /// Calls `f` with the active grab, if any.
     pub fn with_grab<T>(&self, f: impl FnOnce(Serial, &dyn KeyboardGrab<D>) -> T) -> Option<T> {
-        let guard = self.arc.internal.lock().unwrap();
+        let guard = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         if let GrabStatus::Active(s, g) = &guard.grab {
             Some(f(*s, &**g))
         } else {
@@ -987,7 +987,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
     {
         trace!("Handling keystroke");
 
-        let mut guard = self.arc.internal.lock().unwrap();
+        let mut guard = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         let (mods_changed, leds_changed) = guard.key_input(keycode, state);
         let led_state = guard.led_state;
         let mods_state = guard.mods_state;
@@ -1019,7 +1019,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
         time: u32,
         mods_changed: bool,
     ) {
-        let mut guard = self.arc.internal.lock().unwrap();
+        let mut guard = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         match state {
             KeyState::Pressed => {
                 guard.forwarded_pressed_keys.insert(keycode);
@@ -1050,7 +1050,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
     /// a [`wl_keyboard::Event::Enter`](wayland_server::protocol::wl_keyboard::Event::Enter) event will be sent.
     #[instrument(level = "debug", parent = &self.arc.span, skip(self, data, focus), fields(focus = focus.is_some()))]
     pub fn set_focus(&self, data: &mut D, focus: Option<<D as SeatHandler>::KeyboardFocus>, serial: Serial) {
-        let mut guard = self.arc.internal.lock().unwrap();
+        let mut guard = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         guard.pending_focus.clone_from(&focus);
         let seat = self.get_seat(data);
         guard.with_grab(data, &seat, |data, handle, grab| {
@@ -1060,7 +1060,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
 
     /// Return the key codes of the currently pressed keys.
     pub fn pressed_keys(&self) -> HashSet<Keycode> {
-        let guard = self.arc.internal.lock().unwrap();
+        let guard = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         guard.pressed_keys.clone()
     }
 
@@ -1070,7 +1070,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
         F: FnOnce(Vec<KeysymHandle<'_>>) -> R,
         R: 'static,
     {
-        let guard = self.arc.internal.lock().unwrap();
+        let guard = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         {
             let handles = guard
                 .pressed_keys
@@ -1086,15 +1086,15 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
 
     /// Get the current modifiers state.
     pub fn modifier_state(&self) -> ModifiersState {
-        self.arc.internal.lock().unwrap().mods_state
+        self.arc.internal.lock().unwrap_or_else(|e| e.into_inner()).mods_state
     }
 
     /// Set the modifiers state.
     pub fn set_modifier_state(&self, mods_state: ModifiersState) -> u32 {
-        let internal = &mut self.arc.internal.lock().unwrap();
+        let internal = &mut self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
 
         let (leds_changed, led_state, modifiers_changed, serialized) = {
-            let state = &mut internal.xkb.lock().unwrap().state;
+            let state = &mut internal.xkb.lock().unwrap_or_else(|e| e.into_inner()).state;
 
             let serialized = mods_state.serialize_back(state);
 
@@ -1131,22 +1131,22 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
 
     /// Get the current led state
     pub fn led_state(&self) -> LedState {
-        self.arc.internal.lock().unwrap().led_state
+        self.arc.internal.lock().unwrap_or_else(|e| e.into_inner()).led_state
     }
 
     /// Check if keyboard has focus
     pub fn is_focused(&self) -> bool {
-        self.arc.internal.lock().unwrap().focus.is_some()
+        self.arc.internal.lock().unwrap_or_else(|e| e.into_inner()).focus.is_some()
     }
 
     /// Change the repeat info configured for this keyboard
     #[instrument(parent = &self.arc.span, skip(self))]
     pub fn change_repeat_info(&self, rate: i32, delay: i32) {
-        let mut guard = self.arc.internal.lock().unwrap();
+        let mut guard = self.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
         guard.repeat_delay = delay;
         guard.repeat_rate = rate;
         #[cfg(feature = "wayland_frontend")]
-        for kbd in &*self.arc.known_kbds.lock().unwrap() {
+        for kbd in &*self.arc.known_kbds.lock().unwrap_or_else(|e| e.into_inner()) {
             let Ok(kbd) = kbd.upgrade() else {
                 continue;
             };
@@ -1161,7 +1161,7 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
     /// In other words this will return `None` again, once a `keyboard_leave` occurred.
     #[cfg(feature = "wayland_frontend")]
     pub fn last_enter(&self) -> Option<Serial> {
-        *self.arc.last_enter.lock().unwrap()
+        *self.arc.last_enter.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn get_seat(&self, data: &mut D) -> Seat<D> {
@@ -1185,7 +1185,7 @@ where
         self.arc
             .internal
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .focus
             .clone()
             .map(|(focus, _)| focus)
@@ -1279,7 +1279,7 @@ impl<D: SeatHandler + 'static> KeyboardInnerHandle<'_, D> {
         // Ensure keymap is up to date.
         #[cfg(feature = "wayland_frontend")]
         if let Some(keyboard_handle) = self.seat.get_keyboard() {
-            let keymap_file = keyboard_handle.arc.keymap.lock().unwrap();
+            let keymap_file = keyboard_handle.arc.keymap.lock().unwrap_or_else(|e| e.into_inner());
             let mods = self.inner.mods_state;
             keyboard_handle.send_keymap(data, &Some(focus), &keymap_file, mods);
         }

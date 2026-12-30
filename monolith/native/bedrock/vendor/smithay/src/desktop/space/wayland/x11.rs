@@ -21,7 +21,7 @@ use super::{output_update, WindowOutputUserData};
 impl WaylandFocus for X11Surface {
     #[inline]
     fn wl_surface(&self) -> Option<Cow<'_, WlSurface>> {
-        self.state.lock().unwrap().wl_surface.clone().map(Cow::Owned)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.clone().map(Cow::Owned)
     }
 }
 
@@ -32,7 +32,7 @@ impl SpaceElement for X11Surface {
     }
 
     fn is_in_input_region(&self, point: &Point<f64, Logical>) -> bool {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(surface) = state.wl_surface.as_ref() {
             under_from_surface_tree(surface, *point, (0, 0), WindowSurfaceType::ALL).is_some()
         } else {
@@ -63,7 +63,7 @@ impl SpaceElement for X11Surface {
             state.borrow_mut().output_overlap.retain(|weak, _| weak != output);
         }
 
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(surface) = state.wl_surface.as_ref() else {
             return;
         };
@@ -74,7 +74,7 @@ impl SpaceElement for X11Surface {
         self.user_data().insert_if_missing(WindowOutputUserData::default);
         let wo_state = self.user_data().get::<WindowOutputUserData>().unwrap().borrow();
 
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(surface) = state.wl_surface.as_ref() else {
             return;
         };
@@ -109,7 +109,7 @@ where
         scale: Scale<f64>,
         alpha: f32,
     ) -> Vec<C> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(surface) = state.wl_surface.as_ref() else {
             return Vec::new();
         };

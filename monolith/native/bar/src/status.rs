@@ -102,7 +102,24 @@ fn settings(name: &str) -> serde_json::Value {
 /// parsed whole once a second to see whether this one word had changed (#43))
 fn imperial() -> bool { crate::settings::raw()["weather"]["unit"].as_str() == Some("imperial") }
 
-fn weather() -> Option<crate::desk::Weather> {
+/// an answer kept for when no other comes: the weather then, and the forecast's hours with what
+/// only the hour that has begun needs (its day, how warm it feels, whether the sun is up)
+struct Kept { w: crate::desk::Weather, asked: u64, hours: Vec<(String, Option<f32>, bool)> }
+/// the weather `now` (seconds since 1970) by an answer that's getting old (no network, a nap): the
+/// forecast it came with, from the hour that has begun on. None once that's over: no weather is
+/// better than yesterday's shown as now
+fn by_now(k: &Kept, now: u64) -> Option<crate::desk::Weather> {
+    let n = (now / 3600).saturating_sub(k.asked / 3600) as usize;
+    if n == 0 { return Some(k.w.clone()); }
+    let (date, feels, day) = k.hours.get(n)?;
+    let (_, temp, code) = *k.w.hours.get(n).filter(|_| k.hours.len() == k.w.hours.len())?;
+    let from = k.w.days.iter().position(|d| d.0 == *date)?;
+    // (measured then, and in no forecast: left out)
+    Some(crate::desk::Weather { temp, code, day: *day, feels: feels.unwrap_or(temp), hours: k.w.hours[n..].to_vec(), rain: k.w.rain.get(n..).unwrap_or(&[]).to_vec(), days: k.w.days[from..].to_vec(), humid: None, wind: None, uv: None, city: k.w.city.clone() })
+}
+fn unix() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+
+fn weather() -> Option<Kept> {
     if crate::net::off() { return None; }
     let next = settings("next.json");
     // (asked in the unit picked: every number shown, the forecast's too, then is in it)
@@ -111,21 +128,24 @@ fn weather() -> Option<crate::desk::Weather> {
     // (to about a kilometre: all a forecast needs, and not where exactly you live)
     let (lat, lon) = ((loc["latitude"].as_f64()? * 100.0).round() / 100.0, (loc["longitude"].as_f64()? * 100.0).round() / 100.0);
     let tz = loc["timezone"].as_str().unwrap_or("auto").to_string();
-    let url = format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone={}&current=temperature_2m,apparent_temperature,weather_code,is_day,relative_humidity_2m,wind_speed_10m,uv_index&hourly=temperature_2m,weather_code,precipitation_probability&forecast_hours=24&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=6{units}", tz.replace('/', "%2F"));
+    let url = format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone={}&current=temperature_2m,apparent_temperature,weather_code,is_day,relative_humidity_2m,wind_speed_10m,uv_index&hourly=temperature_2m,weather_code,precipitation_probability,apparent_temperature,is_day&forecast_hours=24&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=6{units}", tz.replace('/', "%2F").replace('+', "%2B"));
     let o = crate::net::curl().args(["-sf", "--proto", "=https", "--tlsv1.2", "--max-time", "15", &url]).output().ok()?;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).ok()?;
+    // (a little under zero is written "-0" once rounded: the bar and the widgets said "-0°")
+    let degrees = |v: &serde_json::Value| v.as_f64().map(|t| if t.round() == 0.0 { 0.0 } else { t as f32 });
     let h = &v["hourly"];
     let hours = h["time"].as_array().into_iter().flatten().enumerate().filter_map(|(i, t)| {
-        Some((t.as_str()?.get(11..16)?.to_string(), h["temperature_2m"][i].as_f64()? as f32, h["weather_code"][i].as_u64().unwrap_or(0) as u32))
+        Some((t.as_str()?.get(11..16)?.to_string(), degrees(&h["temperature_2m"][i])?, h["weather_code"][i].as_u64().unwrap_or(0) as u32))
     }).collect();
+    let more = h["time"].as_array().into_iter().flatten().enumerate().filter_map(|(i, t)| Some((t.as_str()?.get(..10)?.to_string(), degrees(&h["apparent_temperature"][i]), h["is_day"][i].as_u64() != Some(0)))).collect();
     let rain = h["precipitation_probability"].as_array().into_iter().flatten().map(|x| x.as_u64().unwrap_or(0) as u32).collect();
     let d = &v["daily"];
     let days = d["time"].as_array().into_iter().flatten().enumerate().filter_map(|(i, t)| {
-        Some((t.as_str()?.to_string(), d["temperature_2m_max"][i].as_f64()? as f32, d["temperature_2m_min"][i].as_f64()? as f32, d["weather_code"][i].as_u64().unwrap_or(0) as u32))
+        Some((t.as_str()?.to_string(), degrees(&d["temperature_2m_max"][i])?, degrees(&d["temperature_2m_min"][i])?, d["weather_code"][i].as_u64().unwrap_or(0) as u32))
     }).collect();
-    Some(crate::desk::Weather { temp: v["current"]["temperature_2m"].as_f64()? as f32, code: v["current"]["weather_code"].as_u64().unwrap_or(0) as u32, day: v["current"]["is_day"].as_u64() == Some(1),
-        feels: v["current"]["apparent_temperature"].as_f64().unwrap_or(0.0) as f32, city: loc["city"].as_str().unwrap_or("").to_string(), hours, rain, days,
-        humid: v["current"]["relative_humidity_2m"].as_f64().map(|x| x.round() as u32), wind: v["current"]["wind_speed_10m"].as_f64().map(|x| x as f32), uv: v["current"]["uv_index"].as_f64().map(|x| x as f32) })
+    Some(Kept { asked: unix(), hours: more, w: crate::desk::Weather { temp: degrees(&v["current"]["temperature_2m"])?, code: v["current"]["weather_code"].as_u64().unwrap_or(0) as u32, day: v["current"]["is_day"].as_u64() == Some(1),
+        feels: degrees(&v["current"]["apparent_temperature"]).unwrap_or(0.0), city: loc["city"].as_str().unwrap_or("").to_string(), hours, rain, days,
+        humid: v["current"]["relative_humidity_2m"].as_f64().map(|x| x.round() as u32), wind: v["current"]["wind_speed_10m"].as_f64().map(|x| x as f32), uv: v["current"]["uv_index"].as_f64().map(|x| x as f32) } })
 }
 
 /// how long until the weather is asked for again: `every` after an answer; after none, soon (5 s,
@@ -143,6 +163,7 @@ pub fn watch(tx: Sender<Status>) {
     let (wtx, wrx) = std::sync::mpsc::channel::<Option<crate::desk::Weather>>();
     std::thread::spawn(move || {
         let mut failed = 0u32;
+        let mut kept: Option<(Kept, bool, String)> = None;
         loop {
             // (Settings' default, 20 minutes, and a number as Settings writes it (20.0 too): it
             // fetched every 5 minutes with none set, or one written as 20.0 (#130))
@@ -152,10 +173,16 @@ pub fn watch(tx: Sender<Status>) {
             let here = place();
             let off = crate::net::off();
             match weather() {
-                Some(w) => { failed = 0; if wtx.send(Some(w)).is_err() { return; } }
+                Some(k) => { failed = 0; if wtx.send(Some(k.w.clone())).is_err() { return; } kept = Some((k, unit, here.clone())); }
                 // (Internet lookups off: the last weather taken away, it would only grow old (#70))
-                None if off => { failed = 0; if wtx.send(None).is_err() { return; } }
-                None => failed += 1,
+                None if off => { failed = 0; kept = None; if wtx.send(None).is_err() { return; } }
+                // (no answer: the weather it was when there last was one stood there as now, for as
+                // long as the network was away)
+                None => {
+                    failed += 1;
+                    // (…nor degrees of the unit before under the new one's sign, or another town's)
+                    if let Some((k, u, p)) = &kept { if wtx.send(if *u == unit && *p == here { by_now(k, unix()) } else { None }).is_err() { return; } }
+                }
             }
             // (waiting for the next look; the unit changed meanwhile: asked again at once, so °F
             // shows the moment it's picked instead of minutes later)
@@ -212,6 +239,23 @@ mod tests {
     #[test]
     fn the_signal_doesnt_waver() {
         assert_eq!((steady(0, 51), steady(51, 49), steady(51, 44), steady(51, 80)), (51, 51, 44, 80));
+    }
+
+    /// offline for hours: the forecast for the hour that has begun, not the weather of when it was last asked
+    #[test]
+    fn old_weather_isnt_shown_as_now() {
+        let day = |i: usize| if i < 4 { "2026-12-30" } else { "2026-12-31" };
+        let k = Kept { asked: 20 * 3600 + 900, hours: (0..24).map(|i| (day(i).to_string(), Some(i as f32 - 2.0), (12..20).contains(&i))).collect(),
+            w: crate::desk::Weather { temp: 21.0, code: 0, day: true, feels: 20.0, city: "Reykjavik".into(), hours: (0..24).map(|i| (format!("{:02}:00", (20 + i) % 24), i as f32, i as u32)).collect(),
+                rain: (0..24).collect(), days: vec![("2026-12-30".into(), 5.0, 1.0, 3), ("2026-12-31".into(), 6.0, 2.0, 61)], humid: Some(50), wind: Some(3.0), uv: Some(1.0) } };
+        assert_eq!(by_now(&k, 20 * 3600 + 3500), Some(k.w.clone()), "the same hour: as it was measured");
+        let w = by_now(&k, 25 * 3600 + 60).unwrap();
+        assert_eq!((w.temp, w.code, w.day, w.feels, w.hours[0].0.as_str(), w.rain[0], w.days[0].0.as_str(), w.days.len()), (5.0, 5, false, 3.0, "01:00", 5, "2026-12-31", 1));
+        assert!(w.humid.is_none() && w.wind.is_none() && w.uv.is_none() && w.city == "Reykjavik");
+        assert!(by_now(&k, 32 * 3600).unwrap().day);
+        assert!(by_now(&k, 44 * 3600).is_none(), "the forecast is over");
+        // (the clock put back: as it was)
+        assert_eq!(by_now(&k, 3600), Some(k.w.clone()));
     }
 
     /// no weather yet (no network at start-up): asked again in seconds, not a whole interval later

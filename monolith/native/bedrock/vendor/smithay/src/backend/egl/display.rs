@@ -228,7 +228,7 @@ impl EGLDisplay {
             });
             let weak_disp = WeakEGLDisplayHandle::from(new_display.clone());
 
-            let mut displays = DISPLAYS.lock().unwrap();
+            let mut displays = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
             displays.retain(|handle| handle.handle.strong_count() != 0);
             if displays.insert(weak_disp.clone()) {
                 new_display
@@ -854,7 +854,7 @@ impl EGLDisplay {
         })
         .map_err(Error::OtherEGLDisplayAlreadyBound)?;
         let reader = EGLBufferReader::new(self.display.clone(), display_ptr);
-        let mut global = BUFFER_READER.lock().unwrap();
+        let mut global = BUFFER_READER.lock().unwrap_or_else(|e| e.into_inner());
         if global.as_ref().and_then(|x| x.upgrade()).is_some() {
             warn!("Double bind_wl_display, smithay does not support this, please report");
         }

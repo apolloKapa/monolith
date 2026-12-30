@@ -141,7 +141,7 @@ impl<B: Backend + 'static> Dispatch<ZwlrScreencopyManagerV1, Manager> for AnvilS
         let (frame, output, region, cursor) = match request {
             zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, output, overlay_cursor } => (frame, output, None, overlay_cursor != 0),
             zwlr_screencopy_manager_v1::Request::CaptureOutputRegion { frame, output, x, y, width, height, overlay_cursor } => {
-                (frame, output, Some(Rectangle::<i32, Logical>::new((x, y).into(), (width, height).into())), overlay_cursor != 0)
+                (frame, output, Some(Rectangle::<i32, Logical>::new((x, y).into(), (width.max(0), height.max(0)).into())), overlay_cursor != 0)
             }
             zwlr_screencopy_manager_v1::Request::Destroy => return,
             _ => return,
@@ -494,6 +494,8 @@ pub(crate) struct Coming {
     size: Size<i32, BufferCoords>,
     /// passed once the picture is there
     fence: usize,
+    /// whose fence it is (`LIFE`)
+    life: u32,
     since: std::time::Instant,
 }
 
@@ -507,6 +509,17 @@ thread_local! {
     static KEPT: std::cell::RefCell<Option<Coming>> = const { std::cell::RefCell::new(None) };
     /// fences of pictures given or given up, to be let go of with the renderer at hand
     static DONE: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// which renderer it is by now: one more each time it was made anew (`forget`)
+    static LIFE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// what captures kept is let go: it was made with a renderer that's gone (lostcard.rs). A picture
+/// still on its way never comes
+pub(crate) fn forget() {
+    LIFE.with(|l| l.set(l.get().wrapping_add(1)));
+    KEPT.with(|k| k.borrow_mut().take());
+    DONE.with(|d| d.borrow_mut().clear());
+    SHEETS.with(|s| s.borrow_mut().clear());
 }
 
 impl Coming {
@@ -524,7 +537,7 @@ impl Coming {
             })
             .ok()
             .filter(|f| *f != 0)?;
-        Some(Coming { map, size, fence, since: std::time::Instant::now() })
+        Some(Coming { map, size, fence, life: LIFE.with(|l| l.get()), since: std::time::Instant::now() })
     }
 
     /// there now (or given up waiting for from afar)?
@@ -537,20 +550,35 @@ impl Coming {
 
 impl Drop for Coming {
     fn drop(&mut self) {
-        let _ = DONE.try_with(|d| d.borrow_mut().push(self.fence));
+        // (an earlier renderer's went with it)
+        if LIFE.try_with(|l| l.get()) == Ok(self.life) {
+            let _ = DONE.try_with(|d| d.borrow_mut().push(self.fence));
+        }
     }
 }
 
 /// `draw` run with its picture only asked for: what's coming, if it is
 pub(crate) fn later<T>(draw: impl FnOnce() -> T) -> (T, Option<Coming>) {
+    // (put back when `draw` panics too: that's caught further up, and with this left on every later
+    // picture of the screen taken another way came back empty)
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            LATER.with(|l| l.set(false));
+        }
+    }
     LATER.with(|l| l.set(true));
+    let back = Back;
     let r = draw();
-    LATER.with(|l| l.set(false));
+    drop(back);
     (r, KEPT.with(|k| k.borrow_mut().take()))
 }
 
 /// what was coming handed to `into`, if it's there; None: not yet, look again
 pub(crate) fn fetch<B: Backend + 'static>(state: &mut AnvilState<B>, c: &Coming, into: &mut dyn FnMut(&[u8], Size<i32, BufferCoords>) -> Result<(), String>) -> Option<Result<(), String>> {
+    if c.life != LIFE.with(|l| l.get()) {
+        return Some(Err("the graphics card was set up anew meanwhile".into()));
+    }
     let mut there = false;
     let r = B::gles(state, &mut |renderer| {
         there = c.there(renderer);

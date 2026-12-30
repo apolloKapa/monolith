@@ -4,6 +4,8 @@
 # downloaded by install/modules/files.sh.
 # Vessel, the launcher for games and apps outside Steam (monolith/native/vessel), the same way:
 # vessel-x86_64-linux (+ .sha256), downloaded by install/modules/vessel.sh and its get.sh.
+# Chisel, the autoclicker (monolith/native/chisel), the same way: chisel-x86_64-linux (+ .sha256),
+# downloaded by install/modules/chisel.sh and its get.sh.
 # Built on an older Ubuntu so the one program runs on any current glibc (Arch, Gentoo, ...); it
 # links only glibc, libxkbcommon and PAM.
 # Bedrock, the compositor (monolith/native/bedrock): bedrock-x86_64-linux (+ .sha256), downloaded by
@@ -86,6 +88,21 @@ jobs:
           strip vessel-x86_64-linux
           sha256sum vessel-x86_64-linux > vessel-x86_64-linux.sha256
           gh release upload "$TAG" vessel-x86_64-linux vessel-x86_64-linux.sha256 --clobber -R "$GITHUB_REPOSITORY"
+      - name: Build Chisel
+        working-directory: monolith/native/chisel
+        run: cargo build --release --locked
+      - name: Check Chisel runs
+        working-directory: monolith/native/chisel
+        run: ./target/release/chisel --version
+      - name: Attach Chisel to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd monolith/native/chisel/target/release
+          cp chisel chisel-x86_64-linux
+          strip chisel-x86_64-linux
+          sha256sum chisel-x86_64-linux > chisel-x86_64-linux.sha256
+          gh release upload "$TAG" chisel-x86_64-linux chisel-x86_64-linux.sha256 --clobber -R "$GITHUB_REPOSITORY"
 
   bedrock:
     runs-on: ubuntu-latest

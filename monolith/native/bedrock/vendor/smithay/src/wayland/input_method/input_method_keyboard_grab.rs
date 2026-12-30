@@ -50,7 +50,7 @@ where
         serial: Serial,
         time: u32,
     ) {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         // (Bedrock: it has just let go: the key goes where the keys go)
         let Some(keyboard) = inner.grab.as_ref() else {
             drop(inner);
@@ -117,7 +117,7 @@ impl<D: SeatHandler + 'static> Dispatch<ZwpInputMethodKeyboardGrabV2, InputMetho
         data: &InputMethodKeyboardUserData<D>,
     ) {
         {
-            let mut inner = data.handle.inner.lock().unwrap();
+            let mut inner = data.handle.inner.lock().unwrap_or_else(|e| e.into_inner());
             if inner.grab.as_ref() == Some(object) {
                 inner.grab = None;
             }

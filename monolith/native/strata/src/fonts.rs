@@ -89,7 +89,7 @@ pub fn install(ctx: &egui::Context, fonts: Vec<PathBuf>) -> JobRef {
         std::fs::create_dir_all(&d).map_err(|e| trf("couldn't make {}: {}", &[&(d.display()), &e]))?;
         job.total.store(n as u64 + 1, Ordering::Relaxed);
         let mut made = Vec::new();
-        let (mut err, mut broken) = (None, Vec::new());
+        let (mut failed, mut broken) = (Vec::new(), Vec::new());
         for f in &fonts {
             if job.stopped() {
                 break;
@@ -121,10 +121,13 @@ pub fn install(ctx: &egui::Context, fonts: Vec<PathBuf>) -> JobRef {
                 let _ = std::fs::remove_file(&part);
                 match r {
                     Ok(to) => made.push(to),
-                    // (the ones put in before it are kept, can be undone, and are in the cache (#548))
+                    // (the others are still put in, can be undone, and are in the cache (#548);
+                    // no more tried once there's no room left)
                     Err(e) => {
-                        err = Some(e);
-                        break;
+                        failed.push(e);
+                        if crate::util::free_space(&d).is_some_and(|b| b < 1 << 20) {
+                            break;
+                        }
                     }
                 }
             }
@@ -140,14 +143,12 @@ pub fn install(ctx: &egui::Context, fonts: Vec<PathBuf>) -> JobRef {
             Err(e) => Some(e.to_string()),
         };
         job.done.fetch_add(1, Ordering::Relaxed);
-        let k = made.len();
         if !made.is_empty() {
             *job.undo.lock().unwrap() = Some(ops::Undo::made(made));
         }
-        let before = if k > 0 { trf(" ({} put in before it can be undone)", &[&k]) } else { String::new() };
         let mut said: Vec<String> = Vec::new();
-        if let Some(e) = err {
-            said.push(format!("{e}{before}"));
+        if !failed.is_empty() {
+            said.push(ops::say_failed(&failed, false));
         }
         if !broken.is_empty() {
             said.push(trf("Not a font that can be read, so left out: {}", &[&(broken.join(", "))]));

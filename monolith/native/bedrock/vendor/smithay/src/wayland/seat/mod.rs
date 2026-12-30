@@ -174,7 +174,7 @@ impl<D: SeatHandler + 'static> SeatState<D> {
         let Seat { arc } = self.new_seat(name);
 
         let global_id = display.create_global::<D, _, _>(9, SeatGlobalData { arc: arc.clone() });
-        arc.inner.lock().unwrap().global = Some(global_id);
+        arc.inner.lock().unwrap_or_else(|e| e.into_inner()).global = Some(global_id);
 
         Seat { arc }
     }
@@ -183,7 +183,7 @@ impl<D: SeatHandler + 'static> SeatState<D> {
 impl<D: SeatHandler + 'static> Seat<D> {
     /// Checks whether a given [`WlSeat`] is associated with this [`Seat`]
     pub fn owns(&self, seat: &wl_seat::WlSeat) -> bool {
-        let inner = self.arc.inner.lock().unwrap();
+        let inner = self.arc.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.known_seats.iter().any(|s| s == seat)
     }
 
@@ -199,7 +199,7 @@ impl<D: SeatHandler + 'static> Seat<D> {
         self.arc
             .inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .known_seats
             .iter()
             .filter_map(|w| w.upgrade().ok())
@@ -209,7 +209,7 @@ impl<D: SeatHandler + 'static> Seat<D> {
 
     /// Get the id of WlSeat global
     pub fn global(&self) -> Option<GlobalId> {
-        self.arc.inner.lock().unwrap().global.as_ref().cloned()
+        self.arc.inner.lock().unwrap_or_else(|e| e.into_inner()).global.as_ref().cloned()
     }
 }
 
@@ -269,7 +269,7 @@ where
     ) {
         match request {
             wl_seat::Request::GetPointer { id } => {
-                let inner = data.arc.inner.lock().unwrap();
+                let inner = data.arc.inner.lock().unwrap_or_else(|e| e.into_inner());
 
                 let client_scale = state.client_compositor_state(client).clone_client_scale();
                 let pointer = data_init.init(
@@ -288,7 +288,7 @@ where
                 }
             }
             wl_seat::Request::GetKeyboard { id } => {
-                let inner = data.arc.inner.lock().unwrap();
+                let inner = data.arc.inner.lock().unwrap_or_else(|e| e.into_inner());
 
                 let keyboard = data_init.init(
                     id,
@@ -304,7 +304,7 @@ where
                 }
             }
             wl_seat::Request::GetTouch { id } => {
-                let inner = data.arc.inner.lock().unwrap();
+                let inner = data.arc.inner.lock().unwrap_or_else(|e| e.into_inner());
 
                 let client_scale = state.client_compositor_state(client).clone_client_scale();
                 let touch = data_init.init(
@@ -332,7 +332,7 @@ where
         data.arc
             .inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .known_seats
             .retain(|s| s.id() != seat.id());
     }
@@ -366,7 +366,7 @@ where
             resource.name(global_data.arc.name.clone());
         }
 
-        let mut inner = global_data.arc.inner.lock().unwrap();
+        let mut inner = global_data.arc.inner.lock().unwrap_or_else(|e| e.into_inner());
         resource.capabilities(inner.compute_caps());
         inner.known_seats.push(resource.downgrade());
     }

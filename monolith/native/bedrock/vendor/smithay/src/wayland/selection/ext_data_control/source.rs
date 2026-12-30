@@ -49,7 +49,7 @@ where
     ) {
         match request {
             ext_data_control_source_v1::Request::Offer { mime_type } => {
-                let mut data = data.inner.lock().unwrap();
+                let mut data = data.inner.lock().unwrap_or_else(|e| e.into_inner());
                 data.mime_types.push(mime_type);
             }
             ext_data_control_source_v1::Request::Destroy => (),

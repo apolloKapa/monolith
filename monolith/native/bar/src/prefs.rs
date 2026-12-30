@@ -4022,7 +4022,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut hits = paint_once(p, canvas, w, h, s, progress, st);
     // (Islands: a piece is drawn before what's on it, as tall as it was last time. One that came
     // out another size, or a page just opened: drawn again at once, now that it's known)
-    for _ in 0..2 { if !st.isl.again || !crate::prefisl::on(st) { break; } hits = paint_once(p, canvas, w, h, s, progress, st); }
+    for _ in 0..3 { if !st.isl.again || !crate::prefisl::on(st) { break; } hits = paint_once(p, canvas, w, h, s, progress, st); }
     crate::preflooks::end(p, as_);
     hits
 }
@@ -6734,8 +6734,8 @@ fn sway_seed() {
     add("window-rule|geometry-corner-radius", n.get("radius").cloned());
     add("layout/border|on", n.get("border_on").cloned());
     add("layout/border|width", n.get("border_width").cloned());
-    add("border:active", n.get("border_active").and_then(|c| c.as_str()).map(|c| Value::from(&c[..c.len().min(7)])));
-    add("border:inactive", n.get("border_inactive").and_then(|c| c.as_str()).map(|c| Value::from(&c[..c.len().min(7)])));
+    add("border:active", n.get("border_active").and_then(|c| c.as_str()).map(|c| Value::from(c.get(..7).unwrap_or(c))));
+    add("border:inactive", n.get("border_inactive").and_then(|c| c.as_str()).map(|c| Value::from(c.get(..7).unwrap_or(c))));
     add("cursor|xcursor-theme", n.get("cursor_theme").cloned());
     add("cursor|xcursor-size", n.get("cursor_size").cloned());
     add("input/keyboard/xkb|layout", n.get("kb_layout").cloned());

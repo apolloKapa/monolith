@@ -114,7 +114,7 @@ pub(crate) struct WpRelativePointerHandle {
 
 impl WpRelativePointerHandle {
     fn new_relative_pointer(&self, pointer: ZwpRelativePointerV1) {
-        self.known_relative_pointers.lock().unwrap().push(pointer);
+        self.known_relative_pointers.lock().unwrap_or_else(|e| e.into_inner()).push(pointer);
     }
 
     pub(super) fn relative_motion<D: SeatHandler + 'static>(
@@ -145,7 +145,7 @@ impl WpRelativePointerHandle {
     }
 
     fn for_each_focused_pointer(&self, surface: &WlSurface, mut f: impl FnMut(ZwpRelativePointerV1)) {
-        let inner = self.known_relative_pointers.lock().unwrap();
+        let inner = self.known_relative_pointers.lock().unwrap_or_else(|e| e.into_inner());
         for ptr in &*inner {
             if ptr.id().same_client_as(&surface.id()) {
                 f(ptr.clone())
@@ -273,7 +273,7 @@ where
                 .wp_relative
                 .known_relative_pointers
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .retain(|p| p.id() != object.id());
         }
     }

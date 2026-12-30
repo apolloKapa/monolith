@@ -345,9 +345,6 @@ pub static ABOUT: std::sync::Mutex<Option<About>> = std::sync::Mutex::new(None);
 fn about<R>(f: impl FnOnce(&mut About) -> R) -> R { let mut g = ABOUT.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(About::default)) }
 pub fn version() -> String { crate::helper::shell_dir().and_then(|d| std::fs::read_to_string(d.join("../version.txt")).ok()).unwrap_or_default().trim().to_string() }
 
-/// Chisel's Update was pressed: its card says what was found
-static CHISEL_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-pub fn chisel_check() { CHISEL_ASKED.store(true, std::sync::atomic::Ordering::Relaxed); about_check(); }
 /// looks for a new version now (the card's button, and once when the page opens)
 pub fn about_check() {
     // (nothing's asked with Internet lookups off, and the card says so (#70))
@@ -493,12 +490,14 @@ pub(crate) fn rests(f: fn()) {
     RESTS.with(|r| { let mut r = r.borrow_mut(); if !r.iter().any(|g| *g as usize == f as usize) { r.push(f); } });
 }
 /// The pages' kept pictures (the wallpaper's previews, the bar's, the logos, the icon samples:
-/// ~7 MB after a look through Settings, kept for the rest of the session) let go two minutes
-/// after Settings closed: opened again soon after it's instant, later they're made again as
-/// they're shown. Asked once a second; true when something was let go
+/// ~7 MB after a look through Settings, kept for the rest of the session) let go ten seconds
+/// after Settings closed (two minutes until 8.2.7: with the backdrop's, some 30 MB the shell held
+/// that long after every look into Settings): opened again right after it's instant, later
+/// they're made again as they're shown. Asked once a second; true when something was let go
+pub const KEPT_S: u64 = 10;
 pub fn kept_idle(open: bool) -> bool {
     if open { SEEN_OPEN.with(|c| c.set(Some(std::time::Instant::now()))); return false; }
-    if !SEEN_OPEN.with(|c| c.get()).is_some_and(|t| t.elapsed().as_secs() >= 120) { return false; }
+    if !SEEN_OPEN.with(|c| c.get()).is_some_and(|t| t.elapsed().as_secs() >= KEPT_S) { return false; }
     SEEN_OPEN.with(|c| c.set(None));
     let all = RESTS.with(|r| r.borrow().clone());
     for f in all { f(); }
@@ -773,8 +772,9 @@ pub fn gpu_name(raw: &str) -> String {
     let vendor = if r.contains("NVIDIA") || r.contains("nVidia") { "NVIDIA" } else if r.contains("AMD") || r.contains("ATI") || r.contains("Advanced Micro") { "AMD" } else if r.contains("Intel") { "Intel" } else { "" };
     // (the last [...] is the product's own name; [AMD/ATI] is the maker's)
     if let (Some(a), Some(b)) = (r.rfind('['), r.rfind(']')) {
-        let inner = &r[a + 1..b];
-        if b > a && inner != "AMD/ATI" && !inner.is_empty() { return format!("{vendor} {inner}").trim().to_string(); }
+        // (a name cut short by its driver: "[AMD/ATI] Navi 48 [Radeon")
+        let inner = r.get(a + 1..b).unwrap_or("");
+        if inner != "AMD/ATI" && !inner.is_empty() { return format!("{vendor} {inner}").trim().to_string(); }
     }
     let mut t = r.to_string();
     for (long, short) in [("Advanced Micro Devices, Inc. [AMD/ATI]", "AMD"), ("Advanced Micro Devices, Inc.", "AMD"), ("NVIDIA Corporation", "NVIDIA"), ("Intel Corporation", "Intel"), ("Corporation", "")] { t = t.replace(long, short); }
@@ -843,11 +843,13 @@ pub struct Extras {
     pub strata: Option<(bool, String, bool)>,
     /// Vessel: installed, its version
     pub vessel: Option<(bool, String)>,
+    /// Chisel, the autoclicker: installed, its version
+    pub chisel: Option<(bool, String)>,
     /// Microsoft's fonts (ms-fonts.sh): Microsoft's own files, the free ones, those from a Windows
     pub fonts: Option<[usize; 3]>,
     pub wms: Option<Vec<(String, String)>>,
 }
-static EXTRAS: std::sync::Mutex<Extras> = std::sync::Mutex::new(Extras { at: None, busy: false, strata: None, vessel: None, fonts: None, wms: None });
+static EXTRAS: std::sync::Mutex<Extras> = std::sync::Mutex::new(Extras { at: None, busy: false, strata: None, vessel: None, chisel: None, fonts: None, wms: None });
 
 /// looked up again (on the page, every few seconds; at once after the terminal it opened closes)
 pub fn extras_look(now: bool) {
@@ -883,6 +885,15 @@ pub fn extras_look(now: bool) {
         } else {
             (std::env::var("PATH").unwrap_or_default().split(':').any(|d| !d.is_empty() && std::path::Path::new(d).join("vessel").is_file()), String::new())
         };
+        // (Chisel the same: only Monolith's own install is run to ask)
+        let cown = std::path::PathBuf::from(format!("{home}/.local/bin/chisel"));
+        let chisel = if cown.is_file() {
+            let v = std::process::Command::new(&cown).arg("--version").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().last().unwrap_or("").to_string()).unwrap_or_default();
+            (true, v)
+        } else {
+            (std::env::var("PATH").unwrap_or_default().split(':').any(|d| !d.is_empty() && std::path::Path::new(d).join("chisel").is_file()), String::new())
+        };
         let fdir = std::env::var("XDG_DATA_HOME").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{home}/.local/share"));
         let fonts = ["core", "free", "yours"].map(|k| std::fs::read_dir(format!("{fdir}/fonts/monolith-microsoft/{k}")).into_iter().flatten().flatten()
             .filter(|f| matches!(f.path().extension().and_then(|e| e.to_str()), Some("ttf" | "ttc"))).count());
@@ -898,6 +909,7 @@ pub fn extras_look(now: bool) {
         let mut e = EXTRAS.lock().unwrap_or_else(|e| e.into_inner());
         e.strata = Some(strata);
         e.vessel = Some(vessel);
+        e.chisel = Some(chisel);
         if wms.as_ref().is_some_and(|w| !w.is_empty()) || e.wms.is_none() { e.wms = wms; }
         e.busy = false;
         drop(e);
@@ -4232,18 +4244,21 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         // Extras → Strata: its logo, what it does, whether it's here, and the buttons
         // Extras → Strata, Extras → Vessel: the app with its logo, whether it's installed, and the
         // buttons that install, update, open or remove it (`monolith strata …`, `monolith vessel …`)
-        "extras:strata" | "extras:vessel" => {
+        // (Chisel, the autoclicker, is an app of its own as they are: up to 8.2.7 it was a part of the shell)
+        "extras:strata" | "extras:vessel" | "extras:chisel" => {
             extras_look(false);
             let e = extras_now();
             let vessel = kind == "extras:vessel";
+            let chisel = kind == "extras:chisel";
             let pad = 22.0;
             let (container, _, _, text, sub, accent) = tones(p);
             let room = w - 2.0 * pad - 96.0;
-            let about = crate::i18n::tr(if vessel { "Monolith's launcher for the games and apps you have outside Steam: Windows games through Proton or Wine, and native ones, each with its cover, its own prefix and its settings. It follows your theme's colours and style, like Strata, and gets new GE-Proton releases by itself." }
+            let about = crate::i18n::tr(if chisel { "An autoclicker. Set the time between two clicks, which button it presses and how often, and where: at the pointer, or at a place you pick on the screen." }
+                else if vessel { "Monolith's launcher for the games and apps you have outside Steam: Windows games through Proton or Wine, and native ones, each with its cover, its own prefix and its settings. It follows your theme's colours and style, like Strata, and gets new GE-Proton releases by itself." }
                 else { "Monolith's own file manager, in your theme's colours and icons. It converts anything (a song into a video, a video small enough to send, photos into one PDF), opens phones, cameras and archives like folders, finds duplicate files and shows what fills your disk." });
             let lines = wrap(p, &about, 12.5 * s, room * s);
             // (installed, its version, and for Strata whether your folders open in it)
-            let found: Option<(bool, String, bool)> = if vessel { e.vessel.clone().map(|(on, v)| (on, v, false)) } else { e.strata.clone() };
+            let found: Option<(bool, String, bool)> = if chisel { e.chisel.clone().map(|(on, v)| (on, v, false)) } else if vessel { e.vessel.clone().map(|(on, v)| (on, v, false)) } else { e.strata.clone() };
             let state = match &found {
                 None => crate::i18n::tr("Looking…").to_string(),
                 Some((false, _, _)) => crate::i18n::tr("Not installed").to_string(),
@@ -4255,6 +4270,8 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             };
             let installed = found.as_ref().is_some_and(|x| x.0);
             let note = crate::i18n::tr(match (installed, vessel) {
+                (true, _) if chisel => "Update gets the newest build. Remove takes it off this computer; its settings stay.",
+                (false, _) if chisel => "Downloads the newest build from Monolith's releases (or builds it, where that can't run) and puts it in your apps. Nothing needs your password.",
                 (true, true) => "Update gets the newest build. Remove takes it off this computer; your library, covers, settings and game prefixes stay.",
                 (true, false) => "Update gets the newest build. Remove takes it off this computer; its settings stay.",
                 (false, true) => "Downloads the newest build from Monolith's releases (or builds it, where that can't run) and puts it in your apps. A library you already have in Vessel is kept. Nothing needs your password.",
@@ -4269,11 +4286,11 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 let (ow, oc) = crate::draw::outline(text, accent);
                 crate::prefs::boxed(pm, x, y, w, total, 20.0, crate::prefrail::plain(container), crate::prefrail::edge(ow), oc, s);
                 let lp = (80.0 * s).round() as u32;
-                if let Some(pic) = logo_pic(if vessel { "vessel" } else { "strata" }, lp) {
+                if let Some(pic) = logo_pic(if chisel { "chisel" } else if vessel { "vessel" } else { "strata" }, lp) {
                     crate::draw::blit_over(pm, &pic.as_ref(), ((x + pad) * s).round() as i32, ((y + pad) * s).round() as i32, None);
                 }
                 let tx = x + pad + 96.0;
-                p.text_k(pm, if vessel { "Vessel" } else { "Strata" }, tx * s, (y + pad + 12.0) * s, 20.0 * s, text, 5);
+                p.text_k(pm, if chisel { "Chisel" } else if vessel { "Vessel" } else { "Strata" }, tx * s, (y + pad + 12.0) * s, 20.0 * s, text, 5);
                 p.text_k(pm, &state, tx * s, (y + pad + 34.0) * s, 12.0 * s, if installed { accent } else { sub }, 0);
                 for (i, l) in lines.iter().enumerate() {
                     p.text_k(pm, l, tx * s, (y + pad + 58.0 + i as f32 * 18.0) * s, 12.5 * s, text, 0);
@@ -4284,53 +4301,13 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             }
             let mid = y + pad + top_h + 16.0 + 20.0;
             let mut bx = x + pad;
-            let (open, put, out) = if vessel { ("vessel-open", "vessel-install", "vessel-remove") } else { ("strata-open", "strata-install", "strata-remove") };
+            let (open, put, out) = if chisel { ("chisel-open", "chisel-install", "chisel-remove") } else if vessel { ("vessel-open", "vessel-install", "vessel-remove") } else { ("strata-open", "strata-install", "strata-remove") };
             if installed {
-                bx += press(p, pm.as_deref_mut(), bx, mid, if vessel { "Open Vessel" } else { "Open Strata" }, if vessel { "sports_esports" } else { "folder_open" }, true, Hit::Set("extras:do", open), st, hits, s) + 8.0;
+                bx += press(p, pm.as_deref_mut(), bx, mid, if chisel { "Open Chisel" } else if vessel { "Open Vessel" } else { "Open Strata" }, if chisel { "mouse" } else if vessel { "sports_esports" } else { "folder_open" }, true, Hit::Set("extras:do", open), st, hits, s) + 8.0;
                 bx += press(p, pm.as_deref_mut(), bx, mid, "Update", "download", false, Hit::Set("extras:do", put), st, hits, s) + 8.0;
                 press(p, pm.as_deref_mut(), bx, mid, "Remove", "delete", false, Hit::Set("extras:do", out), st, hits, s);
             } else {
-                press(p, pm.as_deref_mut(), bx, mid, if vessel { "Install Vessel" } else { "Install Strata" }, "download", true, Hit::Set("extras:do", put), st, hits, s);
-            }
-            return Some(total);
-        }
-        // Extras → Chisel: the autoclicker, part of the shell itself: Remove hides it everywhere,
-        // Update is Monolith's own (looked for first, so it's never fetched for nothing)
-        "extras:chisel" => {
-            let gone = crate::clickwin::removed(&crate::settings::raw());
-            let a = about_now();
-            let asked = CHISEL_ASKED.load(std::sync::atomic::Ordering::Relaxed);
-            let checking = asked && a.state == "checking";
-            let state = if gone { crate::i18n::tr("Not installed").to_string() }
-                else if checking { crate::i18n::tr("Looking for updates…").to_string() }
-                else if a.newer { crate::i18n::trf("A new version is here{}", &[&(if a.new_version.is_empty() || ["new", "git"].contains(&a.new_version.as_str()) { String::new() } else { format!(": {}", a.new_version) })]) }
-                else if !asked { crate::i18n::tr("Part of Monolith").to_string() }
-                else { crate::i18n::tr(if crate::net::off() { "Not looking for updates" } else if a.state == "offline" { "Couldn't reach GitHub" } else if a.state == "failed" { "Couldn't check for updates" } else { "Monolith is up to date" }).to_string() };
-            let pad = 22.0;
-            let (container, _, _, text, sub, accent) = tones(p);
-            let room = w - 2.0 * pad - 96.0;
-            let lines = wrap(p, &crate::i18n::tr("Monolith's autoclicker. Set the time between two clicks, which button it presses and how often, and where: at the pointer, or at a place you pick on the screen. Its hotkey starts and stops it with the window shut too."), 12.5 * s, room * s);
-            let notes = wrap(p, &crate::i18n::tr(if gone { "It's a part of Monolith, so it's back at once, with its settings and its shortcut." } else { "Update looks for a new version, which comes with Monolith's. Remove takes it out of the launcher, the menus and your shortcuts; its settings stay." }), 11.5 * s, (w - 2.0 * pad) * s);
-            let top_h = (26.0 + 20.0 + lines.len() as f32 * 18.0 + 10.0 + 20.0).max(96.0);
-            let total = pad + top_h + 16.0 + 40.0 + 12.0 + notes.len() as f32 * 16.0 + pad;
-            let mut pm = pm;
-            if let Some(pm) = pm.as_deref_mut() {
-                let (ow, oc) = crate::draw::outline(text, accent);
-                crate::prefs::boxed(pm, x, y, w, total, 20.0, crate::prefrail::plain(container), crate::prefrail::edge(ow), oc, s);
-                if let Some(pic) = logo_pic("chisel", (80.0 * s).round() as u32) { crate::draw::blit_over(pm, &pic.as_ref(), ((x + pad) * s).round() as i32, ((y + pad) * s).round() as i32, None); }
-                let tx = x + pad + 96.0;
-                p.text_k(pm, "Chisel", tx * s, (y + pad + 12.0) * s, 20.0 * s, text, 5);
-                p.text_k(pm, &state, tx * s, (y + pad + 34.0) * s, 12.0 * s, if gone { sub } else { accent }, 0);
-                for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, tx * s, (y + pad + 58.0 + i as f32 * 18.0) * s, 12.5 * s, text, 0); }
-                for (i, l) in notes.iter().enumerate() { p.text_k(pm, l, (x + pad) * s, (y + pad + top_h + 16.0 + 40.0 + 12.0 + 8.0 + i as f32 * 16.0) * s, 11.5 * s, sub, 0); }
-            }
-            let (mut bx, mid) = (x + pad, y + pad + top_h + 16.0 + 20.0);
-            if gone { press(p, pm.as_deref_mut(), bx, mid, "Install Chisel", "download", true, Hit::Set("extras:do", "chisel-install"), st, hits, s); }
-            else {
-                bx += press(p, pm.as_deref_mut(), bx, mid, "Open Chisel", "mouse", true, Hit::Set("extras:do", "chisel-open"), st, hits, s) + 8.0;
-                let (label, act) = if a.newer && !checking { ("Update now", "chisel-update") } else { (if checking { "Checking…" } else { "Update" }, "chisel-check") };
-                bx += press(p, pm.as_deref_mut(), bx, mid, label, "download", false, Hit::Set("extras:do", act), st, hits, s) + 8.0;
-                press(p, pm.as_deref_mut(), bx, mid, "Remove", "delete", false, Hit::Set("extras:do", "chisel-remove"), st, hits, s);
+                press(p, pm.as_deref_mut(), bx, mid, if chisel { "Install Chisel" } else if vessel { "Install Vessel" } else { "Install Strata" }, "download", true, Hit::Set("extras:do", put), st, hits, s);
             }
             return Some(total);
         }

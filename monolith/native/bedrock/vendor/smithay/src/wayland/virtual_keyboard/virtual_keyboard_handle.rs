@@ -92,7 +92,7 @@ where
             }
             zwp_virtual_keyboard_v1::Request::Key { time, key, state } => {
                 // Ensure keymap was initialized.
-                let mut virtual_data = data.handle.inner.lock().unwrap();
+                let mut virtual_data = data.handle.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let vk_state = match virtual_data.state.as_mut() {
                     Some(vk_state) => vk_state,
                     None => {
@@ -103,7 +103,7 @@ where
 
                 // Ensure virtual keyboard's keymap is active.
                 let keyboard_handle = data.seat.get_keyboard().unwrap();
-                let mut internal = keyboard_handle.arc.internal.lock().unwrap();
+                let mut internal = keyboard_handle.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
                 let focus = internal.focus.as_mut().map(|(focus, _)| focus);
                 keyboard_handle.send_keymap(user_data, &focus, &vk_state.keymap, vk_state.mods);
 
@@ -128,7 +128,7 @@ where
                 group,
             } => {
                 // Ensure keymap was initialized.
-                let mut virtual_data = data.handle.inner.lock().unwrap();
+                let mut virtual_data = data.handle.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let state = match virtual_data.state.as_mut() {
                     Some(state) => state,
                     None => {
@@ -145,7 +145,7 @@ where
 
                 // Ensure virtual keyboard's keymap is active.
                 let keyboard_handle = data.seat.get_keyboard().unwrap();
-                let mut internal = keyboard_handle.arc.internal.lock().unwrap();
+                let mut internal = keyboard_handle.arc.internal.lock().unwrap_or_else(|e| e.into_inner());
                 let focus = internal.focus.as_mut().map(|(focus, _)| focus);
                 let keymap_changed =
                     keyboard_handle.send_keymap(user_data, &focus, &state.keymap, state.mods);
@@ -203,7 +203,7 @@ where
     };
 
     // Store active virtual keyboard map.
-    let mut inner = data.handle.inner.lock().unwrap();
+    let mut inner = data.handle.inner.lock().unwrap_or_else(|e| e.into_inner());
     let mods = inner.state.take().map(|state| state.mods).unwrap_or_default();
     inner.state = Some(VirtualKeyboardState {
         mods,

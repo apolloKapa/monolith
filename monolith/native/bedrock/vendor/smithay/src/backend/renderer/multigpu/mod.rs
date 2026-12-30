@@ -482,7 +482,7 @@ impl<A: GraphicsApi> GpuManager<A> {
             (),
             |_surface, states, _| {
                 if let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() {
-                    let mut data_ref = data.lock().unwrap();
+                    let mut data_ref = data.lock().unwrap_or_else(|e| e.into_inner());
                     let data = &mut *data_ref;
                     if data.textures.is_empty() {
                         // Import a new buffer if available
@@ -562,7 +562,7 @@ impl<A: GraphicsApi> GpuManager<A> {
                 let src_node = import_on_src_node(dmabuf, Some(damage), &mut texture, first, None, devices)?;
 
                 if src_node != target_node {
-                    let mut texture_internal = texture.0.lock().unwrap();
+                    let mut texture_internal = texture.0.lock().unwrap_or_else(|e| e.into_inner());
                     let api_textures = texture_internal.textures.get_mut(&TypeId::of::<A>()).unwrap();
 
                     {
@@ -1578,6 +1578,16 @@ struct MultiTextureInternal {
     format: Option<Fourcc>,
     #[allow(dead_code)]
     buffer_format: Format,
+    /// Bedrock: which renderers it was made with (`RENEWED`)
+    renewed: usize,
+}
+
+/// Bedrock: how often the cards' renderers were made anew (`GpuManager::renew`). A surface keeps its
+/// pictures by the card alone, and one made with a renderer that's gone is another picture, or none,
+/// to the new one
+static RENEWED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn renewed() -> usize {
+    RENEWED.load(std::sync::atomic::Ordering::Relaxed)
 }
 // SAFETY: We require `Send` for textures of renderers suitable for the MultiRenderer.
 //  Type erasure just forces us to do this instead.
@@ -1621,15 +1631,17 @@ impl MultiTexture {
                     size,
                     format: None,
                     buffer_format,
+                    renewed: renewed(),
                 }))
             });
         {
-            let mut internal = internal.lock().unwrap();
-            if internal.size != size || internal.buffer_format != buffer_format {
+            let mut internal = internal.lock().unwrap_or_else(|e| e.into_inner());
+            if internal.size != size || internal.buffer_format != buffer_format || internal.renewed != renewed() {
                 internal.textures.clear();
                 internal.format = None;
                 internal.size = size;
                 internal.buffer_format = buffer_format;
+                internal.renewed = renewed();
             }
         }
         MultiTexture(internal)
@@ -1641,6 +1653,7 @@ impl MultiTexture {
             size,
             format: None,
             buffer_format,
+            renewed: renewed(),
         })))
     }
 
@@ -1657,7 +1670,7 @@ impl MultiTexture {
     where
         <<A::Device as ApiDevice>::Renderer as RendererSuper>::TextureId: Clone + Send + 'static,
     {
-        let tex = self.0.lock().unwrap();
+        let tex = self.0.lock().unwrap_or_else(|e| e.into_inner());
         tex.textures
             .get(&TypeId::of::<A>())
             .and_then(|textures| textures.get(render))
@@ -1678,7 +1691,7 @@ impl MultiTexture {
     where
         <<A::Device as ApiDevice>::Renderer as RendererSuper>::TextureId: 'static,
     {
-        let mut tex = self.0.lock().unwrap();
+        let mut tex = self.0.lock().unwrap_or_else(|e| e.into_inner());
         tex.textures
             .get_mut(&TypeId::of::<A>())
             .and_then(|textures| textures.get_mut(render))
@@ -1696,7 +1709,7 @@ impl MultiTexture {
     ) where
         <<A::Device as ApiDevice>::Renderer as RendererSuper>::TextureId: 'static,
     {
-        let mut tex = self.0.lock().unwrap();
+        let mut tex = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let format = texture.format();
         if format != tex.format && !tex.textures.is_empty() {
             warn!(has = ?tex.format, got = ?format, "Multi-SubTexture with wrong format!");
@@ -1734,7 +1747,7 @@ impl MultiTexture {
         <T::Device as ApiDevice>::Renderer: ExportMem,
         <<T::Device as ApiDevice>::Renderer as ExportMem>::TextureMapping: 'static,
     {
-        let mut tex_ref = self.0.lock().unwrap();
+        let mut tex_ref = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let tex = &mut *tex_ref;
 
         let textures = tex.textures.entry(TypeId::of::<R>()).or_default();
@@ -1795,16 +1808,16 @@ impl MultiTexture {
 
 impl Texture for MultiTexture {
     fn size(&self) -> Size<i32, BufferCoords> {
-        self.0.lock().unwrap().size
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).size
     }
     fn width(&self) -> u32 {
-        self.0.lock().unwrap().size.w as u32
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).size.w as u32
     }
     fn height(&self) -> u32 {
-        self.0.lock().unwrap().size.h as u32
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).size.h as u32
     }
     fn format(&self) -> Option<Fourcc> {
-        self.0.lock().unwrap().format
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).format
     }
 }
 
@@ -1890,7 +1903,7 @@ where
                 "Failed to render texture {:?}, import for wrong devices {:?}? {:?}",
                 Arc::as_ptr(&texture.0),
                 self.node,
-                texture.0.lock().unwrap(),
+                texture.0.lock().unwrap_or_else(|e| e.into_inner()),
             );
             Ok(())
         }
@@ -2612,7 +2625,7 @@ where
                 .as_ref()
                 .is_some_and(|target| src_node == *target.device.node())
             {
-                let mut texture_internal = texture.0.lock().unwrap();
+                let mut texture_internal = texture.0.lock().unwrap_or_else(|e| e.into_inner());
                 // make sure our target exists
                 texture_internal.textures.entry(TypeId::of::<R>()).or_default();
 
@@ -2663,7 +2676,7 @@ where
                 .iter_mut()
                 .find(|other| src_node == *other.node())
             {
-                let mut texture_internal = texture.0.lock().unwrap();
+                let mut texture_internal = texture.0.lock().unwrap_or_else(|e| e.into_inner());
                 let api_textures = texture_internal.textures.get_mut(&TypeId::of::<R>()).unwrap();
                 let mut target_texture = api_textures.remove(self.render.node());
                 let src_texture = match api_textures.get(&src_node).unwrap() {

@@ -278,6 +278,7 @@ source "$MODULES_DIR/deploy.sh"
 source "$MODULES_DIR/native.sh"
 source "$MODULES_DIR/files.sh"
 source "$MODULES_DIR/vessel.sh"
+source "$MODULES_DIR/chisel.sh"
 source "$MODULES_DIR/apps.sh"
 source "$MODULES_DIR/niri.sh"
 source "$MODULES_DIR/pam.sh"
@@ -333,6 +334,12 @@ OPT_NIRI_EXTRAS="$(patched_choice "$NIRI_EXTRAS_STATE_FILE" niri_extras_patched)
 # Monolith's is here already (then it's brought up to date along with Monolith)
 OPT_VESSEL=false
 vessel_present && OPT_VESSEL=true
+# Chisel, the autoclicker (modules/chisel.sh): an app of its own since 8.2.8. Brought up to date
+# when Monolith's is here; and installed once where the one that was a part of the shell was used
+OPT_CHISEL=false
+chisel_present && OPT_CHISEL=true
+CHISEL_MOVES=false
+if [ "$OPT_CHISEL" = false ] && chisel_installable && chisel_was_used; then OPT_CHISEL=true; CHISEL_MOVES=true; fi
 
 # other shells on this PC (Noctalia, Caelestia, Waybar …): the ones only the desktop Monolith is
 # set up on starts are replaced unless told not to. One on another desktop (Serpantinum on Hyprland
@@ -467,6 +474,10 @@ step "Apps"
 install_apps "$PROJECT_ROOT"
 # (Vessel, when it's switched on: downloaded, else built; off, one that's here is left as it is)
 if [ "$OPT_VESSEL" = true ]; then vessel_install "$PROJECT_ROOT" "$TARGET_VERSION" || true; fi
+# (Chisel the same; where it takes the place of the shell's own: what was set there goes with it)
+if [ "$OPT_CHISEL" = true ]; then
+    if chisel_install "$PROJECT_ROOT" "$TARGET_VERSION"; then [ "$CHISEL_MOVES" = true ] && chisel_carry; fi
+fi
 ensure_local_bin_path
 install_desktop_entry "$PROJECT_ROOT"
 deploy_dotfiles_extras "$PROJECT_ROOT"

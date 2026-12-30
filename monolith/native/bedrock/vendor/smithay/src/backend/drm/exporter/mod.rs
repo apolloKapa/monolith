@@ -78,13 +78,13 @@ where
         buffer: ExportBuffer<'_, B>,
         use_opaque: bool,
     ) -> Result<Option<Self::Framebuffer>, Self::Error> {
-        let guard = self.lock().unwrap();
+        let guard = self.lock().unwrap_or_else(|e| e.into_inner());
         guard.add_framebuffer(drm, buffer, use_opaque)
     }
 
     #[inline]
     fn can_add_framebuffer(&self, buffer: &ExportBuffer<'_, B>) -> bool {
-        let guard = self.lock().unwrap();
+        let guard = self.lock().unwrap_or_else(|e| e.into_inner());
         guard.can_add_framebuffer(buffer)
     }
 }

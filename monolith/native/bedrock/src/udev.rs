@@ -129,6 +129,8 @@ struct UdevOutputId {
 pub struct UdevData {
     /// when this session started, or was last come back to (look_at_screens)
     fresh: Instant,
+    /// the timer of the look at the screens now and then (look_now_and_then)
+    look_timer: Option<RegistrationToken>,
     pub session: LibSeatSession,
     dh: DisplayHandle,
     dmabuf_state: Option<(DmabufState, DmabufGlobal)>,
@@ -152,6 +154,13 @@ pub struct UdevData {
     /// screens set to show another that isn't there, with no other screen on: a desktop of their own
     /// till it's back
     alone: std::collections::HashSet<String>,
+    /// a laptop's own screen that's off in the settings, on all the same while no other is there
+    /// (own_screen_alone)
+    lit: std::collections::HashSet<String>,
+    /// a graphics card that lost what's drawn with
+    lost: crate::lostcard::Lost,
+    /// a frame got onto a screen since Bedrock started (see `frame_refused`)
+    shown_once: bool,
 }
 
 impl UdevData {
@@ -170,6 +179,22 @@ impl UdevData {
     pub fn debug_flags(&self) -> DebugFlags {
         self.debug_flags
     }
+
+    fn card_lost(&mut self) -> bool {
+        #[cfg(feature = "cardtest")]
+        if crate::lostcard::pretend(false) {
+            return true;
+        }
+        self.gpus.lost()
+    }
+
+    fn card_renew(&mut self) -> Result<(), String> {
+        #[cfg(feature = "cardtest")]
+        if crate::lostcard::pretend(true) {
+            return Err("(a test)".into());
+        }
+        self.gpus.renew().map_err(|e| e.to_string())
+    }
 }
 
 impl DmabufHandler for AnvilState<UdevData> {
@@ -178,12 +203,15 @@ impl DmabufHandler for AnvilState<UdevData> {
     }
 
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
-        if self
-            .backend_data
-            .gpus
-            .single_renderer(&self.backend_data.primary_gpu)
-            .and_then(|mut renderer| renderer.import_dmabuf(&dmabuf, None))
-            .is_ok()
+        // (the card being set up anew: it can't be tried now, and "no" would end the app)
+        let ok = self.card_ok();
+        if !ok
+            || self
+                .backend_data
+                .gpus
+                .single_renderer(&self.backend_data.primary_gpu)
+                .and_then(|mut renderer| renderer.import_dmabuf(&dmabuf, None))
+                .is_ok()
         {
             dmabuf.set_node(self.backend_data.primary_gpu);
             let _ = notifier.successful::<AnvilState<UdevData>>();
@@ -227,7 +255,7 @@ impl Backend for UdevData {
                 if let Some(t) = s.est_timer.take() {
                     state.handle.remove(t);
                 }
-                (s.flip, s.again) = (None, false);
+                (s.flip, s.again, s.owed) = (None, false, None);
                 if let Err(e) = s.drm_output.with_compositor(|c| c.clear()) {
                     warn!("screen {crtc:?} not turned off: {e}");
                 }
@@ -246,6 +274,9 @@ impl Backend for UdevData {
         upright: bool,
         into: &mut dyn FnMut(&[u8], smithay::utils::Size<i32, smithay::utils::Buffer>) -> Result<(), String>,
     ) -> Result<(), String> {
+        if !state.card_ok() {
+            return Err("the graphics card is being set up anew".into());
+        }
         let primary = state.backend_data.primary_gpu;
         let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
         crate::screencopy::capture_gles(r.as_mut(), &state.space, output, pointer, upright, into)
@@ -257,12 +288,18 @@ impl Backend for UdevData {
         pointer: Option<crate::screencopy::PointerShot>,
         tracker: &mut smithay::backend::renderer::damage::OutputDamageTracker,
     ) -> Result<Vec<smithay::utils::Rectangle<i32, smithay::utils::Physical>>, String> {
+        if !state.card_ok() {
+            return Err("the graphics card is being set up anew".into());
+        }
         let primary = state.backend_data.primary_gpu;
         let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
         crate::screencopy::changed_gles(r.as_mut(), &state.space, output, pointer, tracker)
     }
 
     fn gles(state: &mut AnvilState<UdevData>, f: &mut dyn FnMut(&mut GlesRenderer) -> Result<(), String>) -> Result<(), String> {
+        if !state.card_ok() {
+            return Err("the graphics card is being set up anew".into());
+        }
         let primary = state.backend_data.primary_gpu;
         let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
         f(r.as_mut())
@@ -273,6 +310,9 @@ impl Backend for UdevData {
         w: &crate::shell::WindowElement,
         max: (i32, i32),
     ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String> {
+        if !state.card_ok() {
+            return Err("the graphics card is being set up anew".into());
+        }
         let primary = state.backend_data.primary_gpu;
         let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
         crate::screencopy::capture_window_gles(r.as_mut(), w, max)
@@ -460,6 +500,7 @@ impl Backend for UdevData {
     }
 
     fn early_import(&mut self, surface: &wl_surface::WlSurface) {
+        let _slow = crate::slow::span("a window's picture taken in");
         if let Err(err) = self.gpus.early_import(self.primary_gpu, surface) {
             warn!("Early buffer import failed: {}", err);
         }
@@ -532,6 +573,7 @@ pub fn run_udev() {
 
     let data = UdevData {
         fresh: Instant::now(),
+        look_timer: None,
         dh: display_handle.clone(),
         dmabuf_state: None,
         syncobj_state: None,
@@ -549,6 +591,9 @@ pub fn run_udev() {
         pointers: Vec::new(),
         mirrors: Vec::new(),
         alone: Default::default(),
+        lit: Default::default(),
+        lost: Default::default(),
+        shown_once: false,
     };
     let mut state = AnvilState::init(display, event_loop.handle(), data, true);
 
@@ -690,17 +735,38 @@ pub fn run_udev() {
             error!("Skipping device {device_id}: {err}");
         }
     }
-    state.shm_state.update_formats(
-        state
-            .backend_data
-            .gpus
-            .single_renderer(&primary_gpu)
-            .unwrap()
-            .shm_formats(),
-    );
+    // (drawn by the processor (safe mode, or a card whose driver doesn't draw): the card's renderer
+    // is kept under the card's own node, not its render node, and Bedrock stopped right here: safe
+    // mode never started on a card that has a render node, which is nearly every one. The node it
+    // is kept under is the main card from here on)
+    if state.backend_data.gpus.single_renderer(&primary_gpu).is_err() {
+        let own = primary_device_id
+            .and_then(|id| DrmNode::from_dev_id(id).ok())
+            .and_then(|n| state.backend_data.backends.get(&n))
+            .and_then(|d| d.render_node)
+            .or_else(|| state.backend_data.backends.values().find_map(|d| d.render_node));
+        if let Some(n) = own {
+            info!("the main card draws as {n} (not {primary_gpu})");
+            state.backend_data.primary_gpu = n;
+        }
+    }
+    let primary_gpu = state.backend_data.primary_gpu;
+    // (still nothing to draw with: said in words, not a panic)
+    let formats = match state.backend_data.gpus.single_renderer(&primary_gpu) {
+        Ok(r) => r.shm_formats(),
+        Err(e) => {
+            error!("No graphics card can be drawn with: {e}. Is its driver installed (Mesa), and its firmware?");
+            eprintln!("bedrock: no graphics card can be drawn with: {e}. Is its driver installed (Mesa), and its firmware?");
+            std::process::exit(1);
+        }
+    };
+    state.shm_state.update_formats(formats);
 
     #[cfg_attr(not(feature = "egl"), allow(unused_mut))]
-    let mut renderer = state.backend_data.gpus.single_renderer(&primary_gpu).unwrap();
+    let Ok(mut renderer) = state.backend_data.gpus.single_renderer(&primary_gpu) else {
+        error!("The graphics card can't be drawn with any more");
+        std::process::exit(1);
+    };
 
     #[cfg(feature = "debug")]
     {
@@ -817,13 +883,7 @@ pub fn run_udev() {
     // (looked at every second at first, when the login screen is still going away, and after coming
     // back from another desktop; then now and then)
     state.backend_data.fresh = Instant::now();
-    event_loop
-        .handle()
-        .insert_source(Timer::from_duration(Duration::from_secs(1)), move |_, _, data| {
-            data.look_at_screens();
-            TimeoutAction::ToDuration(Duration::from_secs(if data.backend_data.fresh.elapsed().as_secs() < 30 { 1 } else { 5 }))
-        })
-        .unwrap();
+    state.look_now_and_then();
 
     /*
      * And run our loop
@@ -834,12 +894,20 @@ pub fn run_udev() {
         // (each frame while something moves; else the loop sleeps longer: what wakes it is a
         // client, input, IPC or a screen's own timer, crate::redraw)
         let wait = if state.wm.animating() { 16 } else { 100 };
+        // (a panic in a turn is caught: contain.rs)
+        let turned = crate::contain::turn(|| {
         let result = event_loop.dispatch(Some(Duration::from_millis(wait)), &mut state);
-        if result.is_err() {
+        if let Err(e) = result {
+            tracing::error!("the main loop can't go on: {e}");
             state.running.store(false, Ordering::SeqCst);
         } else {
             crate::watchdog::beat();
+            #[cfg(feature = "cardtest")]
+            crate::watchdog::pretend();
+            #[cfg(feature = "cardtest")]
+            state.pretend_udev();
             let own = Instant::now();
+            let turn = crate::slow::span("the windows' own turn");
             let moving = state.wm_tick();
             state.space.refresh();
             state.popups.cleanup();
@@ -854,14 +922,31 @@ pub fn run_udev() {
                 scene = now;
                 state.wake_resting();
             }
-            display_handle.flush_clients().unwrap();
+            drop(turn);
+            let _slow = crate::slow::span("the apps written to");
+            // (an app that can't be written to is the library's to close: never a reason to stop)
+            if let Err(e) = display_handle.flush_clients() {
+                tracing::warn!("the apps couldn't all be written to: {e}");
+            }
             crate::redraw::trace_loop(own.elapsed());
             // (memory kept small: mem.rs)
             crate::mem::tick(busy);
             // (what captures were drawn on, let go once no one captures)
             crate::screencopy::sheets_rest();
         }
+        });
+        if turned.is_none() {
+            crate::watchdog::beat();
+            crate::redraw::dirty();
+            // (a frame half done: each screen's state read again, and drawn)
+            let _ = crate::contain::turn(|| {
+                state.after_panic();
+                state.set_up_again()
+            });
+        }
     }
+    // (what follows is leaving: not a stuck loop)
+    crate::watchdog::done();
 }
 
 impl DrmLeaseHandler for AnvilState<UdevData> {
@@ -986,6 +1071,9 @@ struct SurfaceData {
     /// a picture was handed to the screen and its refresh hasn't come: nothing is drawn till it
     /// has (since when: one that never comes is given up after a while)
     flip: Option<Instant>,
+    /// since when a picture handed over has been waiting to hear of its refresh at all (kept when
+    /// `flip` is given up): see `refresh_never_came`
+    owed: Option<Instant>,
     /// a pass drew nothing: the screen waits for when its next refresh would be before it looks
     /// again, so it's looked at once a refresh at most whatever happens meanwhile
     est_timer: Option<RegistrationToken>,
@@ -997,6 +1085,33 @@ struct SurfaceData {
     last_vblank: Option<(Instant, u64)>,
     /// frames turned down one after the other (frame_refused)
     refused: u32,
+}
+
+impl SurfaceData {
+    /// A picture was handed to the screen and its refresh was never told of (a driver that lost
+    /// it, a card that was reset): the library goes on taking that picture for "on its way", every
+    /// later one waits behind it, and nothing says so: the screen stood still on its last picture
+    /// while everything else went on, until it was switched off and on. After a few seconds it's
+    /// taken for shown and the screen's state is read again. (One that was only late: the next
+    /// picture is turned down as "busy" and tried again, frame_refused.)
+    fn refresh_never_came(&mut self) {
+        if !self.owed.is_some_and(|t| t.elapsed() > FLIP_GONE) {
+            return;
+        }
+        self.owed = None;
+        warn!("a screen's refresh was never told of: its picture is taken for shown, and it's drawn again");
+        self.taken_for_shown();
+        if let Err(e) = self.drm_output.with_compositor(|c| c.reset_state()) {
+            warn!("that screen's state couldn't be read: {e}");
+        }
+    }
+
+    /// whatever picture is on its way counts as shown: the next one isn't kept waiting behind it
+    fn taken_for_shown(&mut self) {
+        self.drm_output.with_compositor(|c| {
+            let _ = c.frame_submitted();
+        });
+    }
 }
 
 impl Drop for SurfaceData {
@@ -1179,6 +1294,7 @@ impl AnvilState<UdevData> {
             return;
         }
         s.flip = None;
+        s.refresh_never_came();
         let last = s.last_presentation_time;
         let target = self.next_refresh(node, crtc, last);
         self.render_surface(node, crtc, target);
@@ -1343,6 +1459,7 @@ impl AnvilState<UdevData> {
     }
 
     fn connector_connected(&mut self, node: DrmNode, connector: connector::Info, crtc: crtc::Handle) {
+        let _slow = crate::slow::span("a screen set up");
         let output_name = port_name(&self.backend_data.backends, node, &connector);
         let device = if let Some(device) = self.backend_data.backends.get_mut(&node) {
             device
@@ -1351,7 +1468,15 @@ impl AnvilState<UdevData> {
         };
 
         let render_node = device.render_node.unwrap_or(self.backend_data.primary_gpu);
-        let mut renderer = self.backend_data.gpus.single_renderer(&render_node).unwrap();
+        // (the card that draws is gone, or can't be drawn with just now: this screen isn't set up
+        // (it's tried again when the screens next change); it used to end the session)
+        let mut renderer = match self.backend_data.gpus.single_renderer(&render_node) {
+            Ok(r) => r,
+            Err(e) => {
+                warn!("{output_name} can't be set up, the card that draws isn't there: {e}");
+                return;
+            }
+        };
 
         info!(?crtc, "Trying to setup connector {}", output_name,);
 
@@ -1399,7 +1524,7 @@ impl AnvilState<UdevData> {
         } else {
             // (your settings for this screen: [output.NAME] in config.toml)
             let conf = self.wm.config.output.get(&output_name).cloned().unwrap_or_default();
-            if conf.enabled == Some(false) {
+            if conf.enabled == Some(false) && !self.backend_data.lit.contains(&output_name) {
                 info!("Connector {} is turned off in the settings", output_name);
                 return;
             }
@@ -1467,7 +1592,7 @@ impl AnvilState<UdevData> {
                 .map(|g| g.loc.x + g.size.w)
                 .max()
                 .unwrap_or(0);
-            let position = conf.position.map(|[x, y]| (x, y)).unwrap_or((x, 0)).into();
+            let position = conf.position.map(|[x, y]| crate::places::sane(x, y)).unwrap_or((x, 0)).into();
             let transform = conf.transform();
             let scale = conf.scale_wanted().map(|s| {
                 if s.fract() == 0.0 { smithay::output::Scale::Integer(s as i32) } else { smithay::output::Scale::Fractional(s) }
@@ -1568,7 +1693,9 @@ impl AnvilState<UdevData> {
             // kernel let nobody else at the screen until it was gone: set up again after that, or
             // it could stay dark)
             let waited = asked.elapsed();
-            if waited > Duration::from_secs(1) {
+            // (only then: a TV slow to wake, or a mode that takes its time, later on had every screen
+            // of the card go dark and be set up again, a running game's too)
+            if waited > Duration::from_secs(1) && self.backend_data.fresh.elapsed() < Duration::from_secs(32) {
                 warn!("{}: the screen was held by something else for {:.1} s (the login screen?): set up again in a moment", output.name(), waited.as_secs_f32());
                 self.handle
                     .insert_source(Timer::from_duration(Duration::from_millis(700)), |_, _, data| {
@@ -1610,6 +1737,7 @@ impl AnvilState<UdevData> {
                 idle_timer: None,
                 looking: false,
                 flip: None,
+                owed: None,
                 est_timer: None,
                 again: false,
                 queued: false,
@@ -1626,6 +1754,7 @@ impl AnvilState<UdevData> {
     }
 
     fn connector_disconnected(&mut self, node: DrmNode, connector: connector::Info, crtc: crtc::Handle) {
+        let _slow = crate::slow::span("a screen let go");
         let device = if let Some(device) = self.backend_data.backends.get_mut(&node) {
             device
         } else {
@@ -1678,16 +1807,18 @@ impl AnvilState<UdevData> {
         }
 
         let render_node = device.render_node.unwrap_or(self.backend_data.primary_gpu);
-        let mut renderer = self.backend_data.gpus.single_renderer(&render_node).unwrap();
-        let _ = device.drm_output_manager.try_to_restore_modifiers::<_, OutputRenderElements<
-            UdevRenderer<'_>,
-            WindowRenderElement<UdevRenderer<'_>>,
-        >>(
-            &mut renderer,
-            // FIXME: For a flicker free operation we should return the actual elements for this output..
-            // Instead we just use black to "simulate" a modeset :)
-            &DrmOutputRenderElements::default(),
-        );
+        // (no card to draw with: nothing to put right, and no reason to end the session)
+        if let Ok(mut renderer) = self.backend_data.gpus.single_renderer(&render_node) {
+            let _ = device.drm_output_manager.try_to_restore_modifiers::<_, OutputRenderElements<
+                UdevRenderer<'_>,
+                WindowRenderElement<UdevRenderer<'_>>,
+            >>(
+                &mut renderer,
+                // FIXME: For a flicker free operation we should return the actual elements for this output..
+                // Instead we just use black to "simulate" a modeset :)
+                &DrmOutputRenderElements::default(),
+            );
+        }
         // (the screens left have their ten seconds from now: one that was being refused beside this one
         // ended the session the moment this one went)
         for s in self.backend_data.backends.values_mut().flat_map(|d| d.surfaces.values_mut()) {
@@ -1696,6 +1827,7 @@ impl AnvilState<UdevData> {
     }
 
     fn device_changed(&mut self, node: DrmNode) {
+        let _slow = crate::slow::span("the screens looked at");
         let device = if let Some(device) = self.backend_data.backends.get_mut(&node) {
             device
         } else {
@@ -1759,6 +1891,7 @@ impl AnvilState<UdevData> {
         }
 
         self.mirrors_alone();
+        self.own_screen_alone();
         // fixup window coordinates
         self.fixup_screens();
         // (the screens are off, and one only came back from its own sleep: off again, all of them. Setting one
@@ -1791,6 +1924,56 @@ impl AnvilState<UdevData> {
             if let Some((node, info, crtc)) = found {
                 self.connector_disconnected(node, info.clone(), crtc);
                 self.connector_connected(node, info, crtc);
+            }
+        }
+    }
+
+    /// A laptop's own screen switched off in the settings (it stands beside a monitor) while no
+    /// screen is on at all: the monitor was unplugged, or the laptop was started away from its
+    /// dock. There was nothing to see and no way to switch it back on. It's on till another screen
+    /// is there; the setting isn't changed. (Only a laptop's own: a TV that's off in the settings
+    /// isn't woken because the monitor beside it was switched off.)
+    fn own_screen_alone(&mut self) {
+        use smithay::reexports::drm::control::connector::Interface;
+        // (the test build: any screen counts as a laptop's own with BEDROCK_OWN_TEST set)
+        let any = cfg!(feature = "cardtest") && std::env::var_os("BEDROCK_OWN_TEST").is_some();
+        let own = |i: &connector::Info| any || matches!(i.interface(), Interface::EmbeddedDisplayPort | Interface::LVDS | Interface::DSI);
+        let find = |me: &Self, name: Option<&str>| {
+            me.backend_data.backends.iter().find_map(|(node, d)| {
+                d.drm_scanner.crtcs().find(|(i, _)| {
+                    let n = port_name(&me.backend_data.backends, *node, i);
+                    match name {
+                        Some(name) => n == name,
+                        None => own(i) && !i.modes().is_empty() && me.wm.config.output.get(&n).is_some_and(|c| c.enabled == Some(false)),
+                    }
+                }).map(|(i, c)| (*node, i.clone(), c))
+            })
+        };
+        if self.space.outputs().next().is_none() && self.backend_data.mirrors.is_empty() {
+            if !self.backend_data.lit.is_empty() {
+                return;
+            }
+            let Some((node, info, crtc)) = find(self, None) else { return };
+            let name = port_name(&self.backend_data.backends, node, &info);
+            info!("{name} is off in the settings, but no other screen is there: it's on till one is");
+            self.backend_data.lit.insert(name);
+            self.connector_connected(node, info, crtc);
+            return;
+        }
+        let lit: Vec<String> = self.backend_data.lit.iter().cloned().collect();
+        let others = self.space.outputs().any(|o| !lit.contains(&o.name()));
+        if lit.is_empty() || !others {
+            return;
+        }
+        self.backend_data.lit.clear();
+        for name in lit {
+            // (switched on in the settings meanwhile: it stays)
+            if self.wm.config.output.get(&name).is_none_or(|c| c.enabled != Some(false)) {
+                continue;
+            }
+            if let Some((node, info, crtc)) = find(self, Some(&name)) {
+                info!("{name}: another screen is there, off again as in the settings");
+                self.connector_disconnected(node, info, crtc);
             }
         }
     }
@@ -1830,12 +2013,14 @@ impl AnvilState<UdevData> {
         }
 
         self.mirrors_alone();
+        self.own_screen_alone();
         self.fixup_screens();
         // (Displays told the screens are gone, as for an unplugged one (#499))
         self.outman_changed();
     }
 
     fn frame_finish(&mut self, dev_id: DrmNode, crtc: crtc::Handle, metadata: &mut Option<DrmEventMetadata>) {
+        let _slow = crate::slow::span("a picture shown");
         profiling::scope!("frame_finish", &format!("{crtc:?}"));
 
         let device_backend = match self.backend_data.backends.get_mut(&dev_id) {
@@ -1857,6 +2042,12 @@ impl AnvilState<UdevData> {
         if let Some(timer_token) = surface.vblank_throttle_timer.take() {
             self.handle.remove(timer_token);
         }
+        // (the test build only: one refresh that's never told of, as a driver that lost it)
+        #[cfg(feature = "cardtest")]
+        if DROP_FLIP.swap(false, Ordering::Relaxed) {
+            warn!("test: this refresh is dropped");
+            return;
+        }
 
         let output = if let Some(output) = self.space.outputs().chain(self.backend_data.mirrors.iter().map(|(o, _)| o)).find(|o| {
             o.user_data().get::<UdevOutputId>()
@@ -1873,7 +2064,7 @@ impl AnvilState<UdevData> {
 
         let Some(frame_duration) = output
             .current_mode()
-            .map(|mode| Duration::from_secs_f64(1_000f64 / mode.refresh as f64))
+            .map(|mode| Duration::from_secs_f64(1_000f64 / mode.refresh.max(1) as f64))
         else {
             return;
         };
@@ -1928,6 +2119,7 @@ impl AnvilState<UdevData> {
         // (the refresh of the picture handed over: the next may be drawn; and whether refreshes
         // went by between this picture and the one before though it was handed over in time)
         let handed = surface.flip.take();
+        surface.owed = None;
         let skipped = match (surface.last_vblank, handed) {
             (Some((t, q)), Some(h)) if seq as u64 > q + 1 && h.saturating_duration_since(t) < frame_duration => (seq as u64 - q - 1) as u32,
             _ => 0,
@@ -2012,16 +2204,24 @@ impl AnvilState<UdevData> {
 
     /// The kernel turned a frame down. Drawn again shortly; `anew`: what Bedrock believes about the
     /// screen is asked from the kernel first, so the next frame sets its mode again if it's off. For
-    /// a busy screen that comes after a second of trying. Ten seconds of nothing but refusals on every
-    /// screen: the end, as it was at the first one before (start-bedrock tries again, drawn by the
-    /// processor). While another screen is fine, this one is tried every five seconds
+    /// a busy screen that comes after a second of trying. After 200 refusals it's tried every five
+    /// seconds, for as long as it takes: the card's memory full, a screen that won't take its mode,
+    /// a driver in trouble after sleep all pass, and until 8.2.7 ten seconds of them on every
+    /// screen ended the session with every open app (Ctrl+Alt+Backspace still ends it by hand).
+    /// Only when no frame was ever shown since Bedrock started does it stop, after five seconds:
+    /// the graphics driver doesn't work here, and start-bedrock tries again, drawn by the processor
     fn frame_refused(&mut self, node: DrmNode, crtc: crtc::Handle, anew: bool, why: &str) {
         let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) else { return };
         s.refused += 1;
         let n = s.refused;
         let slow = n > 200;
-        if slow && !self.backend_data.backends.iter().any(|(nd, d)| d.surfaces.iter().any(|(c, x)| (*nd, *c) != (node, crtc) && x.refused < 200)) {
-            panic!("Rendering loop lost: {why}");
+        if n > 100 && !self.backend_data.shown_once && !self.backend_data.backends.iter().any(|(nd, d)| d.surfaces.iter().any(|(c, x)| (*nd, *c) != (node, crtc) && x.refused < 100)) {
+            error!("no frame could be shown on any screen since Bedrock started ({why}): Bedrock stops");
+            eprintln!("bedrock: no screen takes a frame: {why}");
+            std::process::exit(1);
+        }
+        if n == 201 {
+            error!("a screen has refused every frame for a while ({why}): tried every five seconds from now on (Ctrl+Alt+Backspace ends the session)");
         }
         let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) else { return };
         if anew || n % 20 == 0 {
@@ -2042,6 +2242,143 @@ impl AnvilState<UdevData> {
                 TimeoutAction::Drop
             })
             .ok();
+    }
+
+    /// Can it be drawn with? A card that lost everything (its memory full, a reset) is set up anew
+    /// here, at once the first time and after a while when it's lost again soon (lostcard.rs)
+    fn card_ok(&mut self) -> bool {
+        if self.backend_data.lost.waiting {
+            return false;
+        }
+        // (asked now and then, not at every picture: the driver waits for what's being drawn to be
+        // handed over before it answers)
+        let now = Instant::now();
+        if !self.backend_data.lost.due(now) || !self.backend_data.card_lost() {
+            return true;
+        }
+        let wait = self.backend_data.lost.wait(now);
+        if self.backend_data.lost.worth_a_line() {
+            warn!("the graphics card lost what's drawn with it (its memory full, or it was reset): set up anew{}", if wait.is_zero() { String::new() } else { format!(" in {} ms", wait.as_millis()) });
+        }
+        if wait.is_zero() && self.card_anew() {
+            return true;
+        }
+        let wait = wait.max(Duration::from_millis(50));
+        self.backend_data.lost.waiting = self
+            .handle
+            .insert_source(Timer::from_duration(wait), |_, _, data| {
+                data.backend_data.lost.waiting = false;
+                // (it failed: `card_ok` waits for the next try, a longer one)
+                if data.card_anew() || data.card_ok() {
+                    let nodes: Vec<DrmNode> = data.backend_data.backends.keys().copied().collect();
+                    for node in nodes {
+                        data.draw_now(node);
+                    }
+                }
+                TimeoutAction::Drop
+            })
+            .is_ok();
+        false
+    }
+
+    /// New renderers for every card, and every screen drawn whole. The apps' pictures load again by
+    /// themselves; what Bedrock itself had drawn is let go
+    fn card_anew(&mut self) -> bool {
+        crate::behind::forget();
+        crate::zoom::forget();
+        crate::screencopy::forget();
+        #[cfg(feature = "egl")]
+        let main = self.backend_data.primary_gpu;
+        #[cfg(feature = "egl")]
+        let bound = self.backend_data.gpus.single_renderer(&main).is_ok_and(|r| r.egl_reader().is_some());
+        if let Err(e) = self.backend_data.card_renew() {
+            if self.backend_data.lost.worth_a_line() {
+                warn!("the graphics card couldn't be set up anew yet: {e}");
+            }
+            return false;
+        }
+        info!("the graphics card is set up anew");
+        // (apps that hand their pictures over the old way)
+        #[cfg(feature = "egl")]
+        if bound {
+            let dh = self.backend_data.dh.clone();
+            if let Ok(mut r) = self.backend_data.gpus.single_renderer(&main) {
+                if let Err(e) = r.bind_wl_display(&dh) {
+                    warn!("some apps' pictures can't be read any more: {e}");
+                }
+            }
+        }
+        let mut all = Vec::new();
+        for (node, d) in self.backend_data.backends.iter_mut() {
+            let on = d.drm_output_manager.device().is_active();
+            for (crtc, s) in d.surfaces.iter_mut() {
+                s.drm_output.with_compositor(|c| c.reset_buffer_ages());
+                if on {
+                    if let Err(e) = s.drm_output.with_compositor(|c| c.reset_state()) {
+                        warn!("a screen's state couldn't be read: {e}");
+                    }
+                }
+                all.push((*node, *crtc));
+            }
+        }
+        for (node, crtc) in all {
+            self.queue_pass(node, crtc);
+        }
+        true
+    }
+
+    /// (the test build only: the file named by BEDROCK_UDEV_TEST says what goes wrong once:
+    /// "poison": a panic while the panels' lock is held; "flip": the next refresh is never told of)
+    #[cfg(feature = "cardtest")]
+    fn pretend_udev(&mut self) {
+        let Some(f) = std::env::var_os("BEDROCK_UDEV_TEST") else { return };
+        let Ok(t) = std::fs::read_to_string(&f) else { return };
+        let _ = std::fs::remove_file(&f);
+        warn!("test: {}", t.trim());
+        match t.trim() {
+            "poison" => {
+                let Some(o) = self.space.outputs().next().cloned() else { return };
+                let _held = smithay::desktop::layer_map_for_output(&o);
+                panic!("test: a panic with the panels' lock held");
+            }
+            "flip" => DROP_FLIP.store(true, Ordering::Relaxed),
+            _ => {}
+        }
+    }
+
+    /// the screens looked at every second at first (the login screen still going away, back from
+    /// another desktop), then now and then. Its timer is kept: after_panic sets it anew
+    fn look_now_and_then(&mut self) {
+        if let Some(t) = self.backend_data.look_timer.take() {
+            self.handle.remove(t);
+        }
+        self.backend_data.look_timer = self
+            .handle
+            .insert_source(Timer::from_duration(Duration::from_secs(1)), move |_, _, data| {
+                data.look_at_screens();
+                TimeoutAction::ToDuration(Duration::from_secs(if data.backend_data.fresh.elapsed().as_secs() < 30 { 1 } else { 5 }))
+            })
+            .ok();
+    }
+
+    /// What a caught panic leaves behind, put right before the screens are set up again. The turn
+    /// of the loop it came in was cut short: whatever else was due in that turn never ran. A timer
+    /// that had rung is gone though its screen still waits for it; a pass that was queued never
+    /// came though its screen is still marked as queued; a refresh read from the card together
+    /// with another's was never handled. Each of those left a screen standing still for good (and
+    /// the every-few-seconds look at the screens could end the same way)
+    fn after_panic(&mut self) {
+        let handle = self.handle.clone();
+        for d in self.backend_data.backends.values_mut() {
+            for s in d.surfaces.values_mut() {
+                for t in [s.idle_timer.take(), s.est_timer.take(), s.vblank_throttle_timer.take()].into_iter().flatten() {
+                    handle.remove(t);
+                }
+                (s.queued, s.again, s.flip, s.owed) = (false, false, None, None);
+                s.taken_for_shown();
+            }
+        }
+        self.look_now_and_then();
     }
 
     /// Every screen off and set up from nothing (`bedrock msg screens-again`; after a login screen
@@ -2135,12 +2472,14 @@ impl AnvilState<UdevData> {
         for crtc in crtcs {
             if let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
                 s.flip = None;
+                s.refresh_never_came();
             }
             self.render_surface(node, crtc, frame_target);
         }
     }
 
     fn render_surface(&mut self, node: DrmNode, crtc: crtc::Handle, frame_target: Time<Monotonic>) {
+        let _slow = crate::slow::span("a picture drawn");
         profiling::scope!("render_surface", &format!("{crtc:?}"));
 
         let output = if let Some(output) = self.space.outputs().chain(self.backend_data.mirrors.iter().map(|(o, _)| o)).find(|o| {
@@ -2198,6 +2537,10 @@ impl AnvilState<UdevData> {
         // (another desktop or a text console in front: drawn when this one is come back to. It was
         // tried at every frame, each failure written to the log)
         if self.backend_data.backends.get(&node).is_some_and(|d| !d.drm_output_manager.device().is_active()) {
+            return;
+        }
+        // (what's drawn would go nowhere: every screen is drawn again once the card is set up)
+        if !self.card_ok() {
             return;
         }
         // (a pass now: the resting screen's own look isn't wanted any more)
@@ -2264,15 +2607,24 @@ impl AnvilState<UdevData> {
 
         let primary_gpu = self.backend_data.primary_gpu;
         let render_node = surface.render_node.unwrap_or(primary_gpu);
-        let mut renderer = if primary_gpu == render_node {
+        let renderer = if primary_gpu == render_node {
             self.backend_data.gpus.single_renderer(&render_node)
         } else {
             let format = surface.drm_output.format();
             self.backend_data
                 .gpus
                 .renderer(&primary_gpu, &render_node, format)
-        }
-        .unwrap();
+        };
+        // (the card that draws is gone (taken out, its driver loaded anew) or can't be drawn with
+        // just now: tried again shortly, as a refused frame is. It used to end the session)
+        let mut renderer = match renderer {
+            Ok(r) => r,
+            Err(e) => {
+                let why = format!("no card to draw with: {e}");
+                self.frame_refused(node, crtc, false, &why);
+                return;
+            }
+        };
 
         let pointer_images = &mut self.backend_data.pointer_images;
         let pointer_image = pointer_images
@@ -2310,11 +2662,14 @@ impl AnvilState<UdevData> {
         );
         let mut rest = false;
         let mut refused = None;
+        let mut shown = false;
         let reschedule = match result {
             Ok((has_rendered, states)) => {
                 if has_rendered {
                     surface.refused = 0;
                     surface.flip = Some(Instant::now());
+                    surface.owed.get_or_insert_with(Instant::now);
+                    shown = true;
                 }
                 let dmabuf_feedback = surface.dmabuf_feedback.clone();
                 if !mirroring {
@@ -2328,6 +2683,7 @@ impl AnvilState<UdevData> {
             }
             Err(err) => {
                 warn!("Error during rendering: {:#?}", err);
+                self.backend_data.lost.suspect = true;
                 match err {
                     SwapBuffersError::AlreadySwapped => false,
                     SwapBuffersError::TemporaryFailure(err) => match err.downcast_ref::<DrmError>() {
@@ -2367,6 +2723,9 @@ impl AnvilState<UdevData> {
                 }
             }
         };
+        if shown {
+            self.backend_data.shown_once = true;
+        }
         if let Some((anew, why)) = refused {
             self.frame_refused(node, crtc, anew, &why);
             return;
@@ -2430,7 +2789,11 @@ impl AnvilState<UdevData> {
 
 /// a picture handed over whose refresh hasn't come after this long is given up (the screen was
 /// taken away): drawing goes on
+#[cfg(feature = "cardtest")]
+static DROP_FLIP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const FLIP_LOST: Duration = Duration::from_millis(250);
+/// a picture handed over whose refresh hasn't been told of for this long never will be
+const FLIP_GONE: Duration = Duration::from_secs(3);
 
 /// How long till a screen's next refresh, `since` its last one having passed (none known: one
 /// whole `frame`). Never less than a fifth of a frame: a pass just before the refresh would have
@@ -2475,7 +2838,7 @@ fn render_surface<'a>(
                     .get::<Mutex<CursorImageAttributes>>()
                     .unwrap()
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .hotspot
                     .to_f64()
             })

@@ -478,6 +478,9 @@ impl<B: Backend + 'static> GlobalDispatch<ZwlrOutputManagerV1, ()> for AnvilStat
         let mgr = init.init(resource, ());
         let now = B::screens(state);
         let heads = tell::<B>(dh, &mgr, &now, state.wm.outman.serial);
+        // (those whose app has gone, without saying it would stop, leave the list here: it only
+        // lost them when the screens changed, and grew by one with every run of a screens tool)
+        state.wm.outman.managers.retain(|(m, _)| m.is_alive());
         state.wm.outman.managers.push((mgr, heads));
         state.wm.outman.told = now;
     }
@@ -531,15 +534,15 @@ impl<B: Backend + 'static> Dispatch<ZwlrOutputConfigurationV1, ConfData> for Anv
         match request {
             zwlr_output_configuration_v1::Request::EnableHead { id, head } => {
                 let ch = init.init(id, Mutex::new(Pending::default()));
-                data.heads.lock().unwrap().push((name_of(&head), Some(ch)));
+                data.heads.lock().unwrap_or_else(|e| e.into_inner()).push((name_of(&head), Some(ch)));
             }
             zwlr_output_configuration_v1::Request::DisableHead { head } => {
-                data.heads.lock().unwrap().push((name_of(&head), None));
+                data.heads.lock().unwrap_or_else(|e| e.into_inner()).push((name_of(&head), None));
             }
             zwlr_output_configuration_v1::Request::Apply | zwlr_output_configuration_v1::Request::Test => {
                 let apply = matches!(request, zwlr_output_configuration_v1::Request::Apply);
                 {
-                    let mut used = data.used.lock().unwrap();
+                    let mut used = data.used.lock().unwrap_or_else(|e| e.into_inner());
                     if *used {
                         conf.post_error(zwlr_output_configuration_v1::Error::AlreadyUsed, "already applied or tested");
                         return;
@@ -551,16 +554,16 @@ impl<B: Backend + 'static> Dispatch<ZwlrOutputConfigurationV1, ConfData> for Anv
                     return;
                 }
                 let mut changes = Vec::new();
-                for (name, ch) in data.heads.lock().unwrap().iter() {
+                for (name, ch) in data.heads.lock().unwrap_or_else(|e| e.into_inner()).iter() {
                     let mut c = OutputConf::default();
                     match ch {
                         None => c.enabled = Some(false),
                         Some(ch) => {
                             c.enabled = Some(true);
                             if let Some(p) = ch.data::<Mutex<Pending>>() {
-                                let p = p.lock().unwrap();
+                                let p = p.lock().unwrap_or_else(|e| e.into_inner());
                                 c.mode = p.mode.map(|(w, h, r)| if r > 0 { format!("{w}x{h}@{:.3}", r as f64 / 1000.0) } else { format!("{w}x{h}") });
-                                c.position = p.pos.map(|(x, y)| [x, y]);
+                                c.position = p.pos.map(|(x, y)| crate::places::sane(x, y).into());
                                 c.scale = p.scale;
                                 c.transform = p.transform.map(|t| transform_name(t).to_string());
                             }
@@ -602,7 +605,7 @@ impl<B: Backend + 'static> Dispatch<ZwlrOutputConfigurationHeadV1, Mutex<Pending
         _dh: &DisplayHandle,
         _init: &mut DataInit<'_, Self>,
     ) {
-        let mut p = data.lock().unwrap();
+        let mut p = data.lock().unwrap_or_else(|e| e.into_inner());
         match request {
             zwlr_output_configuration_head_v1::Request::SetMode { mode } => {
                 if let Some(m) = mode.data::<ModeData>() {

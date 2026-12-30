@@ -432,7 +432,7 @@ pub fn apply_names(paths: &[PathBuf], new: &[OsString]) -> (Vec<(PathBuf, PathBu
             match rename_new(mid, from) {
                 Ok(()) => {}
                 Err(_) => {
-                    let free = crate::util::unique(from.parent().unwrap_or(Path::new("/")), &name(from));
+                    let free = crate::util::unique_of(from.parent().unwrap_or(Path::new("/")), name(from).as_ref(), crate::util::is_folder(mid));
                     match rename_new(mid, &free) {
                         Ok(()) => {
                             said.push(trf("“{}” is “{}” now (its name was taken)", &[&(name(from)), &(name(&free))]));

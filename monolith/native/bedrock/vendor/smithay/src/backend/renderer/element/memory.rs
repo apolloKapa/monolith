@@ -404,7 +404,7 @@ impl MemoryRenderBuffer {
 
     /// Render to the memory buffer
     pub fn render(&mut self) -> RenderContext<'_> {
-        let guard = self.inner.lock().unwrap();
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         RenderContext {
             buffer: guard,
             damage: Vec::new(),
@@ -491,7 +491,7 @@ impl<R: Renderer> MemoryRenderBufferRenderElement<R> {
         R: ImportMem,
         R::TextureId: Send + Clone + 'static,
     {
-        let mut inner = buffer.inner.lock().unwrap();
+        let mut inner = buffer.inner.lock().unwrap_or_else(|e| e.into_inner());
         let texture = inner.import_texture(renderer)?;
 
         let size = size

@@ -547,13 +547,38 @@ impl Ask {
     }
 }
 
+/// a connection to a socket here that doesn't wait: made, or refused, at once
+fn connect_at_once(path: &Path) -> std::io::Result<std::os::unix::net::UnixStream> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let name = path.as_os_str().as_bytes();
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if name.is_empty() || name.len() >= addr.sun_path.len() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (to, from) in addr.sun_path.iter_mut().zip(name) {
+        *to = *from as libc::c_char;
+    }
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let len = (std::mem::size_of::<libc::sa_family_t>() + name.len() + 1) as libc::socklen_t;
+    if unsafe { libc::connect(fd.as_raw_fd(), &addr as *const libc::sockaddr_un as *const libc::sockaddr, len) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(fd.into())
+}
+
 /// the shell asked to show the window for `dir`; Err: it isn't running
 fn show(dir: &Path) -> std::io::Result<()> {
     use std::io::Write;
     let sock = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default().join("monolith-native.sock");
-    let mut s = std::os::unix::net::UnixStream::connect(sock)?;
-    // (a word on its socket's buffer: it never waits for the shell to read it)
-    s.set_nonblocking(true)?;
+    // (never waited for: a shell that hangs with its queue full held the connect, and with it every
+    // screen. A word on its socket's buffer: nor for the shell to read it)
+    let mut s = connect_at_once(&sock)?;
     s.write_all(format!("sharepick {}\n", dir.display()).as_bytes())
 }
 
@@ -713,6 +738,38 @@ impl<B: Backend + 'static> AnvilState<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// the shell's socket: joined when it listens, an error at once when it doesn't, and an error
+    /// at once (never a wait) when it listens but its queue is full, as a shell that hangs
+    #[test]
+    fn a_shell_that_hangs_is_not_waited_for() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("bedrock-sock-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("s");
+        let _ = std::fs::remove_file(&p);
+        assert!(connect_at_once(&p).is_err());
+        let l = std::os::unix::net::UnixListener::bind(&p).unwrap();
+        let mut s = connect_at_once(&p).expect("it listens");
+        s.write_all(b"word\n").unwrap();
+        // (nobody takes them: its queue fills; then each try must come back by itself)
+        let t0 = std::time::Instant::now();
+        let mut kept = vec![s];
+        let mut refused = false;
+        for _ in 0..10000 {
+            match connect_at_once(&p) {
+                Ok(s) => kept.push(s),
+                Err(_) => {
+                    refused = true;
+                    break;
+                }
+            }
+        }
+        assert!(refused, "a full queue never said no");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5), "it waited: {:?}", t0.elapsed());
+        drop(l);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn wish(id: &str, keys: &str) -> Wish {
         Wish { id: id.into(), about: format!("does {id}"), keys: keys.into() }

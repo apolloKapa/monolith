@@ -305,7 +305,7 @@ pub(crate) fn keys() -> Vec<Entry> {
             let keys = head.split_whitespace().next().unwrap_or("");
             if !keys.contains('+') && !keys.starts_with("XF86") && !keys.starts_with("Print") { continue; }
             let title = head.split("hotkey-overlay-title=\"").nth(1).and_then(|t| t.split('"').next()).map(String::from);
-            let action = l[open + 1..close].trim().trim_end_matches(';');
+            let action = l.get(open + 1..close).unwrap_or("").trim().trim_end_matches(';');
             out.push(mk(keys.to_string(), title.unwrap_or_else(|| says(action))));
         }
     }
@@ -330,7 +330,8 @@ pub fn apps() -> Vec<Entry> {
                 if f.file_type().is_ok_and(|t| t.is_dir()) { if depth < 4 { todo.push((path, format!("{pre}{name}-"), depth + 1)); } continue; }
                 let id = format!("{pre}{name}");
                 if !id.ends_with(".desktop") || !seen.insert(id.clone()) { continue; }
-                if id == "monolith-clicker.desktop" && crate::clickwin::removed(&crate::settings::raw()) { continue; }
+                // (the menu entry of the Chisel that was a part of the shell, up to 8.2.7: nothing behind it now)
+                if id == "monolith-clicker.desktop" { continue; }
                 if let Some(mut e) = parse_in(&std::fs::read_to_string(&path).unwrap_or_default(), &locs) { e.id = id.trim_end_matches(".desktop").to_string(); out.push(e); }
             }
         }

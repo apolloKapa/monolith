@@ -935,7 +935,9 @@ fn resize_to<BackendData: Backend>(
     let min_width = min_size.w.max(80.min(initial.w)).max(1);
     let min_height = min_size.h.max(40.min(initial.h - bar)).max(1) + bar;
     let max_width = if max_size.w == 0 { i32::MAX } else { max_size.w };
-    let max_height = if max_size.h == 0 { i32::MAX } else { max_size.h + bar };
+    // (one that names the biggest number there is: with the bar on it, it went round to less than
+    // nothing, and the window shrank to nothing under the pointer)
+    let max_height = if max_size.h == 0 { i32::MAX } else { max_size.h.saturating_add(bar) };
 
     new_window_width = new_window_width.max(min_width).min(max_width);
     new_window_height = new_window_height.max(min_height).min(max_height);

@@ -435,7 +435,7 @@ pub fn send_surface_state(surface: &WlSurface, data: &SurfaceData, scale: i32, t
 /// will panic (having more than one compositor is not supported).
 pub fn get_region_attributes(region: &wl_region::WlRegion) -> RegionAttributes {
     match region.data::<RegionUserData>() {
-        Some(data) => data.inner.lock().unwrap().clone(),
+        Some(data) => data.inner.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         None => panic!("Accessing the data of foreign regions is not supported."),
     }
 }
@@ -631,7 +631,7 @@ impl CompositorClientState {
     /// got `Released` or `Cancelled` from being `Pending` previously for any
     /// surface belonging to this client.
     pub fn blocker_cleared<D: CompositorHandler + 'static>(&self, state: &mut D, dh: &DisplayHandle) {
-        let transactions = if let Some(queue) = self.queue.lock().unwrap().as_mut() {
+        let transactions = if let Some(queue) = self.queue.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             queue.take_ready()
         } else {
             Vec::new()

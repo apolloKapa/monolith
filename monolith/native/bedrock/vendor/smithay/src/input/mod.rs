@@ -427,7 +427,7 @@ impl<D: SeatHandler + 'static> Seat<D> {
     /// ```
     #[instrument(parent = &self.arc.span, skip(self))]
     pub fn add_pointer(&mut self) -> PointerHandle<D> {
-        let mut inner = self.arc.inner.lock().unwrap();
+        let mut inner = self.arc.inner.lock().unwrap_or_else(|e| e.into_inner());
         let pointer = PointerHandle::new();
         if inner.pointer.is_some() {
             // there is already a pointer, remove it and notify the clients
@@ -444,7 +444,7 @@ impl<D: SeatHandler + 'static> Seat<D> {
 
     /// Access the pointer of this seat if any
     pub fn get_pointer(&self) -> Option<PointerHandle<D>> {
-        self.arc.inner.lock().unwrap().pointer.clone()
+        self.arc.inner.lock().unwrap_or_else(|e| e.into_inner()).pointer.clone()
     }
 
     /// Remove the pointer capability from this seat
@@ -452,7 +452,7 @@ impl<D: SeatHandler + 'static> Seat<D> {
     /// Clients will be appropriately notified.
     #[instrument(parent = &self.arc.span, skip(self))]
     pub fn remove_pointer(&mut self) {
-        let mut inner = self.arc.inner.lock().unwrap();
+        let mut inner = self.arc.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.pointer.is_some() {
             inner.pointer = None;
             #[cfg(feature = "wayland_frontend")]
@@ -564,7 +564,7 @@ impl<D: SeatHandler + 'static> Seat<D> {
         repeat_delay: i32,
         repeat_rate: i32,
     ) -> Result<KeyboardHandle<D>, KeyboardError> {
-        let mut inner = self.arc.inner.lock().unwrap();
+        let mut inner = self.arc.inner.lock().unwrap_or_else(|e| e.into_inner());
         let keyboard = self::keyboard::KeyboardHandle::new(xkb_config, repeat_delay, repeat_rate)?;
         if inner.keyboard.is_some() {
             // there is already a keyboard, remove it and notify the clients
@@ -581,7 +581,7 @@ impl<D: SeatHandler + 'static> Seat<D> {
 
     /// Access the keyboard of this seat if any
     pub fn get_keyboard(&self) -> Option<KeyboardHandle<D>> {
-        self.arc.inner.lock().unwrap().keyboard.clone()
+        self.arc.inner.lock().unwrap_or_else(|e| e.into_inner()).keyboard.clone()
     }
 
     /// Remove the keyboard capability from this seat
@@ -589,7 +589,7 @@ impl<D: SeatHandler + 'static> Seat<D> {
     /// Clients will be appropriately notified.
     #[instrument(parent = &self.arc.span, skip(self))]
     pub fn remove_keyboard(&mut self) {
-        let mut inner = self.arc.inner.lock().unwrap();
+        let mut inner = self.arc.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.keyboard.is_some() {
             inner.keyboard = None;
             #[cfg(feature = "wayland_frontend")]
@@ -640,7 +640,7 @@ impl<D: SeatHandler + 'static> Seat<D> {
     where
         F: Fn() -> Box<dyn TouchGrab<D>> + Send + 'static,
     {
-        let mut inner = self.arc.inner.lock().unwrap();
+        let mut inner = self.arc.inner.lock().unwrap_or_else(|e| e.into_inner());
         let touch = TouchHandle::new(defaut_grab);
         if inner.touch.is_some() {
             // If there's already a tocuh device, remove it notify the clients about the change.
@@ -656,14 +656,14 @@ impl<D: SeatHandler + 'static> Seat<D> {
 
     /// Access the touch device of this seat, if any.
     pub fn get_touch(&self) -> Option<TouchHandle<D>> {
-        self.arc.inner.lock().unwrap().touch.clone()
+        self.arc.inner.lock().unwrap_or_else(|e| e.into_inner()).touch.clone()
     }
 
     /// Remove the touch capability from this seat
     ///
     /// Clients will be appropriately notified.
     pub fn remove_touch(&mut self) {
-        let mut inner = self.arc.inner.lock().unwrap();
+        let mut inner = self.arc.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.touch.is_some() {
             inner.touch = None;
             #[cfg(feature = "wayland_frontend")]

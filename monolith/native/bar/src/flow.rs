@@ -19,7 +19,9 @@ pub struct End { pub rect: [f32; 4], pub r: f32, pub sides: [bool; 4], pub out_o
 /// how it's drawn: the curve between a menu and the frame (logical), the frame's fill and its line
 /// (the buffer's byte order; how wide, logical), and whether shapes are round at all in this style
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Look { pub ear: f32, pub fill: u32, pub line: Option<(u32, f32)>, pub soft: bool }
+pub struct Look { pub ear: f32, pub fill: u32, pub line: Option<(u32, f32)>, pub soft: bool,
+    /// one of the two is glass: its pane is a box, so the box stays straight
+    pub glass: bool }
 
 /// how much further than the two boxes it can reach (logical)
 pub const REACH: f32 = 60.0;
@@ -97,7 +99,7 @@ impl Shape {
         let (dx, dy) = ((rb[0] + rb[2] - ra[0] - ra[2]) / 2.0, (rb[1] + rb[3] - ra[1] - ra[3]) / 2.0);
         let down = dy.abs() >= dx.abs();
         let far = if down { dy } else { dx };
-        let lean = if look.soft { far.signum() * (far.abs() * 0.1).min(18.0 * s) * mid } else { 0.0 };
+        let lean = if look.soft && !look.glass { far.signum() * (far.abs() * 0.1).min(18.0 * s) * mid } else { 0.0 };
         let mut sh = Shape { see, body, r, lean, down, planes: Vec::new(), necks: Vec::new() };
         let ear = look.ear * s;
         for (e, rect, leaving) in [(a, &ra, true), (b, &rb, false)] {
@@ -195,12 +197,13 @@ fn outline(p: &Pic, sk: &Skin, n: usize) -> Vec<u32> {
 pub struct Side<'a> { pub pic: &'a Pic, pub sk: &'a Skin, pub end: &'a End }
 
 /// a frame of it, `t` of the way. `s`: pixels to the logical measure; `o`: the canvas's corner on
-/// the screen (logical). Gives back the box as drawn, on the screen
+/// the screen (logical). Gives back the box as drawn, on the screen, and its corners
 #[allow(clippy::too_many_arguments)]
-pub fn draw(canvas: &mut [u8], cw: usize, ch: usize, old: &Side, new: Option<&Side>, to: &End, t: f32, s: f32, o: (f32, f32), look: &Look) -> [f32; 4] {
+pub fn draw(canvas: &mut [u8], cw: usize, ch: usize, old: &Side, new: Option<&Side>, to: &End, t: f32, s: f32, o: (f32, f32), look: &Look) -> ([f32; 4], f32) {
     let sh = Shape::at(old.end, to, t, s, o, look);
     let see = [sh.see[0] / s + o.0, sh.see[1] / s + o.1, (sh.see[2] - sh.see[0]) / s, (sh.see[3] - sh.see[1]) / s];
     let whole = |p: &Pic| p.w > 1 && p.h > 1 && p.px.len() >= p.w * p.h * 4;
+    let see = (see, sh.r / s);
     if canvas.len() < cw * ch * 4 || !whole(old.pic) { return see; }
     let new = new.filter(|n| whole(n.pic));
     let k256 = |v: f32| (v * 256.0) as u32;
@@ -313,7 +316,7 @@ mod tests {
     const A: End = End { rect: [734.0, 46.0, 1060.0, 636.0], r: 17.0, sides: [true, false, false, false], out_of: Some(0) };
     const B: End = End { rect: [664.0, 287.0, 1160.0, 875.0], r: 17.0, sides: [false; 4], out_of: None };
     const C: End = End { rect: [40.0, 700.0, 500.0, 600.0], r: 17.0, sides: [false; 4], out_of: None };
-    const L: Look = Look { ear: 18.0, fill: 0xff20_1010, line: Some((0xffff_a0a0, 2.0)), soft: true };
+    const L: Look = Look { ear: 18.0, fill: 0xff20_1010, line: Some((0xffff_a0a0, 2.0)), soft: true, glass: false };
 
     fn pic(w: usize, h: usize, c: [u8; 4]) -> Pic {
         let mut px = vec![0u8; w * h * 4];

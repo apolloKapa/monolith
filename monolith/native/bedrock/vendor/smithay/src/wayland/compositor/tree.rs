@@ -125,16 +125,16 @@ impl PrivateSurfaceData {
     /// Cleans the `as_ref().user_data` of that surface, must be called when it is destroyed
     pub fn cleanup<D: 'static>(state: &mut D, surface_data: &SurfaceUserData, surface: &WlSurface) {
         // Don't hold the lock on `surface_data.inner`, while also locking the parent
-        let old_parent = surface_data.inner.lock().unwrap().parent.take();
+        let old_parent = surface_data.inner.lock().unwrap_or_else(|e| e.into_inner()).parent.take();
         if let Some(old_parent) = old_parent {
             // We had a parent, lets unregister ourselves from it
             let old_parent_mutex = &old_parent.data::<SurfaceUserData>().unwrap().inner;
-            let mut old_parent_guard = old_parent_mutex.lock().unwrap();
+            let mut old_parent_guard = old_parent_mutex.lock().unwrap_or_else(|e| e.into_inner());
             old_parent_guard.children.retain(|c| c.id() != surface.id());
         }
 
         let my_data_mutex = &surface_data.inner;
-        let mut my_data = my_data_mutex.lock().unwrap();
+        let mut my_data = my_data_mutex.lock().unwrap_or_else(|e| e.into_inner());
         // orphan all our children
         for child in my_data.children.drain(..) {
             let child_mutex = &child.data::<SurfaceUserData>().unwrap().inner;
@@ -143,7 +143,7 @@ impl PrivateSurfaceData {
                 continue;
             }
 
-            let mut child_guard = child_mutex.lock().unwrap();
+            let mut child_guard = child_mutex.lock().unwrap_or_else(|e| e.into_inner());
             child_guard.parent = None;
         }
         let mut guard = my_data.public_data.cached_state.get::<SurfaceAttributes>();
@@ -163,8 +163,11 @@ impl PrivateSurfaceData {
         }
     }
 
+    // (Bedrock: a surface's lock left poisoned by a panic that was caught (the app it was for is
+    // closed) is taken all the same here and in `cleanup`. Each later touch of that surface, its
+    // clearing up among them, was a panic of its own, and five in a row end the session)
     pub fn lock_user_data(surface: &WlSurface) -> MutexGuard<'_, PrivateSurfaceData> {
-        surface.data::<SurfaceUserData>().unwrap().inner.lock().unwrap()
+        surface.data::<SurfaceUserData>().unwrap().inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn set_role(surface: &WlSurface, role: &'static str) -> Result<(), AlreadyHasRole> {
@@ -318,7 +321,7 @@ impl PrivateSurfaceData {
             };
             // if we are not sync, add the transaction to the queue
             let tx = std::mem::take(&mut my_data.pending_transaction);
-            let mut queue_guard = state.client_compositor_state(&client).queue.lock().unwrap();
+            let mut queue_guard = state.client_compositor_state(&client).queue.lock().unwrap_or_else(|e| e.into_inner());
             let queue = queue_guard.get_or_insert_with(TransactionQueue::default);
             queue.append(tx.finalize());
             // release the mutex, as applying the transaction will try to lock it
@@ -418,6 +421,10 @@ impl PrivateSurfaceData {
     /// Fails if `relative_to` is not a sibling or parent of `surface`.
     pub fn reorder(surface: &WlSurface, to: Location, relative_to: &WlSurface) -> Result<(), ()> {
         let parent = Self::get_parent(surface).ok_or(())?;
+        // Bedrock: put above itself it went in past the end of the list, which ended the session
+        if surface.id() == relative_to.id() {
+            return Err(());
+        }
 
         fn index_of(surface: &WlSurface, slice: &[WlSurface]) -> Option<usize> {
             for (i, s) in slice.iter().enumerate() {

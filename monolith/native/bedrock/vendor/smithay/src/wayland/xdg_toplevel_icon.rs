@@ -120,7 +120,7 @@ pub struct XdgToplevelIconUserData {
 impl XdgToplevelIconUserData {
     fn freeze(&self) {
         if self.constructed.get().is_none() {
-            let data = std::mem::take(&mut *self.builder.lock().unwrap());
+            let data = std::mem::take(&mut *self.builder.lock().unwrap_or_else(|e| e.into_inner()));
             self.constructed.set(data).unwrap();
         }
     }
@@ -131,7 +131,7 @@ impl XdgToplevelIconUserData {
 
     fn set_icon_name(&self, icon_name: String) {
         debug_assert!(!self.is_immutable());
-        self.builder.lock().unwrap().icon_name = Some(icon_name)
+        self.builder.lock().unwrap_or_else(|e| e.into_inner()).icon_name = Some(icon_name)
     }
 
     fn register_buffer_destruction_hook(
@@ -143,12 +143,12 @@ impl XdgToplevelIconUserData {
         let buffer_destruction_hook = shm.add_destruction_hook(move |_, _| hook());
         self.buffer_destruction_hooks
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .push((buffer, buffer_destruction_hook));
     }
 
     fn unregister_buffer_destruction_hook(&self, buffer: &WlBuffer) {
-        let mut guard = self.buffer_destruction_hooks.lock().unwrap();
+        let mut guard = self.buffer_destruction_hooks.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some((buffer, hook)) = guard
             .iter()
@@ -162,7 +162,7 @@ impl XdgToplevelIconUserData {
     }
 
     fn unregister_all_hooks(&self) {
-        let mut guard = self.buffer_destruction_hooks.lock().unwrap();
+        let mut guard = self.buffer_destruction_hooks.lock().unwrap_or_else(|e| e.into_inner());
 
         for (buffer, hook) in guard.drain(..) {
             if let Some(shm) = buffer.data::<ShmBufferUserData>() {
@@ -174,7 +174,7 @@ impl XdgToplevelIconUserData {
     fn add_buffer(&self, buffer: WlBuffer, scale: i32, shm: &ShmBufferUserData) {
         debug_assert!(!self.is_immutable());
 
-        let mut guard = self.builder.lock().unwrap();
+        let mut guard = self.builder.lock().unwrap_or_else(|e| e.into_inner());
         let list = &mut guard.buffers;
 
         for (existing_buffer, existing_scale) in list.iter_mut() {
@@ -228,7 +228,7 @@ impl XdgToplevelIconManager {
     ///
     /// - `size` the edge size of the square icon in surface-local coordinates
     pub fn add_icon_size(&mut self, size: i32) {
-        self.data.lock().unwrap().sizes.insert(size);
+        self.data.lock().unwrap_or_else(|e| e.into_inner()).sizes.insert(size);
     }
 
     /// Returns the [XdgToplevelIconManagerV1] global id.
@@ -250,7 +250,7 @@ impl<D: XdgToplevelIconHandler> GlobalDispatch<XdgToplevelIconManagerV1, XdgTopl
     ) {
         let manager = data_init.init(resource, ());
 
-        for size in data.0.lock().unwrap().sizes.iter() {
+        for size in data.0.lock().unwrap_or_else(|e| e.into_inner()).sizes.iter() {
             manager.icon_size(*size);
         }
         manager.done();

@@ -165,7 +165,7 @@ impl ForeignToplevelHandle {
     /// Retrieve [`ExtForeignToplevelHandleV1`]
     /// instances for this handle.
     pub fn resources(&self) -> Vec<ExtForeignToplevelHandleV1> {
-        let inner = self.inner.0.lock().unwrap();
+        let inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         inner
             .instances
             .iter()
@@ -191,7 +191,7 @@ impl ForeignToplevelHandle {
     ///
     /// [Self::send_done] has to be called to finalize the update
     pub fn send_title(&self, title: &str) {
-        let mut inner = self.inner.0.lock().unwrap();
+        let mut inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         if inner.title == title {
             return;
         }
@@ -209,7 +209,7 @@ impl ForeignToplevelHandle {
     ///
     /// [Self::send_done] has to be called to finalize the update
     pub fn send_app_id(&self, app_id: &str) {
-        let mut inner = self.inner.0.lock().unwrap();
+        let mut inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         if inner.app_id == app_id {
             return;
         }
@@ -225,7 +225,7 @@ impl ForeignToplevelHandle {
 
     /// This event is should be sent after all changes in the toplevel state have been sent.
     pub fn send_done(&self) {
-        let inner = self.inner.0.lock().unwrap();
+        let inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         for toplevel in inner.instances.iter() {
             if let Ok(toplevel) = toplevel.upgrade() {
                 toplevel.done();
@@ -235,27 +235,27 @@ impl ForeignToplevelHandle {
 
     /// The toplevel has been closed
     pub fn send_closed(&self) {
-        self.inner.0.lock().unwrap().send_closed();
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).send_closed();
     }
 
     /// A stable identifier for a toplevel
     pub fn identifier(&self) -> String {
-        self.inner.0.lock().unwrap().identifier.clone()
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).identifier.clone()
     }
 
     /// The title of the toplevel
     pub fn title(&self) -> String {
-        self.inner.0.lock().unwrap().title.clone()
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).title.clone()
     }
 
     /// The app id of the toplevel
     pub fn app_id(&self) -> String {
-        self.inner.0.lock().unwrap().app_id.clone()
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).app_id.clone()
     }
 
     /// The toplevel has been closed
     pub fn is_closed(&self) -> bool {
-        self.inner.0.lock().unwrap().closed
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).closed
     }
 
     fn init_new_instance(&self, toplevel: ExtForeignToplevelHandleV1) {
@@ -269,11 +269,11 @@ impl ForeignToplevelHandle {
         toplevel.app_id(self.app_id());
         toplevel.done();
 
-        self.inner.0.lock().unwrap().instances.push(toplevel.downgrade());
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).instances.push(toplevel.downgrade());
     }
 
     fn remove_instance(&self, instance: &ExtForeignToplevelHandleV1) {
-        let mut inner = self.inner.0.lock().unwrap();
+        let mut inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = inner.instances.iter().position(|i| i == instance) {
             inner.instances.remove(pos);
         }

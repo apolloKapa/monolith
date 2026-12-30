@@ -311,7 +311,7 @@ impl TabletToolHandle {
         }
 
         wl_tool.done();
-        self.inner.lock().unwrap().instances.push(wl_tool.downgrade());
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).instances.push(wl_tool.downgrade());
     }
 
     /// Notify that this tool is focused on a certain surface.
@@ -331,23 +331,23 @@ impl TabletToolHandle {
     ) {
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .proximity_in(pos, focus, tablet, serial, time)
     }
 
     /// Notify that this tool has left proximity.
     pub fn proximity_out(&self, time: u32) {
-        self.inner.lock().unwrap().proximity_out(time);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).proximity_out(time);
     }
 
     /// Tablet tool is making contact
     pub fn tip_down(&self, serial: Serial, time: u32) {
-        self.inner.lock().unwrap().tip_down(serial, time);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tip_down(serial, time);
     }
 
     /// Tablet tool is no longer making contact
     pub fn tip_up(&self, time: u32) {
-        self.inner.lock().unwrap().tip_up(time);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tip_up(time);
     }
 
     /// Notify that the tool moved
@@ -371,7 +371,7 @@ impl TabletToolHandle {
     ) {
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .motion(pos, focus, tablet, serial, time)
     }
 
@@ -379,47 +379,47 @@ impl TabletToolHandle {
     ///
     /// It will be sent alongside next motion event
     pub fn pressure(&self, pressure: f64) {
-        self.inner.lock().unwrap().pressure(pressure);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).pressure(pressure);
     }
 
     /// Queue tool distance update
     ///
     /// It will be sent alongside next motion event
     pub fn distance(&self, distance: f64) {
-        self.inner.lock().unwrap().distance(distance);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).distance(distance);
     }
 
     /// Queue tool tilt update
     ///
     /// It will be sent alongside next motion event
     pub fn tilt(&self, tilt: (f64, f64)) {
-        self.inner.lock().unwrap().tilt(tilt);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tilt(tilt);
     }
 
     /// Queue tool rotation update
     ///
     /// It will be sent alongside next motion event
     pub fn rotation(&self, rotation: f64) {
-        self.inner.lock().unwrap().rotation(rotation);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).rotation(rotation);
     }
 
     /// Queue tool slider update
     ///
     /// It will be sent alongside next motion event
     pub fn slider_position(&self, slider: f64) {
-        self.inner.lock().unwrap().slider_position(slider);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).slider_position(slider);
     }
 
     /// Queue tool wheel update
     ///
     /// It will be sent alongside next motion event
     pub fn wheel(&self, degrees: f64, clicks: i32) {
-        self.inner.lock().unwrap().wheel(degrees, clicks);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).wheel(degrees, clicks);
     }
 
     /// Button on the tool was pressed or released
     pub fn button(&self, button: u32, state: ButtonState, serial: Serial, time: u32) {
-        self.inner.lock().unwrap().button(button, state, serial, time);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).button(button, state, serial, time);
     }
 }
 
@@ -487,7 +487,7 @@ where
                 hotspot_y,
                 ..
             } => {
-                let focus = data.handle.inner.lock().unwrap().focus.clone();
+                let focus = data.handle.inner.lock().unwrap_or_else(|e| e.into_inner()).focus.clone();
 
                 if let Some(focus) = focus {
                     if focus.id().same_client_as(&tool.id()) {
@@ -523,7 +523,7 @@ where
                                     .get::<Mutex<CursorImageAttributes>>()
                                     .unwrap()
                                     .lock()
-                                    .unwrap()
+                                    .unwrap_or_else(|e| e.into_inner())
                                     .hotspot = hotspot;
                             });
 
@@ -545,7 +545,7 @@ where
         data.handle
             .inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .instances
             .retain(|i| i.id() != resource.id());
     }

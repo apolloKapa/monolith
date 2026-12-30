@@ -212,6 +212,11 @@ pub fn split_ext(name: &str) -> (&str, &str) {
 /// "name (n).ext" made from a name's own bytes: one that isn't UTF-8 keeps its spelling, where
 /// text made of it turned the odd bytes into "�" and named the copy something else (#99)
 pub fn numbered(name: &std::ffi::OsStr, n: u32) -> std::ffi::OsString {
+    numbered_of(name, n, false)
+}
+
+/// …a folder's name has no ending: "monolith-8.2.7" was "monolith-8.2 (1).7" the second time
+pub fn numbered_of(name: &std::ffi::OsStr, n: u32, folder: bool) -> std::ffi::OsString {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let b = name.as_bytes();
     let lead = b.iter().take_while(|c| **c == b'.').count();
@@ -224,7 +229,7 @@ pub fn numbered(name: &std::ffi::OsStr, n: u32) -> std::ffi::OsString {
             }
         }
     }
-    let at = at.filter(|a| a + 1 < b.len());
+    let at = at.filter(|a| a + 1 < b.len() && !folder);
     let (stem, ext) = match at {
         Some(a) => (&b[..a], &b[a..]),
         None => (b, &b[b.len()..]),
@@ -252,12 +257,26 @@ pub fn cut(s: &str, most: usize) -> &str {
 
 /// `unique` for a name as its bytes are
 pub fn unique_os(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    unique_of(dir, name, false)
+}
+
+/// …for a folder's name: the number goes at its end
+pub fn unique_folder(dir: &Path, name: &str) -> PathBuf {
+    unique_of(dir, name.as_ref(), true)
+}
+
+/// a folder itself (not a link to one)
+pub fn is_folder(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+pub fn unique_of(dir: &Path, name: &std::ffi::OsStr, folder: bool) -> PathBuf {
     let first = dir.join(name);
     if std::fs::symlink_metadata(&first).is_err() {
         return first;
     }
     for n in 1..100_000 {
-        let p = dir.join(numbered(name, n));
+        let p = dir.join(numbered_of(name, n, folder));
         if std::fs::symlink_metadata(&p).is_err() {
             return p;
         }
@@ -266,7 +285,7 @@ pub fn unique_os(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
     // file without asking. A number nobody has, from the clock)
     let mut n = odd_number();
     loop {
-        let p = dir.join(numbered(name, n));
+        let p = dir.join(numbered_of(name, n, folder));
         if std::fs::symlink_metadata(&p).is_err() {
             return p;
         }

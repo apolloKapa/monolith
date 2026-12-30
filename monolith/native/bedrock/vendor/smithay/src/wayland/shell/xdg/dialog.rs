@@ -177,7 +177,7 @@ impl<D: XdgDialogHandler> Dispatch<XdgWmDialogV1, (), D> for XdgDialogState {
             Request::GetXdgDialog { id, toplevel } => {
                 let data = toplevel.data::<XdgShellSurfaceUserData>().unwrap();
 
-                let mut dialog_guard = data.dialog.lock().unwrap();
+                let mut dialog_guard = data.dialog.lock().unwrap_or_else(|e| e.into_inner());
 
                 if dialog_guard.is_some() {
                     resource.post_error(
@@ -234,7 +234,7 @@ impl<D: XdgDialogHandler> Dispatch<XdgDialogV1, ToplevelSurface, D> for XdgDialo
                 }
 
                 if let Some(data) = toplevel.xdg_toplevel().data::<XdgShellSurfaceUserData>() {
-                    data.dialog.lock().unwrap().take();
+                    data.dialog.lock().unwrap_or_else(|e| e.into_inner()).take();
                 }
             }
 
@@ -251,7 +251,7 @@ fn set_modal(wl_surface: &WlSurface) -> bool {
             .get::<XdgToplevelSurfaceData>()
             .unwrap()
             .lock()
-            .unwrap();
+            .unwrap_or_else(|e| e.into_inner());
 
         if role.modal {
             false
@@ -270,7 +270,7 @@ fn unset_modal(wl_surface: &WlSurface) -> bool {
             .get::<XdgToplevelSurfaceData>()
             .unwrap()
             .lock()
-            .unwrap();
+            .unwrap_or_else(|e| e.into_inner());
 
         if role.modal {
             role.modal = false;

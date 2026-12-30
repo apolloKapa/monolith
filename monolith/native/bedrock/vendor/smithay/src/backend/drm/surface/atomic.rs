@@ -192,7 +192,7 @@ impl AtomicDrmSurface {
             crtc, plane, mode, connectors
         );
 
-        let state = State::current_state(&*fd, crtc, &mut prop_mapping.write().unwrap())?;
+        let state = State::current_state(&*fd, crtc, &mut prop_mapping.write().unwrap_or_else(|e| e.into_inner()))?;
         let blob = fd.create_property_blob(&mode).map_err(|source| {
             Error::Access(AccessError {
                 errmsg: "Failed to create Property Blob for mode",
@@ -275,24 +275,24 @@ impl AtomicDrmSurface {
     }
 
     pub fn current_connectors(&self) -> HashSet<connector::Handle> {
-        self.state.read().unwrap().connectors.clone()
+        self.state.read().unwrap_or_else(|e| e.into_inner()).connectors.clone()
     }
 
     pub fn pending_connectors(&self) -> HashSet<connector::Handle> {
-        self.pending.read().unwrap().connectors.clone()
+        self.pending.read().unwrap_or_else(|e| e.into_inner()).connectors.clone()
     }
 
     pub fn current_mode(&self) -> Mode {
-        self.state.read().unwrap().mode
+        self.state.read().unwrap_or_else(|e| e.into_inner()).mode
     }
 
     pub fn pending_mode(&self) -> Mode {
-        self.pending.read().unwrap().mode
+        self.pending.read().unwrap_or_else(|e| e.into_inner()).mode
     }
 
     fn ensure_props_known(&self, conns: &[connector::Handle]) -> Result<(), Error> {
         let mapping_exists = {
-            let prop_mapping = self.prop_mapping.read().unwrap();
+            let prop_mapping = self.prop_mapping.read().unwrap_or_else(|e| e.into_inner());
             conns
                 .iter()
                 .all(|conn| prop_mapping.connectors.contains_key(conn))
@@ -310,7 +310,7 @@ impl AtomicDrmSurface {
                         })
                     })?
                     .connectors(),
-                &mut self.prop_mapping.write().unwrap().connectors,
+                &mut self.prop_mapping.write().unwrap_or_else(|e| e.into_inner()).connectors,
             )?;
         }
         Ok(())
@@ -331,14 +331,14 @@ impl AtomicDrmSurface {
             })
         })?;
 
-        let mut pending = self.pending.write().unwrap();
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
 
         // check if the connector can handle the current mode
         if info.modes().contains(&pending.mode) {
             let test_buffer = self.create_test_buffer(pending.mode.size(), self.plane)?;
 
             // check if config is supported
-            let prop_mapping = self.prop_mapping.read().unwrap();
+            let prop_mapping = self.prop_mapping.read().unwrap_or_else(|e| e.into_inner());
             let plane_state = PlaneState {
                 handle: self.plane,
                 config: Some(PlaneConfig {
@@ -387,7 +387,7 @@ impl AtomicDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let mut pending = self.pending.write().unwrap();
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
 
         // the test would also prevent this, but the error message is far less helpful
         if pending.connectors.contains(&conn) && pending.connectors.len() == 1 {
@@ -397,7 +397,7 @@ impl AtomicDrmSurface {
         // check if new config is supported (should be)
         let test_buffer = self.create_test_buffer(pending.mode.size(), self.plane)?;
 
-        let prop_mapping = self.prop_mapping.read().unwrap();
+        let prop_mapping = self.prop_mapping.read().unwrap_or_else(|e| e.into_inner());
         let plane_state = PlaneState {
             handle: self.plane,
             config: Some(PlaneConfig {
@@ -448,8 +448,8 @@ impl AtomicDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let current = self.state.read().unwrap();
-        let mut pending = self.pending.write().unwrap();
+        let current = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
 
         self.ensure_props_known(connectors)?;
         let conns = connectors.iter().cloned().collect::<HashSet<_>>();
@@ -457,7 +457,7 @@ impl AtomicDrmSurface {
 
         let test_buffer = self.create_test_buffer(pending.mode.size(), self.plane)?;
 
-        let prop_mapping = self.prop_mapping.read().unwrap();
+        let prop_mapping = self.prop_mapping.read().unwrap_or_else(|e| e.into_inner());
         let plane_state = PlaneState {
             handle: self.plane,
             config: Some(PlaneConfig {
@@ -500,7 +500,7 @@ impl AtomicDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let mut pending = self.pending.write().unwrap();
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
 
         // check if new config is supported
         let new_blob = self.fd.create_property_blob(&mode).map_err(|source| {
@@ -513,7 +513,7 @@ impl AtomicDrmSurface {
 
         let test_buffer = self.create_test_buffer(mode.size(), self.plane)?;
 
-        let prop_mapping = self.prop_mapping.read().unwrap();
+        let prop_mapping = self.prop_mapping.read().unwrap_or_else(|e| e.into_inner());
         let plane_state = PlaneState {
             handle: self.plane,
             config: Some(PlaneConfig {
@@ -559,11 +559,11 @@ impl AtomicDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let props = self.prop_mapping.read().unwrap();
+        let props = self.prop_mapping.read().unwrap_or_else(|e| e.into_inner());
         if self
             .prop_mapping
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .crtc_prop_handle(self.crtc, "VRR_ENABLED")
             .is_err()
         {
@@ -615,12 +615,12 @@ impl AtomicDrmSurface {
     }
 
     pub fn vrr_enabled(&self) -> bool {
-        self.pending.read().unwrap().vrr
+        self.pending.read().unwrap_or_else(|e| e.into_inner()).vrr
     }
 
     pub fn use_vrr(&self, value: bool) -> Result<(), Error> {
-        let mut current = self.state.write().unwrap();
-        let mut pending = self.pending.write().unwrap();
+        let mut current = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
         if pending.vrr == value {
             return Ok(());
         }
@@ -629,7 +629,7 @@ impl AtomicDrmSurface {
             && self
                 .prop_mapping
                 .read()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .crtc_prop_handle(self.crtc, "VRR_ENABLED")
                 .is_err()
         {
@@ -674,7 +674,7 @@ impl AtomicDrmSurface {
     }
 
     pub fn commit_pending(&self) -> bool {
-        *self.pending.read().unwrap() != *self.state.read().unwrap()
+        *self.pending.read().unwrap_or_else(|e| e.into_inner()) != *self.state.read().unwrap_or_else(|e| e.into_inner())
     }
 
     #[instrument(level = "trace", parent = &self.span, skip(self, planes))]
@@ -688,8 +688,8 @@ impl AtomicDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let current = self.state.read().unwrap();
-        let pending = self.pending.read().unwrap();
+        let current = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let pending = self.pending.read().unwrap_or_else(|e| e.into_inner());
 
         self.test_state_internal(planes, allow_modeset, &current, &pending)
     }
@@ -706,7 +706,7 @@ impl AtomicDrmSurface {
         let current_conns = current.connectors.clone();
         let pending_conns = pending.connectors.clone();
         let removed = current_conns.difference(&pending_conns);
-        let prop_mapping = self.prop_mapping.read().unwrap();
+        let prop_mapping = self.prop_mapping.read().unwrap_or_else(|e| e.into_inner());
 
         let req = AtomicRequest::build_request(
             &prop_mapping,
@@ -744,9 +744,9 @@ impl AtomicDrmSurface {
         }
 
         let planes = planes.into_iter().collect::<Vec<_>>();
-        let mut current = self.state.write().unwrap();
-        let mut used_planes = self.used_planes.lock().unwrap();
-        let pending = self.pending.read().unwrap();
+        let mut current = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut used_planes = self.used_planes.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = self.pending.read().unwrap_or_else(|e| e.into_inner());
 
         debug!(current = ?*current, pending = ?*pending, ?planes, "Preparing Commit",);
 
@@ -778,7 +778,7 @@ impl AtomicDrmSurface {
         trace!("Testing screen config");
 
         // test the new config and return the request if it would be accepted by the driver.
-        let prop_mapping = self.prop_mapping.read().unwrap();
+        let prop_mapping = self.prop_mapping.read().unwrap_or_else(|e| e.into_inner());
         let req = {
             let req = AtomicRequest::build_request(
                 &prop_mapping,
@@ -862,16 +862,16 @@ impl AtomicDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let mut used_planes = self.used_planes.lock().unwrap();
+        let mut used_planes = self.used_planes.lock().unwrap_or_else(|e| e.into_inner());
         let planes = planes.into_iter().collect::<Vec<_>>();
 
         // page flips work just like commits with fewer parameters..
-        let prop_mapping = self.prop_mapping.read().unwrap();
+        let prop_mapping = self.prop_mapping.read().unwrap_or_else(|e| e.into_inner());
         let req = AtomicRequest::build_request(
             &prop_mapping,
             self.crtc,
             None,
-            self.state.read().unwrap().vrr,
+            self.state.read().unwrap_or_else(|e| e.into_inner()).vrr,
             [],
             [],
             &*planes,
@@ -921,7 +921,7 @@ impl AtomicDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let mapping = self.prop_mapping.read().unwrap();
+        let mapping = self.prop_mapping.read().unwrap_or_else(|e| e.into_inner());
         let mut req = AtomicRequest::new(&mapping);
         req.reset_plane(plane)?;
         let req = req.build()?;
@@ -938,7 +938,7 @@ impl AtomicDrmSurface {
             });
 
         if result.is_ok() {
-            self.used_planes.lock().unwrap().remove(&plane);
+            self.used_planes.lock().unwrap_or_else(|e| e.into_inner()).remove(&plane);
         }
 
         result
@@ -959,7 +959,7 @@ impl AtomicDrmSurface {
         })?;
         let mut foreign = Vec::new();
         {
-            let used = self.used_planes.lock().unwrap();
+            let used = self.used_planes.lock().unwrap_or_else(|e| e.into_inner());
             // (nothing drawn here yet: nothing to tell them from)
             if used.is_empty() {
                 return Ok(0);
@@ -988,15 +988,15 @@ impl AtomicDrmSurface {
         }
 
         let _guard = self.span.enter();
-        let prop_mapping = self.prop_mapping.read().unwrap();
+        let prop_mapping = self.prop_mapping.read().unwrap_or_else(|e| e.into_inner());
         let mut req = AtomicRequest::new(&prop_mapping);
         // reset all planes we used
-        for plane in self.used_planes.lock().unwrap().iter() {
+        for plane in self.used_planes.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             req.reset_plane(*plane)?;
         }
 
         // disable connectors again
-        let current = self.state.read().unwrap();
+        let current = self.state.read().unwrap_or_else(|e| e.into_inner());
         for conn in current.connectors.iter() {
             req.reset_connector(*conn)?;
         }
@@ -1017,8 +1017,8 @@ impl AtomicDrmSurface {
             });
 
         if res.is_ok() {
-            self.used_planes.lock().unwrap().clear();
-            self.state.write().unwrap().clear();
+            self.used_planes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.state.write().unwrap_or_else(|e| e.into_inner()).clear();
         }
 
         res
@@ -1028,10 +1028,10 @@ impl AtomicDrmSurface {
         &self,
         fd: Option<&B>,
     ) -> Result<(), Error> {
-        *self.state.write().unwrap() = if let Some(fd) = fd {
-            State::current_state(fd, self.crtc, &mut self.prop_mapping.write().unwrap())?
+        *self.state.write().unwrap_or_else(|e| e.into_inner()) = if let Some(fd) = fd {
+            State::current_state(fd, self.crtc, &mut self.prop_mapping.write().unwrap_or_else(|e| e.into_inner()))?
         } else {
-            State::current_state(&*self.fd, self.crtc, &mut self.prop_mapping.write().unwrap())?
+            State::current_state(&*self.fd, self.crtc, &mut self.prop_mapping.write().unwrap_or_else(|e| e.into_inner()))?
         };
         Ok(())
     }

@@ -61,6 +61,8 @@ stage_shell() {
     cp "$project_root/monolith/native/strata/get.sh" "$new/install/strata-get.sh" 2>/dev/null || true
     # (Vessel's: `monolith vessel install`, Settings → Extras → Vessel)
     cp "$project_root/monolith/native/vessel/get.sh" "$new/install/vessel-get.sh" 2>/dev/null || true
+    # (Chisel's: `monolith chisel install`, Settings → Extras → Chisel)
+    cp "$project_root/monolith/native/chisel/get.sh" "$new/install/chisel-get.sh" 2>/dev/null || true
     # (this version's login theme, for `monolith login-theme`: login-theme.sh)
     cp -r "$project_root/sddm" "$new/sddm" 2>/dev/null || rm -rf "$new/sddm"
     # Monolith's niri keymap, which Hyprland's key layout is made from (modules/hyprland.sh)
@@ -523,11 +525,9 @@ install_desktop_entry() {
     printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Phone screen" "Name[es]=Pantalla del teléfono" \
         "Comment=Your Android phone's screen in a window" "Exec=\"$BIN_DIR/monolith\" phone" "Icon=phone" \
         "Categories=Utility;" "Keywords=android;scrcpy;mirror;phone;móvil;teléfono;" > "$apps_dir/monolith-phone.desktop"
-    # Chisel, the autoclicker: clicks for you where the pointer is
-    printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=Chisel" "GenericName=Autoclicker" \
-        "Comment=Clicks for you where the pointer is, as fast as you set it" "Comment[es]=Hace clic por ti donde está el puntero, a la velocidad que elijas" \
-        "Exec=\"$BIN_DIR/monolith\" clicker" "Icon=input-mouse" \
-        "Categories=Utility;" "Keywords=chisel;autoclicker;auto;click;clicker;mouse;macro;ratón;clic;" > "$apps_dir/monolith-clicker.desktop"
+    # (Chisel was a part of the shell up to 8.2.7, with this menu entry; it's an app of its own
+    # now, with its own entry when it's installed: modules/chisel.sh)
+    rm -f "$apps_dir/monolith-clicker.desktop"
     # (its command without quotes: xdg-open on a desktop that isn't GNOME, KDE and the like (niri,
     # Hyprland, Bedrock, …) takes the first word as it stands, quotes and all, finds no such program
     # and hands the link to the web browser. Chromium-like browsers open links with it, so Direct

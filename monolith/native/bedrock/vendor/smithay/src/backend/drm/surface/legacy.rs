@@ -123,19 +123,19 @@ impl LegacyDrmSurface {
     }
 
     pub fn current_connectors(&self) -> HashSet<connector::Handle> {
-        self.state.read().unwrap().connectors.clone()
+        self.state.read().unwrap_or_else(|e| e.into_inner()).connectors.clone()
     }
 
     pub fn pending_connectors(&self) -> HashSet<connector::Handle> {
-        self.pending.read().unwrap().connectors.clone()
+        self.pending.read().unwrap_or_else(|e| e.into_inner()).connectors.clone()
     }
 
     pub fn current_mode(&self) -> Mode {
-        self.state.read().unwrap().mode
+        self.state.read().unwrap_or_else(|e| e.into_inner()).mode
     }
 
     pub fn pending_mode(&self) -> Mode {
-        self.pending.read().unwrap().mode
+        self.pending.read().unwrap_or_else(|e| e.into_inner()).mode
     }
 
     #[instrument(parent = &self.span, skip(self))]
@@ -144,7 +144,7 @@ impl LegacyDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let mut pending = self.pending.write().unwrap();
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
 
         if self.check_connector(conn, &pending.mode)? {
             pending.connectors.insert(conn);
@@ -155,7 +155,7 @@ impl LegacyDrmSurface {
 
     #[instrument(parent = &self.span, skip(self))]
     pub fn remove_connector(&self, connector: connector::Handle) -> Result<(), Error> {
-        let mut pending = self.pending.write().unwrap();
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
 
         if pending.connectors.contains(&connector) && pending.connectors.len() == 1 {
             return Err(Error::SurfaceWithoutConnectors(self.crtc));
@@ -175,7 +175,7 @@ impl LegacyDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let mut pending = self.pending.write().unwrap();
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
 
         if connectors
             .iter()
@@ -196,7 +196,7 @@ impl LegacyDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let mut pending = self.pending.write().unwrap();
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
 
         // check the connectors to see if this mode is supported
         for connector in &pending.connectors {
@@ -223,7 +223,7 @@ impl LegacyDrmSurface {
     }
 
     pub fn commit_pending(&self) -> bool {
-        *self.pending.read().unwrap() != *self.state.read().unwrap()
+        *self.pending.read().unwrap_or_else(|e| e.into_inner()) != *self.state.read().unwrap_or_else(|e| e.into_inner())
     }
 
     #[instrument(level = "trace", parent = &self.span, skip(self))]
@@ -233,9 +233,9 @@ impl LegacyDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let mut current = self.state.write().unwrap();
-        let pending = self.pending.read().unwrap();
-        let mut dpms = self.dpms.lock().unwrap();
+        let mut current = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let pending = self.pending.read().unwrap_or_else(|e| e.into_inner());
+        let mut dpms = self.dpms.lock().unwrap_or_else(|e| e.into_inner());
 
         if !*dpms {
             let connectors = current.connectors.intersection(&pending.connectors);
@@ -340,8 +340,8 @@ impl LegacyDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let current = self.state.read().unwrap();
-        let mut dpms = self.dpms.lock().unwrap();
+        let current = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut dpms = self.dpms.lock().unwrap_or_else(|e| e.into_inner());
         if !*dpms {
             set_connector_state(&*self.fd, current.connectors.iter().copied(), true)?;
             *dpms = true;
@@ -374,7 +374,7 @@ impl LegacyDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let pending = self.pending.read().unwrap();
+        let pending = self.pending.read().unwrap_or_else(|e| e.into_inner());
 
         debug!("Setting screen for buffer *testing*");
         self.fd
@@ -457,7 +457,7 @@ impl LegacyDrmSurface {
         &self,
         fd: Option<&B>,
     ) -> Result<(), Error> {
-        *self.state.write().unwrap() = if let Some(fd) = fd {
+        *self.state.write().unwrap_or_else(|e| e.into_inner()) = if let Some(fd) = fd {
             State::current_state(fd, self.crtc)?
         } else {
             State::current_state(&*self.fd, self.crtc)?
@@ -470,8 +470,8 @@ impl LegacyDrmSurface {
     }
 
     pub fn clear(&self) -> Result<(), Error> {
-        let current = self.state.read().unwrap();
-        let mut dpms = self.dpms.lock().unwrap();
+        let current = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut dpms = self.dpms.lock().unwrap_or_else(|e| e.into_inner());
         if *dpms {
             set_connector_state(&*self.fd, current.connectors.iter().copied(), false)?;
             *dpms = false;
@@ -494,7 +494,7 @@ impl Drop for LegacyDrmSurface {
         }
 
         // disable connectors again
-        let current = self.state.read().unwrap();
+        let current = self.state.read().unwrap_or_else(|e| e.into_inner());
         if set_connector_state(&*self.fd, current.connectors.iter().copied(), false).is_ok() {
             // null commit
             let _ = self.fd.set_crtc(self.crtc, None, (0, 0), &[], None);

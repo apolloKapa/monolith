@@ -51,7 +51,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
 
     /// Return all raw [`WlPointer`] instances for a particular [`Client`]
     pub fn client_pointers<'a>(&'a self, client: &Client) -> impl Iterator<Item = WlPointer> + 'a {
-        let guard = self.wl_pointer.known_pointers.lock().unwrap();
+        let guard = self.wl_pointer.known_pointers.lock().unwrap_or_else(|e| e.into_inner());
         new_locked_obj_iter_from_vec(guard, client.id())
     }
 }
@@ -64,11 +64,11 @@ pub(crate) struct WlPointerHandle {
 
 impl WlPointerHandle {
     pub(super) fn new_pointer(&self, pointer: WlPointer) {
-        self.known_pointers.lock().unwrap().push(pointer.downgrade());
+        self.known_pointers.lock().unwrap_or_else(|e| e.into_inner()).push(pointer.downgrade());
     }
 
     fn enter<D: SeatHandler + 'static>(&self, surface: &WlSurface, event: &MotionEvent) {
-        *self.last_enter.lock().unwrap() = Some(event.serial);
+        *self.last_enter.lock().unwrap_or_else(|e| e.into_inner()) = Some(event.serial);
 
         self.for_each_focused_pointer(surface, |ptr| {
             let client_scale = ptr
@@ -89,7 +89,7 @@ impl WlPointerHandle {
             }
         });
 
-        *self.last_enter.lock().unwrap() = None;
+        *self.last_enter.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn motion<D: SeatHandler + 'static>(&self, surface: &WlSurface, event: &MotionEvent) {
@@ -143,7 +143,7 @@ impl WlPointerHandle {
                                 .data_map
                                 .get_or_insert_threadsafe(Mutex::<V120UserData>::default)
                                 .lock()
-                                .unwrap();
+                                .unwrap_or_else(|e| e.into_inner());
 
                             data.x += x;
                             if data.x.abs() >= 120 {
@@ -165,7 +165,7 @@ impl WlPointerHandle {
 
                     compositor::with_states(surface, |states| {
                         if let Some(data) = states.data_map.get::<Mutex<V120UserData>>() {
-                            data.lock().unwrap().x = 0;
+                            data.lock().unwrap_or_else(|e| e.into_inner()).x = 0;
                         }
                     });
                 }
@@ -174,7 +174,7 @@ impl WlPointerHandle {
 
                     compositor::with_states(surface, |states| {
                         if let Some(data) = states.data_map.get::<Mutex<V120UserData>>() {
-                            data.lock().unwrap().y = 0;
+                            data.lock().unwrap_or_else(|e| e.into_inner()).y = 0;
                         }
                     });
                 }
@@ -220,7 +220,7 @@ impl WlPointerHandle {
     }
 
     fn for_each_focused_pointer(&self, surface: &WlSurface, mut f: impl FnMut(WlPointer)) {
-        let inner = self.known_pointers.lock().unwrap();
+        let inner = self.known_pointers.lock().unwrap_or_else(|e| e.into_inner());
         for ptr in &*inner {
             let Ok(ptr) = ptr.upgrade() else {
                 continue;
@@ -257,7 +257,7 @@ where
 
         compositor::with_states(self, |states| {
             if let Some(data) = states.data_map.get::<Mutex<V120UserData>>() {
-                *data.lock().unwrap() = Default::default();
+                *data.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
             }
         });
     }
@@ -401,7 +401,7 @@ where
                                 .unwrap()
                                 .client_scale
                                 .load(Ordering::Acquire);
-                            let hotspot = Point::<i32, ClientCoords>::from((hotspot_x, hotspot_y))
+                            let hotspot = Point::<i32, ClientCoords>::from((hotspot_x.clamp(-10_000, 10_000), hotspot_y.clamp(-10_000, 10_000)))
                                 .to_f64()
                                 .to_logical(client_scale)
                                 .to_i32_round();
@@ -410,7 +410,7 @@ where
                                 .get::<Mutex<CursorImageAttributes>>()
                                 .unwrap()
                                 .lock()
-                                .unwrap()
+                                .unwrap_or_else(|e| e.into_inner())
                                 .hotspot = hotspot;
                         });
 
@@ -443,7 +443,7 @@ where
                 .wl_pointer
                 .known_pointers
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .retain(|p| p.id() != pointer.id());
         }
     }
@@ -531,7 +531,7 @@ where
         .wl_pointer
         .last_enter
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .is_some_and(|last_serial| *last_serial == serial)
     {
@@ -543,7 +543,7 @@ where
     handle
         .inner
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .focus
         .as_ref()
         .is_some_and(|(focus, _)| focus.same_client_as(object_id))

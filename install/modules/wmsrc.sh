@@ -208,7 +208,7 @@ wm_build_src() {
             wm_need_cargo || { rm -rf "$build"; return 1; }
             if wm_src_get DriftWM https://github.com/malbiruk/driftwm.git "$build/src"; then
                 # (Monolith's fixes, each when it still applies to this version: a client sending fast
-                # (a high-rate mouse) was dropped at 4 KB of events; the resize arrows stuck over the shell;
+                # (a high-rate mouse) was dropped at 4 KB of events (made for 0.25);
                 # its shortcuts ran even while Settings recorded a new one's keys (inhibit patch))
                 local fix
                 for fix in "$MODULES_DIR"/patches/driftwm-*.patch; do

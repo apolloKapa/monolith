@@ -222,10 +222,10 @@ impl DrmLease {
     }
 
     fn set_obj(&self, obj: wp_drm_lease_v1::WpDrmLeaseV1) {
-        *self.obj.lock().unwrap() = Some(obj);
+        *self.obj.lock().unwrap_or_else(|e| e.into_inner()) = Some(obj);
     }
     fn take_fd(&mut self) -> Option<OwnedFd> {
-        self.fd.lock().unwrap().take()
+        self.fd.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 }
 
@@ -240,7 +240,7 @@ struct DrmLeaseRef {
 
 impl Drop for DrmLease {
     fn drop(&mut self) {
-        if let Some(obj) = &self.obj.lock().unwrap().take() {
+        if let Some(obj) = &self.obj.lock().unwrap_or_else(|e| e.into_inner()).take() {
             obj.finished();
         }
         if !self.revoked.swap(true, Ordering::SeqCst) {
@@ -254,7 +254,7 @@ impl Drop for DrmLease {
 
 impl DrmLeaseRef {
     fn force_close(&self) {
-        if let Some(obj) = Weak::upgrade(&self.obj).and_then(|obj| obj.lock().unwrap().take()) {
+        if let Some(obj) = Weak::upgrade(&self.obj).and_then(|obj| obj.lock().unwrap_or_else(|e| e.into_inner()).take()) {
             obj.finished();
         }
         if !self.revoked.swap(true, Ordering::SeqCst) {
@@ -849,7 +849,7 @@ where
     ) {
         match request {
             wp_drm_lease_request_v1::Request::RequestConnector { connector } => {
-                data.connectors.lock().unwrap().push(connector);
+                data.connectors.lock().unwrap_or_else(|e| e.into_inner()).push(connector);
             }
             wp_drm_lease_request_v1::Request::Submit { id } => {
                 if !state.drm_lease_there(data.node) {
@@ -866,7 +866,7 @@ where
                 let drm_lease_state = state.drm_lease_state(data.node);
 
                 let mut connector_handles = Vec::new();
-                for connector in &*data.connectors.lock().unwrap() {
+                for connector in &*data.connectors.lock().unwrap_or_else(|e| e.into_inner()) {
                     if let Some(conn) = drm_lease_state
                         .connectors
                         .iter()

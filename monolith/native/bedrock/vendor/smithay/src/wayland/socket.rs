@@ -112,9 +112,23 @@ impl EventSource for ListeningSocketSource {
         F: FnMut(Self::Event, &mut Self::Metadata) -> Self::Ret,
     {
         self.socket.process_events(readiness, token, |_, socket| {
-            while let Some(client) = socket.accept()? {
-                debug!(socket = ?socket.socket_name(), client = ?client, "New client connected");
-                callback(client, &mut ());
+            // Bedrock: an error out of here ends the loop, and so the session: one app gone while it
+            // was let in, or no file numbers left, is no reason for that (it's tried again)
+            loop {
+                match socket.accept() {
+                    Ok(Some(client)) => {
+                        debug!(socket = ?socket.socket_name(), client = ?client, "New client connected");
+                        callback(client, &mut ());
+                    }
+                    Ok(None) => break,
+                    Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => {}
+                    Err(e) => {
+                        tracing::warn!("couldn't let an app in: {e}");
+                        // (not a whole core spent on asking again)
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        break;
+                    }
+                }
             }
 
             Ok(PostAction::Continue)

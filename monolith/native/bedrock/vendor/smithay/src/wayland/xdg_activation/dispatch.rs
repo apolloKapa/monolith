@@ -104,7 +104,7 @@ where
                     return;
                 }
 
-                data.build.lock().unwrap().serial = Some((serial.into(), seat));
+                data.build.lock().unwrap_or_else(|e| e.into_inner()).serial = Some((serial.into(), seat));
             }
 
             xdg_activation_token_v1::Request::SetAppId { app_id } => {
@@ -116,7 +116,7 @@ where
                     return;
                 }
 
-                data.build.lock().unwrap().app_id = Some(app_id);
+                data.build.lock().unwrap_or_else(|e| e.into_inner()).app_id = Some(app_id);
             }
 
             xdg_activation_token_v1::Request::SetSurface { surface } => {
@@ -128,7 +128,7 @@ where
                     return;
                 }
 
-                data.build.lock().unwrap().surface = Some(surface);
+                data.build.lock().unwrap_or_else(|e| e.into_inner()).surface = Some(surface);
             }
 
             xdg_activation_token_v1::Request::Commit => {
@@ -143,7 +143,7 @@ where
                 data.constructed.store(true, Ordering::Relaxed);
 
                 let (activation_token, token_data) = {
-                    let mut guard = data.build.lock().unwrap();
+                    let mut guard = data.build.lock().unwrap_or_else(|e| e.into_inner());
 
                     XdgActivationTokenData::new(
                         Some(client.id()),
@@ -155,7 +155,7 @@ where
 
                 let valid = state.token_created(activation_token.clone(), token_data.clone());
 
-                *data.token.lock().unwrap() = Some(activation_token.clone());
+                *data.token.lock().unwrap_or_else(|e| e.into_inner()) = Some(activation_token.clone());
                 if valid {
                     state
                         .activation_state()

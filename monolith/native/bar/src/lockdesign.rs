@@ -783,7 +783,7 @@ fn record(p: &mut Painter, v: &View, ps: &mut Pass) {
     let (ld, lc) = (dd * 0.34, (dx + dd / 2.0, dy + dd / 2.0));
     let playing = v.media.playing && anim;
     if let Some(mut g) = ps.piece(pc(2, format!("label|{}|{}", v.media.title, v.art.is_some()), [lc.0 - ld / 2.0, lc.1 - ld / 2.0, ld, ld]).turns().live(33, playing).moves(sliding)) {
-        let turn = if v.still { 20.0 } else { (crate::songline::spun(of) * 45.0 % 360.0) as f32 };
+        let turn = if v.still { 20.0 } else { ((crate::songline::spun(of) * 45.0 - crate::songline::wound(of) * 360.0) % 360.0) as f32 };
         let (x, y) = (lc.0 - ld / 2.0, lc.1 - ld / 2.0);
         match v.art {
             Some(a) => g.pic(a, x, y, ld, ld, ld / 2.0, turn),

@@ -291,6 +291,8 @@ pub struct GlesRenderer {
 
     // optionals
     gl_version: GlVersion,
+    /// Bedrock: where the driver's "is the context lost" is (`context_lost`); 0: it has none
+    reset_status: std::cell::OnceCell<usize>,
     pub(crate) extensions: Vec<String>,
     capabilities: Vec<Capability>,
 
@@ -626,6 +628,7 @@ impl GlesRenderer {
 
             extensions: exts,
             gl_version,
+            reset_status: std::cell::OnceCell::new(),
             capabilities,
 
             tex_program,
@@ -660,7 +663,7 @@ impl GlesRenderer {
         }
 
         let bind = || {
-            let mut sync_lock = texture.0.sync.write().unwrap();
+            let mut sync_lock = texture.0.sync.write().unwrap_or_else(|e| e.into_inner());
             let mut fbo = 0;
             unsafe {
                 sync_lock.wait_for_all(&self.gl);
@@ -808,7 +811,7 @@ impl ImportMemWl for GlesRenderer {
                 .data_map
                 .get_or_insert_threadsafe(|| Arc::new(Mutex::new(CacheMap::new())))
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
         });
 
         with_buffer_contents(buffer, |ptr, len, data| {
@@ -871,6 +874,7 @@ impl ImportMemWl for GlesRenderer {
                             y_inverted: false,
                             size: (width, height).into(),
                             egl_images: None,
+                            egl_display: None,
                             destruction_callback_sender: self.destruction_callback_sender.clone(),
                         });
                         if let Some(cache) = surface_lock.as_mut() {
@@ -880,7 +884,7 @@ impl ImportMemWl for GlesRenderer {
                     }),
             );
 
-            let mut sync_lock = texture.0.sync.write().unwrap();
+            let mut sync_lock = texture.0.sync.write().unwrap_or_else(|e| e.into_inner());
             unsafe {
                 sync_lock.wait_for_all(&self.gl);
                 self.gl.BindTexture(ffi::TEXTURE_2D, texture.0.texture);
@@ -1029,7 +1033,7 @@ impl ImportMem for GlesRenderer {
 
             let mut sync = RwLock::<TextureSync>::default();
             if self.capabilities.contains(&Capability::Fencing) {
-                sync.get_mut().unwrap().update_write(&self.gl);
+                sync.get_mut().unwrap_or_else(|e| e.into_inner()).update_write(&self.gl);
             } else if self.egl.is_shared() {
                 unsafe {
                     self.gl.Finish();
@@ -1046,6 +1050,7 @@ impl ImportMem for GlesRenderer {
                 y_inverted: flipped,
                 size,
                 egl_images: None,
+                egl_display: None,
                 destruction_callback_sender: self.destruction_callback_sender.clone(),
             }
         }));
@@ -1077,7 +1082,7 @@ impl ImportMem for GlesRenderer {
             return Err(GlesError::UnexpectedSize);
         }
 
-        let mut sync_lock = texture.0.sync.write().unwrap();
+        let mut sync_lock = texture.0.sync.write().unwrap_or_else(|e| e.into_inner());
         unsafe {
             self.egl.make_current()?;
             sync_lock.wait_for_all(&self.gl);
@@ -1191,6 +1196,7 @@ impl ImportEgl for GlesRenderer {
             y_inverted: egl.y_inverted,
             size: egl.size,
             egl_images: Some(egl.into_images()),
+            egl_display: Some(self.egl.display().get_display_handle()),
             destruction_callback_sender: self.destruction_callback_sender.clone(),
         }));
 
@@ -1233,6 +1239,7 @@ impl ImportDma for GlesRenderer {
                 y_inverted: buffer.y_inverted(),
                 size: buffer.size(),
                 egl_images: Some(vec![image]),
+                egl_display: Some(self.egl.display().get_display_handle()),
                 destruction_callback_sender: self.destruction_callback_sender.clone(),
             }));
             self.dmabuf_cache.insert(buffer.weak(), texture.clone());
@@ -1367,6 +1374,7 @@ impl ExportMem for GlesRenderer {
                 has_alpha,
                 size: region.size,
                 mapping: AtomicPtr::new(ptr::null_mut()),
+                context: self.context_id(),
                 destruction_callback_sender: self.destruction_callback_sender.clone(),
             }),
             ffi::INVALID_ENUM | ffi::INVALID_OPERATION => Err(GlesError::UnsupportedPixelFormat(fourcc)),
@@ -1427,6 +1435,7 @@ impl ExportMem for GlesRenderer {
                 has_alpha: texture.0.has_alpha,
                 size: region.size,
                 mapping: AtomicPtr::new(ptr::null_mut()),
+                context: self.context_id(),
                 destruction_callback_sender: self.destruction_callback_sender.clone(),
             }),
             ffi::INVALID_ENUM | ffi::INVALID_OPERATION => Err(GlesError::UnsupportedPixelFormat(fourcc)),
@@ -1447,6 +1456,11 @@ impl ExportMem for GlesRenderer {
         let size = texture_mapping.size();
         let len = size.w * size.h * 4;
 
+        // (Bedrock: read with a renderer that's gone: its memory went with it, and its name may be
+        // another picture's by now)
+        if texture_mapping.context != self.context_id() {
+            return Err(GlesError::MappingError);
+        }
         let mapping_ptr = texture_mapping.mapping.load(Ordering::SeqCst);
         let ptr = if mapping_ptr.is_null() {
             unsafe {
@@ -1816,6 +1830,17 @@ impl Drop for GlesRenderer {
         let _guard = self.span.enter();
         unsafe {
             if self.egl.make_current().is_ok() {
+                // (Bedrock: the images are the display's, not this context's: they don't go with it)
+                self.dmabuf_cache.clear();
+                let display = self.egl.display().get_display_handle();
+                for buffer in self.buffers.drain(..) {
+                    ffi_egl::DestroyImageKHR(**display, buffer.image);
+                }
+                for resource in self.destruction_callback.try_iter() {
+                    if let CleanupResource::EGLImage(image) = resource {
+                        ffi_egl::DestroyImageKHR(**display, image);
+                    }
+                }
                 self.gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
                 self.gl.DeleteProgram(self.solid_program.program);
                 self.gl.DeleteBuffers(self.vbos.len() as i32, self.vbos.as_ptr());
@@ -1866,6 +1891,33 @@ impl GlesRenderer {
             self.egl.make_current()?;
         }
         Ok(func(&self.gl))
+    }
+
+    /// Bedrock: whether the card lost this renderer's context (its memory full, a reset): everything
+    /// drawn with it from then on goes nowhere, so a new renderer is needed. Never for a context that
+    /// isn't told of it (a driver without it, `EGLContext::new_internal`)
+    pub fn context_lost(&mut self) -> bool {
+        if let Err(err) = unsafe { self.egl.make_current() } {
+            return err.context_lost();
+        }
+        // (part of GLES 3.2; an extension before it)
+        type Status = unsafe extern "system" fn() -> ffi::types::GLenum;
+        let has = |x: &str| self.extensions.iter().any(|e| e == x);
+        let name = if self.gl_version >= version::GLES_3_2 {
+            "glGetGraphicsResetStatus"
+        } else if has("GL_KHR_robustness") {
+            "glGetGraphicsResetStatusKHR"
+        } else if has("GL_EXT_robustness") {
+            "glGetGraphicsResetStatusEXT"
+        } else {
+            return false;
+        };
+        let status = *self.reset_status.get_or_init(|| unsafe { crate::backend::egl::get_proc_address(name) } as usize);
+        if status == 0 {
+            return false;
+        }
+        let status: Status = unsafe { std::mem::transmute::<usize, Status>(status) };
+        unsafe { status() != ffi::NO_ERROR }
     }
 
     /// Compile a custom pixel shader for rendering with [`GlesFrame::render_pixel_shader_to`].
@@ -2750,7 +2802,7 @@ impl GlesFrame<'_, '_> {
 
         // render
         let gl = &self.renderer.gl;
-        let sync_lock = tex.0.sync.read().unwrap();
+        let sync_lock = tex.0.sync.read().unwrap_or_else(|e| e.into_inner());
         unsafe {
             sync_lock.wait_for_upload(gl);
             gl.ActiveTexture(ffi::TEXTURE0);

@@ -165,7 +165,7 @@ where
         _dh: &DisplayHandle,
         _data_init: &mut wayland_server::DataInit<'_, D>,
     ) {
-        let mut data = data.0.lock().unwrap();
+        let mut data = data.0.lock().unwrap_or_else(|e| e.into_inner());
 
         if matches!(request, wp_security_context_v1::Request::Destroy) {
             return;

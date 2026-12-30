@@ -39,11 +39,14 @@ pub struct Pane {
     pub corner: (f32, f32),
     /// the curves joining it to the screen's edge: size, the row they start at, hanging from it
     pub ears: (f32, f32, bool),
+    /// one of its corners cut out round, as wide and tall as it is (the curve where two sides of the
+    /// Frame meet): 1 top left, 2 top right, 3 bottom left, 4 bottom right. Bedrock from 8.2.8 on
+    pub cut: u8,
 }
 
 impl Pane {
     fn floats(&self) -> [f32; 16] {
-        [self.x, self.y, self.w, self.h, self.r, self.k, self.rows.0, self.rows.1, if self.flat { 1.0 } else { 0.0 }, self.corner.0, self.corner.1, self.ears.0, self.ears.1, if self.ears.2 { 1.0 } else { 0.0 }, 0.0, 0.0]
+        [self.x, self.y, self.w, self.h, self.r, self.k, self.rows.0, self.rows.1, if self.flat { 1.0 } else { 0.0 }, self.corner.0, self.corner.1, self.ears.0, self.ears.1, if self.ears.2 { 1.0 } else { 0.0 }, 0.0, self.cut as f32]
     }
 }
 
@@ -66,7 +69,7 @@ impl Shown {
         Pane {
             x: at(x, self.cx, self.sx, self.dx), y: at(y, self.cy, self.sy, self.dy), w: w * self.sx, h: h * self.sy,
             r: p.r * m, k: p.k * self.k.clamp(0.0, 1.0), rows, flat: p.flat, corner: (p.corner.0 * m, p.corner.1),
-            ears: (p.ears.0 * m, at(p.ears.1 * z, self.cy, self.sy, self.dy), p.ears.2),
+            ears: (p.ears.0 * m, at(p.ears.1 * z, self.cy, self.sy, self.dy), p.ears.2), cut: p.cut,
         }
     }
 }
@@ -76,6 +79,11 @@ struct Surf {
     obj: MonolithGlassSurfaceV1,
     /// its panes as last painted, the menu whole and at rest
     rest: Vec<Pane>,
+    /// ones that stay where they are, however its picture is shown (the curves at the foot of what
+    /// comes out of the Frame)
+    more: Vec<Pane>,
+    /// none of it seen for now: the menu's surface is clear while another turns into it (morph.rs)
+    held: bool,
     shown: Shown,
     sent: Vec<f32>,
     look: [f32; 8],
@@ -87,13 +95,15 @@ struct State {
     manager: MonolithGlassManagerV1,
     qh: QueueHandle<crate::App>,
     surfs: Vec<Surf>,
+    /// how a surface is shown, said before it had any glass (a menu's first frame): what it starts with
+    early: Option<(WlSurface, Shown)>,
 }
 
 thread_local! { static ST: RefCell<Option<State>> = const { RefCell::new(None) }; }
 
 /// Bedrock offers it: from now on glass shows what's really behind it
 pub fn start(manager: MonolithGlassManagerV1, qh: QueueHandle<crate::App>) {
-    ST.with(|s| *s.borrow_mut() = Some(State { manager, qh, surfs: Vec::new() }));
+    ST.with(|s| *s.borrow_mut() = Some(State { manager, qh, surfs: Vec::new(), early: None }));
     crate::finish::real_set(true);
 }
 
@@ -120,7 +130,7 @@ fn fit(mut v: Vec<[f32; 16]>, most: usize) -> Vec<[f32; 16]> {
 
 fn send(s: &mut Surf, look: [f32; 8]) {
     let look = s.own.unwrap_or(look);
-    let all: Vec<[f32; 16]> = s.rest.iter().map(|p| s.shown.of(p)).filter(|q| q.k > 0.003 && q.w >= 2.0 && q.h >= 2.0 && !away(q)).map(|q| q.floats()).collect();
+    let all: Vec<[f32; 16]> = s.rest.iter().map(|p| s.shown.of(p)).chain(s.more.iter().copied()).filter(|_| !s.held).filter(|q| q.cut == 0 || s.obj.version() >= 4).filter(|q| q.k > 0.003 && q.w >= 2.0 && q.h >= 2.0 && !away(q)).map(|q| q.floats()).collect();
     // (a Bedrock from before `add_panes`, still running after an update: what one message holds)
     let more = s.obj.version() >= 2;
     let v: Vec<f32> = fit(all, if more { 256 } else { HOLDS }).concat();
@@ -140,7 +150,10 @@ fn with_surf(surface: &WlSurface, make: bool, f: impl FnOnce(&mut Surf)) {
             Some(i) => i,
             None if make && surface.is_alive() => {
                 let obj = st.manager.get_glass(surface, &st.qh, ());
-                st.surfs.push(Surf { surface: surface.clone(), obj, rest: Vec::new(), shown: Shown::default(), sent: Vec::new(), look: [f32::NAN; 8], own: None });
+                // (a menu's first frame says how much of it is there before its glass is laid. That
+                // was lost, and the whole pane stood there for a frame before the menu came in)
+                let shown = st.early.take().filter(|e| &e.0 == surface).map_or(Shown::default(), |e| e.1);
+                st.surfs.push(Surf { surface: surface.clone(), obj, rest: Vec::new(), more: Vec::new(), held: false, shown, sent: Vec::new(), look: [f32::NAN; 8], own: None });
                 st.surfs.len() - 1
             }
             None => return,
@@ -162,7 +175,9 @@ pub fn painted(surface: &WlSurface, panes: Vec<Pane>) {
 /// how a surface's picture is shown this frame (on its way in or out): its panes with it
 pub fn shown(surface: &WlSurface, how: Shown) {
     let look = crate::finish::real_look();
-    with_surf(surface, false, |s| { if s.shown != how { s.shown = how; send(s, look); } });
+    let mut here = false;
+    with_surf(surface, false, |s| { here = true; if s.shown != how { s.shown = how; send(s, look); } });
+    if !here { ST.with(|st| if let Some(st) = st.borrow_mut().as_mut() { st.early = Some((surface.clone(), how)); }); }
 }
 
 /// where a surface's own picture is put on it this frame (the dock, slid from its edge and
@@ -172,9 +187,32 @@ pub fn place(surface: &WlSurface, how: Shown) {
     with_surf(surface, true, |s| { if s.shown != how { s.shown = how; send(s, look); } });
 }
 
+/// a surface that's clear for now has no glass either (its panes kept)
+pub fn hold(surface: &WlSurface, on: bool) {
+    let look = crate::finish::real_look();
+    with_surf(surface, on, |s| { if s.held != on { s.held = on; send(s, look); } });
+}
+
+/// the panes of a menu `w` × `h` that is glass itself, its own first (None: it isn't)
+pub fn menu(surface: &WlSurface, (w, h): (f32, f32)) -> Option<Vec<Pane>> {
+    let mut v = Vec::new();
+    with_surf(surface, false, |s| v = s.rest.clone());
+    let i = (0..v.len()).max_by(|a, b| (v[*a].w * v[*a].h).total_cmp(&(v[*b].w * v[*b].h)))?;
+    if v[i].w * v[i].h < 0.6 * w * h { return None; }
+    let own = v.remove(i);
+    v.insert(0, own);
+    Some(v)
+}
+
+/// panes of a surface that don't go along with its picture
+pub fn more(surface: &WlSurface, panes: Vec<Pane>) {
+    let look = crate::finish::real_look();
+    with_surf(surface, !panes.is_empty(), |s| { if s.more != panes { s.more = panes; send(s, look); } });
+}
+
 /// no glass behind it (the style isn't glass any more)
 pub fn none(surface: &WlSurface) {
-    with_surf(surface, false, |s| { if !s.rest.is_empty() || !s.sent.is_empty() { s.rest.clear(); send(s, [0.0; 8]); } });
+    with_surf(surface, false, |s| { if !s.rest.is_empty() || !s.more.is_empty() || !s.sent.is_empty() { s.rest.clear(); s.more.clear(); send(s, [0.0; 8]); } });
 }
 
 /// (as none, but not a blur of its own: asked each frame of what isn't glass)

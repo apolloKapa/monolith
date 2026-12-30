@@ -199,7 +199,7 @@ where
                     compositor::with_states(&child, |states| {
                         if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
                             if valid {
-                                let mut role = data.lock().unwrap();
+                                let mut role = data.lock().unwrap_or_else(|e| e.into_inner());
                                 changed = role.parent.as_ref() != Some(parent);
                                 role.parent = Some(parent.clone());
                             } else {
@@ -289,7 +289,7 @@ fn invalidate_relationship_for<D>(
             return;
         };
 
-        let data = &mut *data.lock().unwrap();
+        let data = &mut *data.lock().unwrap_or_else(|e| e.into_inner());
         if data.parent.as_ref() == Some(&exported_state.exported_surface) {
             data.parent = None;
             changed = true;

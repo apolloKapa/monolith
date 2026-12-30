@@ -234,7 +234,7 @@ where
     {
         let output_mode_source = output_mode_source.into();
 
-        let mut write_guard = self.compositor.write().unwrap();
+        let mut write_guard = self.compositor.write().unwrap_or_else(|e| e.into_inner());
         if write_guard.contains_key(&crtc) {
             return Err(DrmOutputManagerError::DuplicateCrtc(crtc));
         }
@@ -311,7 +311,7 @@ where
                 );
 
                 for compositor in write_guard.values_mut() {
-                    let compositor = compositor.get_mut().unwrap();
+                    let compositor = compositor.get_mut().unwrap_or_else(|e| e.into_inner());
                     if let Err(err) = render_elements.submit_composited_frame(&mut *compositor, renderer) {
                         if !matches!(err, DrmOutputManagerError::Frame(FrameError::EmptyFrame)) {
                             return Err(err);
@@ -333,7 +333,7 @@ where
                         );
 
                         for compositor in write_guard.values_mut() {
-                            let compositor = compositor.get_mut().unwrap();
+                            let compositor = compositor.get_mut().unwrap_or_else(|e| e.into_inner());
 
                             let current_format = compositor.format();
                             if let Err(err) = compositor.set_format(
@@ -357,7 +357,7 @@ where
                             Err(err) => {
                                 // try to reset formats
                                 for compositor in write_guard.values_mut() {
-                                    let compositor = compositor.get_mut().unwrap();
+                                    let compositor = compositor.get_mut().unwrap_or_else(|e| e.into_inner());
 
                                     let current_format = compositor.format();
                                     if let Err(err) = compositor.set_format(
@@ -387,7 +387,7 @@ where
         // when downstream potentially uses `FrameFlags::DEFAULT` immediately after this.
 
         let compositor = write_guard.get_mut(&crtc).unwrap();
-        let compositor = compositor.get_mut().unwrap();
+        let compositor = compositor.get_mut().unwrap_or_else(|e| e.into_inner());
         // (Bedrock) its first frame refused: let go again, or every later try says it's there already
         if let Err(err) = render_elements.submit_composited_frame(&mut *compositor, renderer) {
             write_guard.remove(&crtc);
@@ -407,7 +407,7 @@ where
         &mut self,
         f: impl FnOnce(&HashMap<crtc::Handle, Mutex<DrmCompositor<A, F, U, G>>>) -> R,
     ) -> R {
-        let write_guard = self.compositor.write().unwrap();
+        let write_guard = self.compositor.write().unwrap_or_else(|e| e.into_inner());
         f(&*write_guard)
     }
 
@@ -461,16 +461,16 @@ where
         R::TextureId: Texture + 'static,
         R::Error: Send + Sync + 'static,
     {
-        let mut write_guard = self.compositor.write().unwrap();
+        let mut write_guard = self.compositor.write().unwrap_or_else(|e| e.into_inner());
 
         // check if implicit modifiers are in use
         if write_guard
             .values_mut()
-            .any(|c| c.get_mut().unwrap().modifiers() == [DrmModifier::Invalid])
+            .any(|c| c.get_mut().unwrap_or_else(|e| e.into_inner()).modifiers() == [DrmModifier::Invalid])
         {
             // if so, first lower the bandwidth by disabling planes on all compositors
             for compositor in write_guard.values_mut() {
-                let compositor = compositor.get_mut().unwrap();
+                let compositor = compositor.get_mut().unwrap_or_else(|e| e.into_inner());
                 if let Err(err) = render_elements.submit_composited_frame(&mut *compositor, renderer) {
                     if !matches!(err, DrmOutputManagerError::Frame(FrameError::EmptyFrame)) {
                         return Err(err);
@@ -479,7 +479,7 @@ where
             }
 
             for compositor in write_guard.values_mut() {
-                let compositor = compositor.get_mut().unwrap();
+                let compositor = compositor.get_mut().unwrap_or_else(|e| e.into_inner());
                 if compositor.modifiers() != [DrmModifier::Invalid] {
                     continue;
                 }
@@ -514,9 +514,9 @@ where
         self.device.activate(disable_connectors)?;
 
         // We request a write guard here to guarantee unique access
-        let mut write_guard = self.compositor.write().unwrap();
+        let mut write_guard = self.compositor.write().unwrap_or_else(|e| e.into_inner());
         for compositor in write_guard.values_mut() {
-            if let Err(err) = compositor.get_mut().unwrap().reset_state() {
+            if let Err(err) = compositor.get_mut().unwrap_or_else(|e| e.into_inner()).reset_state() {
                 tracing::warn!("Failed to reset drm surface state: {}", err);
             }
         }
@@ -707,8 +707,8 @@ where
     where
         T: FnOnce(&mut DrmCompositor<A, F, U, G>) -> R,
     {
-        let read_guard = self.compositor.read().unwrap();
-        let mut compositor_guard = read_guard.get(&self.crtc).unwrap().lock().unwrap();
+        let read_guard = self.compositor.read().unwrap_or_else(|e| e.into_inner());
+        let mut compositor_guard = read_guard.get(&self.crtc).unwrap().lock().unwrap_or_else(|e| e.into_inner());
         f(&mut compositor_guard)
     }
 }
@@ -721,7 +721,7 @@ where
     G: AsFd + 'static,
 {
     fn drop(&mut self) {
-        let mut write_guard = self.compositor.write().unwrap();
+        let mut write_guard = self.compositor.write().unwrap_or_else(|e| e.into_inner());
         write_guard.remove(&self.crtc);
     }
 }
@@ -752,15 +752,15 @@ where
     R::TextureId: Texture + 'static,
     R::Error: Send + Sync + 'static,
 {
-    let mut write_guard = compositor.write().unwrap();
+    let mut write_guard = compositor.write().unwrap_or_else(|e| e.into_inner());
 
-    let res = write_guard.get(crtc).unwrap().lock().unwrap().use_mode(mode);
+    let res = write_guard.get(crtc).unwrap().lock().unwrap_or_else(|e| e.into_inner()).use_mode(mode);
 
     if let Err(err @ FrameError::DrmError(DrmError::TestFailed(_))) = res.as_ref() {
         tracing::warn!(?crtc, ?err, "failed to set mode, trying to lower bandwidth usage");
 
         for compositor in write_guard.values_mut() {
-            let compositor = compositor.get_mut().unwrap();
+            let compositor = compositor.get_mut().unwrap_or_else(|e| e.into_inner());
             if let Err(err) = render_elements.submit_composited_frame(&mut *compositor, renderer) {
                 if !matches!(err, DrmOutputManagerError::Frame(FrameError::EmptyFrame)) {
                     return Err(err);
@@ -768,7 +768,7 @@ where
             }
         }
 
-        let compositor = write_guard.get_mut(crtc).unwrap().get_mut().unwrap();
+        let compositor = write_guard.get_mut(crtc).unwrap().get_mut().unwrap_or_else(|e| e.into_inner());
         match compositor.use_mode(mode) {
             Ok(_) => {
                 if let Err(err) = render_elements.submit_composited_frame(&mut *compositor, renderer) {
@@ -781,7 +781,7 @@ where
                 tracing::warn!(?crtc, ?err, "failed to set mode, trying implicit modifiers");
 
                 for compositor in write_guard.values_mut() {
-                    let compositor = compositor.get_mut().unwrap();
+                    let compositor = compositor.get_mut().unwrap_or_else(|e| e.into_inner());
 
                     let current_format = compositor.format();
                     if let Err(err) =
@@ -794,14 +794,14 @@ where
                     render_elements.submit_composited_frame(&mut *compositor, renderer)?;
                 }
 
-                let compositor = write_guard.get_mut(crtc).unwrap().get_mut().unwrap();
+                let compositor = write_guard.get_mut(crtc).unwrap().get_mut().unwrap_or_else(|e| e.into_inner());
                 match compositor.use_mode(mode) {
                     Ok(_) => render_elements.submit_composited_frame(&mut *compositor, renderer)?,
                     Err(err) => {
                         // try to reset format
 
                         for compositor in write_guard.values_mut() {
-                            let compositor = compositor.get_mut().unwrap();
+                            let compositor = compositor.get_mut().unwrap_or_else(|e| e.into_inner());
 
                             let current_format = compositor.format();
                             if let Err(err) = compositor.set_format(

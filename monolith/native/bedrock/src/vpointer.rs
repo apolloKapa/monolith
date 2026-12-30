@@ -116,7 +116,7 @@ impl<B: Backend + 'static> Dispatch<ZwlrVirtualPointerV1, Ptr> for AnvilState<B>
                     WEnum::Unknown(_) => return,
                 };
                 {
-                    let mut held = data.held.lock().unwrap();
+                    let mut held = data.held.lock().unwrap_or_else(|e| e.into_inner());
                     held.retain(|b| *b != button);
                     if pressed == wl_pointer::ButtonState::Pressed {
                         held.push(button);
@@ -152,7 +152,7 @@ impl<B: Backend + 'static> Dispatch<ZwlrVirtualPointerV1, Ptr> for AnvilState<B>
                     pointer.post_error(zwlr_virtual_pointer_v1::Error::InvalidAxis, "no such axis");
                     return;
                 };
-                let mut w = data.wheel.lock().unwrap();
+                let mut w = data.wheel.lock().unwrap_or_else(|e| e.into_inner());
                 w.time = time;
                 w.value[a] += value;
                 w.any = true;
@@ -162,10 +162,10 @@ impl<B: Backend + 'static> Dispatch<ZwlrVirtualPointerV1, Ptr> for AnvilState<B>
                     pointer.post_error(zwlr_virtual_pointer_v1::Error::InvalidAxis, "no such axis");
                     return;
                 };
-                let mut w = data.wheel.lock().unwrap();
+                let mut w = data.wheel.lock().unwrap_or_else(|e| e.into_inner());
                 w.time = time;
                 w.value[a] += value;
-                w.v120[a] += discrete * 120;
+                w.v120[a] = w.v120[a].saturating_add(discrete.saturating_mul(120));
                 w.any = true;
             }
             Request::AxisStop { time, axis } => {
@@ -173,13 +173,13 @@ impl<B: Backend + 'static> Dispatch<ZwlrVirtualPointerV1, Ptr> for AnvilState<B>
                     pointer.post_error(zwlr_virtual_pointer_v1::Error::InvalidAxis, "no such axis");
                     return;
                 };
-                let mut w = data.wheel.lock().unwrap();
+                let mut w = data.wheel.lock().unwrap_or_else(|e| e.into_inner());
                 w.time = time;
                 w.stop[a] = true;
                 w.any = true;
             }
             Request::AxisSource { axis_source } => {
-                data.wheel.lock().unwrap().source = match axis_source {
+                data.wheel.lock().unwrap_or_else(|e| e.into_inner()).source = match axis_source {
                     WEnum::Value(wl_pointer::AxisSource::Wheel) => Some(AxisSource::Wheel),
                     WEnum::Value(wl_pointer::AxisSource::Finger) => Some(AxisSource::Finger),
                     WEnum::Value(wl_pointer::AxisSource::Continuous) => Some(AxisSource::Continuous),
@@ -189,7 +189,7 @@ impl<B: Backend + 'static> Dispatch<ZwlrVirtualPointerV1, Ptr> for AnvilState<B>
             }
             Request::Frame => {
                 // (buttons and movement went out as they came; the wheel's turns go out together)
-                let w = std::mem::take(&mut *data.wheel.lock().unwrap());
+                let w = std::mem::take(&mut *data.wheel.lock().unwrap_or_else(|e| e.into_inner()));
                 if !w.any {
                     return;
                 }
@@ -215,7 +215,7 @@ impl<B: Backend + 'static> Dispatch<ZwlrVirtualPointerV1, Ptr> for AnvilState<B>
 
     fn destroyed(state: &mut Self, _client: ClientId, _pointer: &ZwlrVirtualPointerV1, data: &Ptr) {
         // (gone with a button down, its program closed or crashed: let go, or it stays held for good)
-        let held = std::mem::take(&mut *data.held.lock().unwrap());
+        let held = std::mem::take(&mut *data.held.lock().unwrap_or_else(|e| e.into_inner()));
         for button in held {
             crate::redraw::dirty();
             state.button_from(data.name.clone(), button, wl_pointer::ButtonState::Released, state.clock_ms());

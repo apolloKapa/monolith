@@ -142,7 +142,7 @@ where
                     // disable the offers
                     self.pending_offers.clear();
                     if let Some(offer_data) = self.offer_data.take() {
-                        offer_data.lock().unwrap().active = false;
+                        offer_data.lock().unwrap_or_else(|e| e.into_inner()).active = false;
                     }
                 }
             }
@@ -233,7 +233,7 @@ where
             .unwrap()
             .borrow_mut();
         let validated = if let Some(ref data) = self.offer_data {
-            let data = data.lock().unwrap();
+            let data = data.lock().unwrap_or_else(|e| e.into_inner());
             data.accepted && (!data.chosen_action.is_empty())
         } else {
             false
@@ -248,7 +248,7 @@ where
             }
         }
         if let Some(ref offer_data) = self.offer_data {
-            let mut data = offer_data.lock().unwrap();
+            let mut data = offer_data.lock().unwrap_or_else(|e| e.into_inner());
             if validated {
                 data.dropped = true;
             } else {
@@ -548,7 +548,7 @@ where
 {
     use self::wl_data_offer::Request;
     let source = &data.source;
-    let mut data = data.offer_data.lock().unwrap();
+    let mut data = data.offer_data.lock().unwrap_or_else(|e| e.into_inner());
     match request {
         Request::Accept { mime_type, .. } => {
             if let Some(mtype) = mime_type {

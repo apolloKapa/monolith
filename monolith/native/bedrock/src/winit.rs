@@ -397,7 +397,7 @@ pub fn run_winit() {
                         .get::<Mutex<CursorImageAttributes>>()
                         .unwrap()
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .hotspot
                 })
             } else {
@@ -428,6 +428,13 @@ pub fn run_winit() {
                 .unwrap_or_else(|_| std::ptr::null_mut());
             // (the drawing alone timed: bind and submit wait for the host's vsync)
             let mut drew_for = std::time::Duration::ZERO;
+            // (its card lost what's drawn with it: this one in a window ends then, as it always did,
+            // instead of showing a still picture for good)
+            if backend.renderer().context_lost() {
+                error!("the graphics card lost what's drawn with it: this Bedrock in a window ends");
+                state.running.store(false, Ordering::SeqCst);
+                break;
+            }
             let render_res = backend.bind().and_then(|(renderer, mut fb)| {
                 let drew_from = std::time::Instant::now();
                 #[cfg(feature = "debug")]
@@ -605,10 +612,13 @@ pub fn run_winit() {
             }
         }
         let result = event_loop.dispatch(Some(Duration::from_millis(1)), &mut state);
-        if result.is_err() {
+        if let Err(e) = result {
+            tracing::error!("the main loop can't go on: {e}");
             state.running.store(false, Ordering::SeqCst);
         } else {
             crate::watchdog::beat();
+            #[cfg(feature = "cardtest")]
+            crate::watchdog::pretend();
             let own = std::time::Instant::now();
             let moving = state.wm_tick();
             state.space.refresh();

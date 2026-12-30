@@ -41,6 +41,9 @@ pub struct Pane {
     pub corner: (f32, f32),
     /// the curves joining it to the screen's edge: size, the row they start at, hanging from it
     pub ears: Option<(f32, f32, bool)>,
+    /// one of its corners cut out round, as wide and tall as it is (the curve where the Frame's
+    /// sides meet): 1 top left, 2 top right, 3 bottom left, 4 bottom right, 0 none
+    pub cut: u8,
     /// all of a window, whatever its size is now (Strata's)
     pub all: bool,
 }
@@ -75,7 +78,7 @@ struct Kept(std::sync::Mutex<Asked>);
 const MOST: usize = 256;
 
 pub fn offer<B: Backend + 'static>(dh: &DisplayHandle) {
-    dh.create_global::<AnvilState<B>, MonolithGlassManagerV1, _>(3, ());
+    dh.create_global::<AnvilState<B>, MonolithGlassManagerV1, _>(4, ());
 }
 
 impl<B: Backend + 'static> GlobalDispatch<MonolithGlassManagerV1, ()> for AnvilState<B> {
@@ -118,6 +121,7 @@ pub fn panes_of(v: &[f32]) -> Vec<Pane> {
             lens: p[8] < 0.5,
             corner: (p[9].max(0.0), p[10].clamp(0.0, 64.0)),
             ears: (p[11] > 0.0).then_some((p[11], p[12], p[13] > 0.5)),
+            cut: p[15].clamp(0.0, 4.0) as u8,
             all: p[14] > 0.5,
         })
         .collect()

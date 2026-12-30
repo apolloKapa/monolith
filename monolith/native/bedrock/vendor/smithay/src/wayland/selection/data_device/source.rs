@@ -61,7 +61,7 @@ where
         _dhandle: &DisplayHandle,
         _data_init: &mut wayland_server::DataInit<'_, D>,
     ) {
-        let mut data = data.inner.lock().unwrap();
+        let mut data = data.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         match request {
             wl_data_source::Request::Offer { mime_type } => {
@@ -99,7 +99,7 @@ pub fn with_source_metadata<T, F: FnOnce(&SourceMetadata) -> T>(
     f: F,
 ) -> Result<T, crate::utils::UnmanagedResource> {
     match source.data::<DataSourceUserData>() {
-        Some(data) => Ok(f(&data.inner.lock().unwrap())),
+        Some(data) => Ok(f(&data.inner.lock().unwrap_or_else(|e| e.into_inner()))),
         None => Err(crate::utils::UnmanagedResource),
     }
 }

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Chisel
+GenericName=Autoclicker
+Comment=Clicks the mouse for you, as often as you like
+Exec=chisel
+Icon=chisel
+Terminal=false
+Categories=Utility;
+Keywords=autoclicker;clicker;mouse;click;
+StartupWMClass=chisel

@@ -295,7 +295,7 @@ fn with_constraint_data<
     compositor::with_states(surface, |states| {
         let data = states.data_map.get::<Mutex<PointerConstraintData<D>>>();
         if let Some(data) = data {
-            f(Some(&mut data.lock().unwrap()))
+            f(Some(&mut data.lock().unwrap_or_else(|e| e.into_inner())))
         } else {
             f(None)
         }
@@ -317,7 +317,7 @@ fn add_constraint<D: SeatHandler + PointerConstraintsHandler + 'static>(
             })
         });
         let data = states.data_map.get::<Mutex<PointerConstraintData<D>>>().unwrap();
-        let mut data = data.lock().unwrap();
+        let mut data = data.lock().unwrap_or_else(|e| e.into_inner());
 
         if data.constraints.contains_key(pointer) {
             pointer_constraints.post_error(

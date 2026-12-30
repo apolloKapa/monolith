@@ -65,7 +65,7 @@ pub fn layer_map_for_output(o: &Output) -> MutexGuard<'_, LayerMap> {
             ),
         })
     });
-    userdata.get::<Mutex<LayerMap>>().unwrap().lock().unwrap()
+    userdata.get::<Mutex<LayerMap>>().unwrap().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -82,7 +82,7 @@ impl LayerMap {
                 .0
                 .userdata
                 .get::<LayerUserdata>()
-                .map(|s| s.lock().unwrap().location.is_some())
+                .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).location.is_some())
                 .unwrap_or(false)
             {
                 return Err(LayerError::AlreadyMapped);
@@ -102,7 +102,7 @@ impl LayerMap {
                 .get::<LayerUserdata>()
                 .unwrap()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .location
                 .take();
             self.arrange();
@@ -292,9 +292,17 @@ impl LayerMap {
                     )
                 }
 
-                let data = with_states(surface, |states| {
+                let mut data = with_states(surface, |states| {
                     *states.cached_state.get::<LayerSurfaceCachedState>().current()
                 });
+                // Bedrock: a margin or strip of billions went round to the other end of the numbers
+                const MOST: i32 = 100_000;
+                for m in [&mut data.margin.left, &mut data.margin.right, &mut data.margin.top, &mut data.margin.bottom] {
+                    *m = (*m).clamp(-MOST, MOST);
+                }
+                if let ExclusiveZone::Exclusive(amount) = data.exclusive_zone {
+                    data.exclusive_zone = ExclusiveZone::Exclusive(amount.min(MOST as u32));
+                }
 
                 let mut source = match data.exclusive_zone {
                     ExclusiveZone::Exclusive(_) | ExclusiveZone::Neutral => zone,
@@ -330,6 +338,10 @@ impl LayerMap {
                 if data.anchor.anchored_vertically() {
                     size.h = source.size.h;
                 }
+
+                // Bedrock: margins wider than the screen left less than nothing
+                size.w = size.w.max(0);
+                size.h = size.h.max(0);
 
                 let x = if data.anchor.contains(Anchor::LEFT) {
                     source.loc.x + data.margin.left
@@ -393,6 +405,9 @@ impl LayerMap {
                     }
                 }
 
+                zone.size.w = zone.size.w.max(0);
+                zone.size.h = zone.size.h.max(0);
+
                 trace!("Setting layer to pos {:?} and size {:?}", location, size);
                 let size_changed = layer.0.surface.with_pending_state(|state| {
                     state.size.replace(size).map(|old| old != size).unwrap_or(true)
@@ -402,7 +417,7 @@ impl LayerMap {
                     states
                         .data_map
                         .get::<LayerSurfaceData>()
-                        .map(|data| data.lock().unwrap().initial_configure_sent)
+                        .map(|data| data.lock().unwrap_or_else(|e| e.into_inner()).initial_configure_sent)
                 })
                 .unwrap_or_default();
 
@@ -465,7 +480,7 @@ type LayerUserdata = Mutex<LayerState>;
 pub fn layer_state(layer: &LayerSurface) -> MutexGuard<'_, LayerState> {
     let userdata = layer.user_data();
     userdata.insert_if_missing_threadsafe(LayerUserdata::default);
-    userdata.get::<LayerUserdata>().unwrap().lock().unwrap()
+    userdata.get::<LayerUserdata>().unwrap().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A [`LayerSurface`] represents a single layer surface as given by the wlr-layer-shell protocol.

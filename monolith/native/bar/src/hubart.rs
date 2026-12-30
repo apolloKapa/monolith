@@ -118,6 +118,7 @@ pub fn forget() {
     STILL.with(|c| *c.borrow_mut() = Vec::new());
     SUNG.with(|c| *c.borrow_mut() = Sung::default());
     TONES.with(|c| *c.borrow_mut() = None);
+    TONES_SHOWN.with(|c| c.borrow_mut().clear());
 }
 /// the sound's levels as they're shown now
 pub fn hear(l: &[f32]) { LEVELS.with(|v| { let mut v = v.borrow_mut(); v.clear(); v.extend_from_slice(l); }); }
@@ -396,11 +397,29 @@ thread_local! {
     static COVER: std::cell::RefCell<Option<(String, Pixmap)>> = const { std::cell::RefCell::new(None) };
     static VINYL: std::cell::RefCell<Option<(String, Pixmap)>> = const { std::cell::RefCell::new(None) };
     static TONES: std::cell::RefCell<Option<(String, [Color; 3])>> = const { std::cell::RefCell::new(None) };
+    /// the three as they're shown (for each accent asked with): on their way to the next cover's
+    static TONES_SHOWN: std::cell::RefCell<Vec<([u8; 4], [crate::draw::Hue; 3])>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 fn art_key(a: Option<&Pixmap>) -> String { a.map_or(String::new(), |a| format!("{:?} {}", crate::draw::pic_key(a), a.width())) }
 
-/// a cover's three colours, dark to light (none: the accent's own three)
+/// a cover's three colours, dark to light (none: the accent's own three), as they're shown now:
+/// the next song's cover has others, and they go over to those (they jumped)
 pub fn tones(accent: Color) -> [Color; 3] {
+    let want = tones_of(accent);
+    let a = accent.to_color_u8();
+    let key = [a.red(), a.green(), a.blue(), a.alpha()];
+    TONES_SHOWN.with(|g| {
+        let mut g = g.borrow_mut();
+        match g.iter_mut().find(|e| e.0 == key) {
+            Some(e) => { for (h, to) in e.1.iter_mut().zip(want) { h.go(to, crate::draw::HUE_MS); } std::array::from_fn(|i| e.1[i].now().0) }
+            None => { if g.len() >= 6 { g.remove(0); } g.push((key, want.map(crate::draw::Hue::at))); want }
+        }
+    })
+}
+/// (still on their way: what's drawn in them is drawn again)
+pub fn tones_moving() -> bool { TONES_SHOWN.with(|g| g.borrow().iter().any(|e| e.1.iter().any(|h| h.now().1))) }
+/// a cover's three colours themselves
+fn tones_of(accent: Color) -> [Color; 3] {
     crate::island::with_art(|art| {
         let key = format!("{} {:?}", art_key(art), accent.to_color_u8());
         TONES.with(|t| {
@@ -472,10 +491,10 @@ fn vinyl(d: f32, art: Option<&Pixmap>, tone: Color) -> Option<Pixmap> {
 /// when it's paused (`has`: there's a song)
 #[allow(clippy::too_many_arguments)]
 pub fn sleeve(x: f32, y: f32, cv: f32, song: &str, playing: bool, control: Color, ink: Color, accent: Color) {
-    use crate::songline::{speed, spun, Of::Shell};
+    use crate::songline::{speed, spun, winding, wound, Of::Shell};
     let id = crate::draw::mid("hubdisc", 0);
     let (has, song) = (!song.is_empty(), song.to_string());
-    put([x - 12.0, y - 7.0, cv * 1.5 + 24.0, cv + 24.0], 16, move || gliding(id) || (has && speed(Shell) > 0.0 && moves()), move |p, pm, s| {
+    put([x - 12.0, y - 7.0, cv * 1.5 + 24.0, cv + 24.0], 16, move || gliding(id) || tones_moving() || (has && (speed(Shell) > 0.0 || winding(Shell)) && moves()), move |p, pm, s| {
         let out = slid(id, &song, (has && playing) as u8 as f32);
         let r = crate::draw::theme_corner(cv, 4.0).min(18.0);
         crate::island::with_art(|art| {
@@ -491,7 +510,7 @@ pub fn sleeve(x: f32, y: f32, cv: f32, song: &str, playing: bool, control: Color
                     let z = 0.94 + 0.06 * out;
                     let (cx, cy) = ((x + cv / 2.0 + cv * 0.47 * out) * s, (y + cv / 2.0) * s);
                     // (it rolls out of the cover, and back in)
-                    let turn = (spun(Shell) * 45.0 % 360.0) as f32 - 300.0 * (1.0 - out);
+                    let turn = ((spun(Shell) * 45.0 - wound(Shell) * 360.0) % 360.0) as f32 - 300.0 * (1.0 - out);
                     let half = v.width() as f32 / 2.0;
                     let at = Transform::from_translate(-half, -half).post_scale(z, z).post_rotate(if moves() { turn } else { 0.0 }).post_translate(cx, cy);
                     // (a dark rim under it, where it goes past the picture: the rest is under the record)
@@ -826,7 +845,7 @@ fn sun(lm: &mut PixmapMut, (cx, cy): (f32, f32), r: f32, t: f32, tint: [f32; 3])
 /// It lies down and stops as the song's paused
 pub fn sheet((x, y, w, h): (f32, f32, f32, f32), r: f32, playing: bool, accent: Color, card: Color) {
     let id = crate::draw::mid("hubsheet", 0);
-    put([x, y, w, h], 16, move || gliding(id) || heard() || (playing && moves()), move |_, pm, s| {
+    put([x, y, w, h], 16, move || gliding(id) || heard() || tones_moving() || (playing && moves()), move |_, pm, s| {
         let up = glide(id, playing as u8 as f32, 900.0);
         let c = tones(accent);
         let rgb = |c: Color| [c.red() * 255.0, c.green() * 255.0, c.blue() * 255.0];

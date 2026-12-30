@@ -216,7 +216,7 @@ pub struct WeakInnerBackend {
 
 impl InnerBackend {
     fn lock_state(&self) -> MutexGuard<'_, ConnectionState> {
-        self.inner.state.lock().unwrap()
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn downgrade(&self) -> WeakInnerBackend {
@@ -224,7 +224,7 @@ impl InnerBackend {
     }
 
     pub fn display_ptr(&self) -> *mut wl_display {
-        self.inner.state.lock().unwrap().display
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).display
     }
 }
 
@@ -321,7 +321,7 @@ impl InnerBackend {
     }
 
     pub fn dispatch_inner_queue(&self) -> Result<usize, WaylandError> {
-        self.inner.dispatch_lock.lock().unwrap().dispatch_pending(self.inner.clone())
+        self.inner.dispatch_lock.lock().unwrap_or_else(|e| e.into_inner()).dispatch_pending(self.inner.clone())
     }
 
     #[cfg(feature = "libwayland_client_1_23")]
@@ -398,7 +398,7 @@ impl ConnectionState {
 impl Dispatcher {
     fn dispatch_pending(&self, inner: Arc<Inner>) -> Result<usize, WaylandError> {
         let (display, evq) = {
-            let guard = inner.state.lock().unwrap();
+            let guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());
             (guard.display, guard.evq)
         };
         let backend = Backend { backend: InnerBackend { inner } };
@@ -418,7 +418,7 @@ impl Dispatcher {
                 .inner
                 .state
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .store_if_not_wouldblock_and_return_error(std::io::Error::last_os_error()))
         } else {
             Ok(ret as usize)
@@ -466,7 +466,7 @@ impl InnerReadEventsGuard {
     pub fn read(mut self) -> Result<usize, WaylandError> {
         self.read_non_dispatch()?;
         // The read occured, dispatch pending events.
-        self.inner.dispatch_lock.lock().unwrap().dispatch_pending(self.inner.clone())
+        self.inner.dispatch_lock.lock().unwrap_or_else(|e| e.into_inner()).dispatch_pending(self.inner.clone())
     }
 
     pub fn read_non_dispatch(&mut self) -> Result<(), WaylandError> {
@@ -479,7 +479,7 @@ impl InnerReadEventsGuard {
                 .inner
                 .state
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .store_if_not_wouldblock_and_return_error(std::io::Error::last_os_error()))
         } else {
             Ok(())

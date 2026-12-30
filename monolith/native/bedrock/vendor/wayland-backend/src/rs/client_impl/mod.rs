@@ -112,11 +112,11 @@ pub struct ConnectionState {
 
 impl ConnectionState {
     fn lock_protocol(&self) -> MutexGuard<'_, ProtocolState> {
-        self.protocol.lock().unwrap()
+        self.protocol.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock_read(&self) -> MutexGuard<'_, ReadingState> {
-        self.read.lock().unwrap()
+        self.read.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 

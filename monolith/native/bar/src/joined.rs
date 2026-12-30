@@ -30,7 +30,7 @@ impl Join {
         let bar = match isl.edge() { "bottom" => 1, "left" => 2, "right" => 3, _ => 0 };
         let thick = |e: u8| if e == bar { isl.reserve() as f32 } else { fw.round() };
         let (a, b) = if edge < 2 { (2, 3) } else { (0, 1) };
-        Some(Join { edge, base: thick(edge), lo: thick(a) + fr, hi: thick(b) + fr, fr, corner: isl.opacity > 0.995 })
+        Some(Join { edge, base: thick(edge), lo: thick(a) + fr, hi: thick(b) + fr, fr, corner: isl.opacity > 0.995 && !island::FRAME_CLEAR.load(std::sync::atomic::Ordering::Relaxed) })
     }
 
     /// the menu's top and left on the screen (both in the menu's own measure: the screen that much
@@ -73,6 +73,16 @@ pub fn on() -> bool { CARD.with(|c| c.get()).is_some() }
 /// the card laid: the whole canvas in the frame's colour. False: not joined, the menu draws its own
 pub fn lay(pm: &mut PixmapMut) -> bool {
     let Some(l) = CARD.with(|c| c.get()) else { return false };
+    if l.fill.alpha() < 0.995 {
+        // (see-through as the frame is: what's behind it frosted, its far corners round)
+        use crate::finish::Flat::Box;
+        let (w, h) = (pm.width() as f32, pm.height() as f32);
+        let r = crate::draw::corner_now(l.d.r, w / l.d.sc, h / l.d.sc) * l.d.sc;
+        let half = match l.edge { 0 => Box(0.0, 0.0, w, h / 2.0, 0.0), 1 => Box(0.0, h / 2.0, w, h / 2.0, 0.0), 2 => Box(0.0, 0.0, w / 2.0, h, 0.0), _ => Box(w / 2.0, 0.0, w / 2.0, h, 0.0) };
+        crate::finish::flat(pm, &[Box(0.0, 0.0, w, h, r), half], 1.0);
+        crate::draw::Painter::pill_plain(pm, 0.0, 0.0, w, h, 0.0, l.fill);
+        return true;
+    }
     pm.fill(l.fill);
     true
 }
@@ -143,7 +153,10 @@ pub fn boxed(x: f32, y: f32, w: f32, h: f32, r: f32) -> (f32, f32, f32, f32) {
 
 // (a see-through frame: covering its line with its own colour would show twice, so the frame and the
 // bar leave it out there themselves. Which menus are out, by panel: the screen, the edge, from and to)
-type Open = (u64, wayland_client::backend::ObjectId, u8, f32, f32);
+type Open = (u64, wayland_client::backend::ObjectId, u8, f32, f32, Option<Bend>);
+/// how what comes out there is bent: its curves' size at each end, and how far it leans along the
+/// edge for each step out of it (None: as it stands still, the bar's own curves)
+pub type Bend = (f32, f32, f32);
 thread_local! {
     static OPEN: std::cell::RefCell<Vec<Open>> = const { std::cell::RefCell::new(Vec::new()) };
     static TURN: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
@@ -160,9 +173,11 @@ impl Mouth {
         self.span(screen, d.join.edge, a, b);
     }
     /// open from `a` to `b` along `edge` of `screen` (logical), whatever comes out there
-    pub fn span(&mut self, screen: wayland_client::backend::ObjectId, edge: u8, a: f32, b: f32) {
+    pub fn span(&mut self, screen: wayland_client::backend::ObjectId, edge: u8, a: f32, b: f32) { self.span_bent(screen, edge, a, b, None); }
+    /// the same for one that leans as it's dragged
+    pub fn span_bent(&mut self, screen: wayland_client::backend::ObjectId, edge: u8, a: f32, b: f32, bend: Option<Bend>) {
         if self.0 == 0 { TURN.with(|t| { let (n, g) = t.get(); t.set((n + 1, g)); self.0 = n + 1; }); }
-        let now = (self.0, screen, edge, a, b);
+        let now = (self.0, screen, edge, a, b, bend);
         OPEN.with(|o| {
             let mut o = o.borrow_mut();
             if o.contains(&now) { return; }
@@ -182,6 +197,10 @@ pub fn turn() -> u64 { TURN.with(|t| t.get().1) }
 /// the stretches open along this edge of this screen
 pub fn open(screen: &wayland_client::backend::ObjectId, edge: u8) -> Vec<(f32, f32)> {
     OPEN.with(|o| o.borrow().iter().filter(|x| &x.1 == screen && x.2 == edge).map(|x| (x.3, x.4)).collect())
+}
+/// the same, and how what's out there is bent
+pub fn open_bent(screen: &wayland_client::backend::ObjectId, edge: u8) -> Vec<(f32, f32, Option<Bend>)> {
+    OPEN.with(|o| o.borrow().iter().filter(|x| &x.1 == screen && x.2 == edge).map(|x| (x.3, x.4, x.5)).collect())
 }
 /// a piece of the frame with its line left out from `a` to `b` along it (px): what's beside the line
 /// laid over it. `at`: the frame's inside edge in the piece, `lw`: how wide the line is (px)
@@ -369,6 +388,30 @@ impl Drawn {
         (at, ((x1.ceil() as i32 - at.0).max(1), (y1.ceil() as i32 - at.1).max(1)))
     }
 
+    /// the two curves into the frame, on the picture under it (px)
+    pub fn curves(&self, at: (i32, i32), rect: (f32, f32, f32, f32), size: (f32, f32)) -> Vec<crate::finish::Flat> {
+        let s = self.sc;
+        let mut sh = self.shape(rect, s * self.z);
+        let off = (if self.join.edge < 2 { at.0 } else { at.1 }) as f32 * s;
+        sh.u0 -= off; sh.u1 -= off;
+        let base = match self.join.edge { 0 => -at.1 as f32 * s, 2 => -at.0 as f32 * s, 1 => ((size.1 * self.z).round() - at.1 as f32) * s, _ => ((size.0 * self.z).round() - at.0 as f32) * s };
+        let (e, ev, f) = (sh.e, sh.e * sh.q, sh.fr);
+        [(sh.c0, true, sh.u0), (sh.c1, false, sh.u1)].into_iter().map(|(corner, start, u)| {
+            // (its box: from `a` along the edge, from `v` out of it)
+            let (a, v, long, deep) = if corner { (if start { u } else { u - f }, sh.vis, f, f) } else { (if start { u - e } else { u }, 0.0, e, ev) };
+            // (round its empty corner: away from the menu at its foot, further out in a corner)
+            let after = start == corner;
+            let cut = |right: bool, down: bool| 1 + right as u8 + 2 * down as u8;
+            use crate::finish::Flat::Cut;
+            match self.join.edge {
+                0 => Cut(a, base + v, long, deep, cut(after, true)),
+                1 => Cut(a, base - v - deep, long, deep, cut(after, false)),
+                2 => Cut(base + v, a, deep, long, cut(true, after)),
+                _ => Cut(base - v - deep, a, deep, long, cut(false, after)),
+            }
+        }).collect()
+    }
+
     /// the picture under it drawn: the two curves into the frame, the frame's colour over the line
     /// it opens (not `see`-through: it would be there twice; the frame leaves its line out itself),
     /// and the line round the curves
@@ -383,23 +426,18 @@ impl Drawn {
         sh.u0 -= off; sh.u1 -= off;
         let base = match self.join.edge { 0 => -at.1 as f32 * s, 2 => -at.0 as f32 * s, 1 => ((size.1 * self.z).round() - at.1 as f32) * s, _ => ((size.0 * self.z).round() - at.0 as f32) * s };
         let fade = |c: Color| { let mut c = c; c.set_alpha((c.alpha() * self.a).clamp(0.0, 1.0)); c };
-        let (fill, e, ev) = (fade(self.fill), sh.e, sh.e * sh.q);
+        let (fill, e) = (fade(self.fill), sh.e);
         let lw = self.line.map_or(0.0, |l| l.1) * s;
         // (each end: the curve out of this edge, or in a corner the one out of the side there)
         let (l0, l1) = (if sh.c0 { sh.u0 - lw } else { sh.u0 - e }, if sh.c1 { sh.u1 + lw } else { sh.u1 + e });
         let f = sh.fr;
-        for (corner, start, u) in [(sh.c0, true, sh.u0), (sh.c1, false, sh.u1)] {
-            // (its box: from `a` along the edge, from `v` out of it)
-            let (a, v, long, deep) = if corner { (if start { u } else { u - f }, sh.vis, f, f) } else { (if start { u - e } else { u }, 0.0, e, ev) };
-            // (round its empty corner: away from the menu at its foot, further out in a corner)
-            let after = start == corner;
-            match self.join.edge {
-                0 => island::ear_oval_px(&mut pm, a, base + v, long, deep, after, true, fill),
-                1 => island::ear_oval_px(&mut pm, a, base - v - deep, long, deep, after, false, fill),
-                2 => island::ear_oval_px(&mut pm, base + v, a, deep, long, true, after, fill),
-                _ => island::ear_oval_px(&mut pm, base - v - deep, a, deep, long, false, after, fill),
-            }
+        let curves = self.curves(at, rect, size);
+        // (see-through, on what the shell frosts itself: Bedrock is told of them, curves())
+        if self.fill.alpha() < 0.995 && !crate::finish::real() {
+            let _sub = crate::finish::glass_sub(at.0 as f32, at.1 as f32, (pw, ph));
+            crate::finish::flat(&mut pm, &curves, self.a);
         }
+        for c in curves { if let crate::finish::Flat::Cut(x, y, w, h, c) = c { island::ear_oval_px(&mut pm, x, y, w, h, c % 2 == 0, c > 2, fill); } }
         if self.fill.alpha() > 0.995 && lw > 0.0 {
             let mut cover = |u: f32, v: f32, long: f32, deep: f32| {
                 let (x, y, w, h) = match self.join.edge { 0 => (u, base + v, long, deep), 1 => (u, base - v - deep, long, deep), 2 => (base + v, u, deep, long), _ => (base - v - deep, u, deep, long) };

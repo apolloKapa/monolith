@@ -66,17 +66,21 @@ impl Kept {
     }
 }
 
-/// once a second: nothing asked for in the last ten, all of it let go (no menu's open)
-pub fn rest() {
+/// once a second: nothing asked for in the last ten, all of it let go (no menu's open). True:
+/// something went (the shell then hands the room back: a look through Settings' styles left 15 MB
+/// of it free in the shell's own keeping until something else gave memory back)
+pub fn rest() -> bool {
     thread_local! { static SEEN: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) }; }
     KEPT.with(|k| {
         let mut k = k.borrow_mut();
-        if k.l.is_empty() { return; }
+        if k.l.is_empty() { return false; }
         let (n, idle) = SEEN.with(|s| s.get());
         let idle = if n == k.n { idle + 1 } else { 0 };
         SEEN.with(|s| s.set((k.n, idle)));
-        if idle >= 10 { *k = Kept { n: k.n, ..Kept::default() }; }
-    });
+        if idle < 10 { return false; }
+        *k = Kept { n: k.n, ..Kept::default() };
+        true
+    })
 }
 
 #[cfg(test)]

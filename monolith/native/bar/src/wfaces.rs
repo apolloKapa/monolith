@@ -294,7 +294,10 @@ pub fn clock_material(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f
     let mode = opt_str(n.o, "colorMode", "solid");
     // (the digits' own boxes, at a size to measure them by)
     let probe = 100.0;
-    let boxes: Vec<(f32, f32, f32)> = (0..10u8).map(|d| p.glyph_k((b'0' + d) as char, probe, k).map_or((0.0, 60.0, 72.0), |(m, _)| (m.xmin as f32, m.width as f32, m.height as f32))).collect();
+    let boxes: Vec<(f32, f32, f32, f32)> = (0..10u8).map(|d| p.glyph_k((b'0' + d) as char, probe, k).map_or((0.0, 60.0, 72.0, 0.0), |(m, _)| (m.xmin as f32, m.width as f32, m.height as f32, m.ymin as f32))).collect();
+    // (how far the round ones reach under their line: left out, the clock stood that much too low
+    // and its shadow was cut off at the widget's foot)
+    let under = boxes.iter().map(|b| -b.3).fold(0.0, f32::max);
     let (uw, uh) = (boxes.iter().map(|b| b.1).fold(1.0, f32::max), boxes.iter().map(|b| b.2).fold(1.0, f32::max));
     let px = probe * (w * 0.94 / (2.0 * uw)).min(h * 0.94 / (2.0 * uh));
     let (cw, ch) = (uw * px / probe, uh * px / probe);
@@ -303,7 +306,7 @@ pub fn clock_material(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f
     for (i, d) in digits.chars().enumerate() {
         let bx = boxes[d.to_digit(10).unwrap_or(0) as usize];
         let x = x0 + (i % 2) as f32 * cw + (cw - bx.1 * px / probe) / 2.0 - bx.0 * px / probe;
-        let base = y0 + (i / 2) as f32 * ch + ch;
+        let base = y0 + (i / 2) as f32 * ch + ch - under * px / probe;
         // (every digit the Main colour, the minutes the Accent colour only once one is picked: the
         // theme's accent on two of them made the Main colour colour half the clock)
         let mine = if accent_on && i >= 2 { accent } else { main };

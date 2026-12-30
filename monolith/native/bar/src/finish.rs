@@ -1229,6 +1229,7 @@ pub struct GlassCtx;
 impl Drop for GlassCtx {
     fn drop(&mut self) {
         let was = CTX.with(|c| c.borrow_mut().take());
+        WHOSE.with(|w| *w.borrow_mut() = None);
         // (Bedrock's glass: the panes this painting laid, told now. A painting that laid none was
         // given up before it drew (a frame waited for): what Bedrock has stays)
         if let Some(Ctx { real: Some(r), .. }) = was {
@@ -1496,7 +1497,15 @@ pub fn real() -> bool { REAL.load(AtOrd::Relaxed) }
 /// go (or that it has none, when it isn't glass now); anywhere else, glass_ctx as ever
 #[allow(clippy::too_many_arguments)]
 pub fn glass_ctx_on(surface: &wayland_client::protocol::wl_surface::WlSurface, on: bool, name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32), origin: (i32, i32), scale: f32) -> GlassCtx {
-    if !real() { return if on { glass_ctx(name, path, screen, origin, scale) } else { GlassCtx }; }
+    use wayland_client::Proxy;
+    if !on { OWN.with(|o| o.borrow_mut().remove(&surface.id())); }
+    let whose = on.then(|| (surface.id(), (origin.0 as f32, origin.1 as f32), 0.0));
+    if !real() {
+        let c = if on { glass_ctx(name, path, screen, origin, scale) } else { GlassCtx };
+        WHOSE.with(|w| *w.borrow_mut() = whose);
+        return c;
+    }
+    WHOSE.with(|w| *w.borrow_mut() = whose);
     if !on { crate::realglass::unglass(surface); return GlassCtx; }
     thread_local! { static NOTHING: Arc<Backdrop> = Arc::new(Backdrop { w: 4, h: 4, px: vec![0; 4 * 4 * 3] }); }
     let bd = NOTHING.with(|b| b.clone());
@@ -1504,6 +1513,32 @@ pub fn glass_ctx_on(surface: &wayland_client::protocol::wl_surface::WlSurface, o
     CTX.with(|c| *c.borrow_mut() = Some(Ctx { bd, ox, oy, s: scale.max(0.5), canvas: std::cell::Cell::new(None), real: Some(Real { surface: surface.clone(), o0: (ox, oy), panes: RefCell::new(Vec::new()) }) }));
     GlassCtx
 }
+
+thread_local! {
+    /// the surface painted now, where its corner is on the screen (glass_ctx_on), and how big the
+    /// largest pane laid on it so far is
+    static WHOSE: RefCell<Option<(wayland_client::backend::ObjectId, (f32, f32), f32)>> = const { RefCell::new(None) };
+    /// a menu that is glass itself: its glass's own box in it (x, y, w, h) and its corners, logical
+    static OWN: RefCell<HashMap<wayland_client::backend::ObjectId, ([f32; 4], f32)>> = RefCell::new(HashMap::new());
+}
+/// the box of the glass a surface is made of, when that's (all but) the box asked about: many menus
+/// have theirs a pixel in from their own box, and what goes round the glass (its shadow) goes by it
+pub fn own_glass(surface: &wayland_client::protocol::wl_surface::WlSurface, b: (f32, f32, f32, f32)) -> Option<((f32, f32, f32, f32), f32)> {
+    use wayland_client::Proxy;
+    if !crate::draw::look().liquid { return None; }
+    let (g, r) = OWN.with(|o| o.borrow().get(&surface.id()).copied())?;
+    let near = |a: f32, b: f32| a - b >= -0.01 && a - b <= 2.01;
+    (near(g[0], b.0) && near(g[1], b.1) && near(b.0 + b.2, g[0] + g[2]) && near(b.1 + b.3, g[1] + g[3])).then_some(((g[0], g[1], g[2], g[3]), r))
+}
+/// a pane laid on the surface painted now: the largest one is what it's made of (own_glass)
+fn note_own(x: f32, y: f32, w: f32, h: f32, r: f32) {
+    WHOSE.with(|s| if let Some((id, o, most)) = s.borrow_mut().as_mut().filter(|s| w * h > s.2) {
+        *most = w * h;
+        OWN.with(|m| { let mut m = m.borrow_mut(); if m.len() > 64 { m.clear(); } m.insert(id.clone(), ([x - o.0, y - o.1, w, h], r)); });
+    });
+}
+/// the box something is given its shadow round, with its corners: its glass's, when it's glass
+pub fn cast_box(surface: &wayland_client::protocol::wl_surface::WlSurface, b: (f32, f32, f32, f32), r: f32) -> ((f32, f32, f32, f32), f32) { own_glass(surface, b).unwrap_or((b, r)) }
 
 /// how Bedrock is to show what's behind the glass: Glass frost, and the glass's material as
 /// `adapt` makes the wallpaper's copy (a touch more vivid, tinted, kept readable when Tinted)
@@ -2092,6 +2127,88 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
 /// here (none ready, or this isn't the surface's own canvas: a picture kept and moved about)
 pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op: f32, tint: Option<Color>) -> Option<(f32, f32, f32, f32)> { glass_eared(pm, x, y, w, h, r, op, tint, None) }
 
+/// a piece of the see-through Frame (canvas px): a box with this corner, or the curve between two of
+/// its sides, a box with one corner cut out round (realglass::Pane::cut), or a box hanging from what's
+/// over it: square along its top, its far corners round
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Flat { Box(f32, f32, f32, f32, f32), Cut(f32, f32, f32, f32, u8), Hang(f32, f32, f32, f32, f32) }
+impl Flat {
+    /// as Bedrock is told of it, on a surface drawn `s` px to a point
+    pub fn pane(&self, s: f32, k: f32) -> crate::realglass::Pane {
+        let (x, y, w, h, r, cut) = match *self {
+            Flat::Box(x, y, w, h, r) => (x, y, w, h, r, 0),
+            Flat::Cut(x, y, w, h, c) => (x, y, w, h, 0.0, c),
+            Flat::Hang(x, y, w, h, r) => return crate::realglass::Pane { x: x / s, y: (y - 2.0 * r) / s, w: w / s, h: (h + 2.0 * r) / s, r: r / s, k, flat: true, rows: (y / s, (y + h) / s), ..Default::default() },
+        };
+        crate::realglass::Pane { x: x / s, y: y / s, w: w / s, h: h / s, r: r / s, k, flat: true, cut, ..Default::default() }
+    }
+}
+/// what's behind the see-through Frame under Liquid glass: frosted as the glass is, and no more. Its
+/// sides are one piece, each on a surface of its own: a rim and a bend along where they meet would
+/// draw it in parts. False: no glass here
+pub fn flat(pm: &mut PixmapMut, parts: &[Flat], k: f32) -> bool {
+    if !crate::draw::look().liquid || !glass_live() { return false; }
+    let (cw, ch) = (pm.width(), pm.height());
+    let real = CTX.with(|c| {
+        let c = c.borrow();
+        let c = c.as_ref()?;
+        let re = c.real.as_ref()?;
+        let (dx, dy) = (c.ox - re.o0.0, c.oy - re.o0.1);
+        re.panes.borrow_mut().extend(parts.iter().map(|p| { let mut q = p.pane(c.s, k); q.x += dx; q.y += dy; if q.rows.1 > q.rows.0 { q.rows = (q.rows.0 + dy, q.rows.1 + dy); } q }));
+        Some(())
+    });
+    if real.is_some() { return true; }
+    // (a pane larger than the canvas: its edge, where it bends, is outside)
+    let Some(mut tmp) = tiny_skia::Pixmap::new(cw, ch) else { return false };
+    let more = CTX.with(|c| c.borrow().as_ref().map_or(1.0, |c| c.s)) * 40.0;
+    if glass_card(&mut tmp.as_mut(), -more, -more, cw as f32 + 2.0 * more, ch as f32 + 2.0 * more, 0.0, 1.0, None).is_none() { return false; }
+    let Some(mut mask) = tiny_skia::Pixmap::new(cw, ch) else { return false };
+    for p in parts { match *p {
+        Flat::Box(x, y, w, h, r) => crate::draw::Painter::pill_plain(&mut mask.as_mut(), x, y, w, h, r, Color::WHITE),
+        Flat::Cut(x, y, w, h, c) => crate::island::ear_oval_px(&mut mask.as_mut(), x, y, w, h, c % 2 == 0, c > 2, Color::WHITE),
+        Flat::Hang(x, y, w, h, r) => {
+            crate::draw::Painter::pill_plain(&mut mask.as_mut(), x, y - 2.0 * r, w, h + 2.0 * r, r, Color::WHITE);
+            let top = (y.round().max(0.0) as usize).min(ch as usize) * cw as usize * 4;
+            mask.data_mut()[..top].fill(0);
+        }
+    } }
+    let k = (k.clamp(0.0, 1.0) * 255.0) as u32;
+    for (q, m) in tmp.data_mut().chunks_exact_mut(4).zip(mask.data().chunks_exact(4)) {
+        let a = m[3] as u32 * k / 255;
+        if a < 255 { for c in q { *c = (*c as u32 * a / 255) as u8; } }
+    }
+    pm.draw_pixmap(0, 0, tmp.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+    true
+}
+
+/// The bar's glass open where a card of its own glass hangs from it (`open`: from and to, px; its
+/// edge there at `y1`, `y0` halfway up the bar): no rim and no bend along that stretch. The bar was
+/// closed all round, and its bright rim ran on across the top of every notification
+pub fn open_rim(pm: &mut PixmapMut, open: &[(f32, f32)], y0: f32, y1: f32) {
+    let (cw, ch) = (pm.width() as usize, pm.height() as usize);
+    let real = CTX.with(|c| c.borrow().as_ref().is_some_and(|c| c.real.is_some()));
+    for &(a, b) in open {
+        let (a, b, t, z) = (a.round().max(0.0), b.round().min(cw as f32), y0.min(y1).round().max(0.0), y0.max(y1).round().min(ch as f32));
+        if b - a < 2.0 || z - t < 2.0 { continue; }
+        let mark = real_mark();
+        flat(pm, &[Flat::Box(a, t, b - a, z - t, 0.0)], 1.0);
+        if !real { continue; }
+        // (over the bar's own pane: Bedrock has the first one said on top)
+        CTX.with(|c| if let (Some(m), Some(r)) = (mark, c.borrow().as_ref().and_then(|c| c.real.as_ref())) { r.panes.borrow_mut()[..].rotate_right(1.min(m)); });
+        // (Bedrock's: the light on the rim is in this picture: the bar's middle row down to its edge,
+        // coming in over a few px at the two ends, where the card's curves are)
+        let mid = if y1 >= y0 { t as usize } else { z as usize - 1 };
+        let soft = ((b - a) / 4.0).min(14.0);
+        let data = pm.data_mut();
+        for x in a as usize..b as usize {
+            let k = (((x as f32 + 0.5 - a).min(b - x as f32 - 0.5)) / soft).clamp(0.0, 1.0);
+            let k = (k * k * (3.0 - 2.0 * k) * 256.0) as i32;
+            let m: [i32; 4] = std::array::from_fn(|c| data[(mid * cw + x) * 4 + c] as i32);
+            for y in t as usize..z as usize { for c in 0..4 { let i = (y * cw + x) * 4 + c; data[i] = (data[i] as i32 + (((m[c] - data[i] as i32) * k) >> 8)) as u8; } }
+        }
+    }
+}
+
 /// the same with curves joining it to the screen's edge (the island bar), one lens with them
 #[allow(clippy::too_many_arguments)]
 pub fn glass_eared(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op: f32, tint: Option<Color>, ears: Option<Ears>) -> Option<(f32, f32, f32, f32)> {
@@ -2109,6 +2226,7 @@ pub fn glass_eared(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, o
     let r = crate::draw::corner_now(r, bw, hi as f32).min(bw / 2.0).min(hi as f32 / 2.0).max(0.0);
     let sh = shape_for(wi as usize, hi as usize, r, s, ears);
     let done = Some((x0 as f32, y0 as f32, wi as f32, hi as f32));
+    if ears.is_none() { note_own(ox + x0 as f32 / s, oy + y0 as f32 / s, wi as f32 / s, hi as f32 / s, r / s); }
     let (cw, ch) = (cw as i32, ch as i32);
     // (the card's colour over the glass, with it: its bytes as the canvas has them)
     let tn = tint.map_or(([0i32; 3], 0i32), |t| ([(t.red() * 255.0) as i32, (t.green() * 255.0) as i32, (t.blue() * 255.0) as i32], (t.alpha() * 256.0) as i32));
@@ -2131,6 +2249,7 @@ pub fn glass_eared(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, o
             r: r / s, k: op, rows: (0.0, 0.0), flat: false,
             corner: if n > 2.05 { (e / s, n) } else { (0.0, 0.0) },
             ears: ears.map_or((0.0, 0.0, false), |k| (k.e / s, (oy - re.o0.1) + (y0 as f32 + k.edge) / s, k.up)),
+            cut: 0,
         });
         true
     });

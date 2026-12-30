@@ -1,7 +1,6 @@
 //! Light by day and dark at night (Settings → Appearance → Switch by itself): at the sun's own
 //! times where you are, worked out here (nothing is asked of the internet), or at hours of yours.
-//! Dark or light picked by hand stays until the next change, also over a restart. From an idea and
-//! a first version by willow (tqe0, #74).
+//! Dark or light picked by hand stays until the next change, also over a restart.
 
 use serde_json::Value;
 

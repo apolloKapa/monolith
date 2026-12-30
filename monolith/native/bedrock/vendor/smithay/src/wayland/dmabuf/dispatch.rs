@@ -89,14 +89,14 @@ where
 
                 data.known_default_feedbacks
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .push(feedback.downgrade());
 
                 data.default_feedback
                     .as_ref()
                     .unwrap()
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .send(&feedback);
             }
 
@@ -118,7 +118,7 @@ where
                         state
                             .new_surface_feedback(&surface, &DmabufGlobal { id: data.id })
                             .unwrap_or_else(|| {
-                                data.default_feedback.as_ref().unwrap().lock().unwrap().clone()
+                                data.default_feedback.as_ref().unwrap().lock().unwrap_or_else(|e| e.into_inner()).clone()
                             })
                     })
                 });
@@ -152,7 +152,7 @@ where
             zwp_linux_dmabuf_feedback_v1::Request::Destroy => {
                 data.known_default_feedbacks
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .retain(|feedback| feedback != resource);
 
                 if let Some(surface) = data.surface.as_ref().and_then(|s| s.upgrade().ok()) {
@@ -259,7 +259,7 @@ where
                     return;
                 }
 
-                let mut planes = data.planes.lock().unwrap();
+                let mut planes = data.planes.lock().unwrap_or_else(|e| e.into_inner());
 
                 // Is the index already set?
                 if planes.iter().any(|plane| plane.plane_idx == plane_idx) {
@@ -278,7 +278,7 @@ where
                 });
 
                 let modifier = Modifier::from(((modifier_hi as u64) << 32) + (modifier_lo as u64));
-                let mut data_modifier = data.modifier.lock().unwrap();
+                let mut data_modifier = data.modifier.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(data_modifier) = *data_modifier {
                     if params.version() >= 5 && modifier != data_modifier {
                         params.post_error(

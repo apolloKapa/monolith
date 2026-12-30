@@ -112,7 +112,7 @@ where
             let data = states.data_map.get::<RendererSurfaceStateUserData>();
 
             if let Some(data) = data {
-                if let Some(view) = data.lock().unwrap().view() {
+                if let Some(view) = data.lock().unwrap_or_else(|e| e.into_inner()).view() {
                     location += view.offset.to_f64().to_physical(scale);
                     TraversalAction::DoChildren(location)
                 } else {
@@ -127,7 +127,7 @@ where
             let data = states.data_map.get::<RendererSurfaceStateUserData>();
 
             if let Some(data) = data {
-                let has_view = if let Some(view) = data.lock().unwrap().view() {
+                let has_view = if let Some(view) = data.lock().unwrap_or_else(|e| e.into_inner()).view() {
                     location += view.offset.to_f64().to_physical(scale);
                     true
                 } else {
@@ -217,7 +217,7 @@ impl<R: Renderer + ImportAll> WaylandSurfaceRenderElement<R> {
             location,
             alpha * alpha_multiplier,
             kind,
-            &data_ref.lock().unwrap(),
+            &data_ref.lock().unwrap_or_else(|e| e.into_inner()),
         ))
     }
 

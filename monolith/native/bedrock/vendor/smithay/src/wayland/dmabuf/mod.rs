@@ -511,7 +511,7 @@ impl SurfaceDmabufFeedbackState {
     /// Note: If the surface did not request feedback or the feedback equals
     /// the current feedback this function does nothing
     pub fn set_feedback(&self, feedback: &DmabufFeedback) {
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(inner) = guard.as_mut() {
             if &inner.feedback == feedback {
                 return;
@@ -533,7 +533,7 @@ impl SurfaceDmabufFeedbackState {
     where
         F: FnOnce() -> DmabufFeedback,
     {
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(inner) = guard.as_mut() {
             inner.known_instances.push(instance.downgrade());
             inner.feedback.clone()
@@ -549,7 +549,7 @@ impl SurfaceDmabufFeedbackState {
     }
 
     fn remove_instance(&self, instance: &zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1) {
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         // check if this was the last instance, in that case we can drop the feedback
         let reset = if let Some(inner) = guard.as_mut() {
@@ -753,7 +753,7 @@ impl DmabufState {
             return;
         };
 
-        let Some(mut current_feedback) = global.default_feedback.as_ref().map(|f| f.lock().unwrap()) else {
+        let Some(mut current_feedback) = global.default_feedback.as_ref().map(|f| f.lock().unwrap_or_else(|e| e.into_inner())) else {
             return;
         };
 
@@ -762,7 +762,7 @@ impl DmabufState {
             return;
         }
 
-        let known_default_feedbacks = global.known_default_feedbacks.lock().unwrap();
+        let known_default_feedbacks = global.known_default_feedbacks.lock().unwrap_or_else(|e| e.into_inner());
         for feedback in known_default_feedbacks.iter().filter_map(|f| f.upgrade().ok()) {
             default_feedback.send(&feedback);
         }
@@ -1140,7 +1140,7 @@ impl DmabufParamsData {
         }
 
         // 3. Validate all the planes
-        let mut planes = self.planes.lock().unwrap();
+        let mut planes = self.planes.lock().unwrap_or_else(|e| e.into_inner());
 
         for plane in &*planes {
             // Must not overflow
@@ -1198,7 +1198,7 @@ impl DmabufParamsData {
             }
         }
 
-        let modifier = self.modifier.lock().unwrap().unwrap_or(Modifier::Invalid);
+        let modifier = self.modifier.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(Modifier::Invalid);
         let mut buf = Dmabuf::builder(
             (width, height),
             format,

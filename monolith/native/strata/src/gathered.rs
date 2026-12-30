@@ -100,7 +100,7 @@ pub fn renamed(paths: &[PathBuf], dest: Option<&Path>) -> Vec<(PathBuf, OsString
             used.insert(name.to_os_string());
             continue;
         }
-        let new = (1..100_000).map(|n| util::numbered(name, n)).find(|n| !used.contains(n) && !there(n)).unwrap_or_else(|| name.to_os_string());
+        let new = (1..100_000).map(|n| util::numbered_of(name, n, util::is_folder(p))).find(|n| !used.contains(n) && !there(n)).unwrap_or_else(|| name.to_os_string());
         used.insert(new.clone());
         out.push((p.clone(), new));
     }

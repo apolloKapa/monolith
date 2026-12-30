@@ -187,6 +187,11 @@ pub fn under(output: &Output, at: Point<f64, Logical>) -> Point<f64, Logical> {
     })
 }
 
+/// the pictures let go: they were made with a renderer that's gone (lostcard.rs). The zoom stays
+pub fn forget() {
+    ON.with_borrow_mut(|on| on.values_mut().for_each(|z| z.pic = None));
+}
+
 /// the screen's picture drawn into its texture (only what changed), and the element that shows the
 /// part. With it, how each window was drawn (apps are told of their frames by that). None: no
 /// texture to be had, the screen is drawn unmagnified

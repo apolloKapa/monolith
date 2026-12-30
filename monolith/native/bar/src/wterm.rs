@@ -287,9 +287,15 @@ fn run(t: &Term, mut poke: UnixStream) {
                     Ok(n) => {
                         read.1 += n;
                         let mut live = if next.is_none() { Some(lock(&t.screen)) } else { None };
+                        let seen = live.is_some();
                         let s = match &mut live { Some(s) => &mut **s, None => next.as_mut().unwrap() };
+                        let gone = s.gone;
                         s.feed(&buf[..n]);
-                        k.out.extend(std::mem::take(&mut s.reply));
+                        // (scrolled back: the lines read there stay where they are while more are written)
+                        if seen { let _ = t.up.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |up| Some(s.still(up, gone))); }
+                        // (one that asks and asks and never reads the answers: not kept for it without end)
+                        let told = std::mem::take(&mut s.reply);
+                        if k.out.len() < 1 << 20 { k.out.extend(told); }
                         news = true;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}

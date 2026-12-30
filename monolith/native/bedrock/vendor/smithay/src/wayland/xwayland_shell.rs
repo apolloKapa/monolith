@@ -289,7 +289,7 @@ fn serial_commit_hook<D: XWaylandShellHandler + XwmHandler + 'static>(
                             "associated X11 window to wl_surface in commit hook",
                         );
 
-                        xsurface.state.lock().unwrap().wl_surface = Some(surface.clone());
+                        xsurface.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface = Some(surface.clone());
 
                         XWaylandShellHandler::surface_associated(state, *xwm_id, surface.clone(), xsurface);
                     } else {

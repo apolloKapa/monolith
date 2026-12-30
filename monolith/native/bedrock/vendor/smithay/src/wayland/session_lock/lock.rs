@@ -95,7 +95,7 @@ where
                             .get::<Mutex<LockSurfaceAttributes>>()
                             .unwrap()
                             .lock()
-                            .unwrap();
+                            .unwrap_or_else(|e| e.into_inner());
                         attributes.surface = lock_surface.clone();
                     }
                 });
@@ -104,7 +104,7 @@ where
                 compositor::add_pre_commit_hook::<D, _>(&surface, |_state, _dh, surface| {
                     compositor::with_states(surface, |states| {
                         let attributes = states.data_map.get::<Mutex<LockSurfaceAttributes>>();
-                        let attributes = attributes.unwrap().lock().unwrap();
+                        let attributes = attributes.unwrap().lock().unwrap_or_else(|e| e.into_inner());
 
                         let Some(state) = attributes.last_acked else {
                             attributes.surface.post_error(
@@ -131,7 +131,7 @@ where
                                         let viewport = states
                                             .data_map
                                             .get::<ViewporterSurfaceState>()
-                                            .map(|v| v.lock().unwrap());
+                                            .map(|v| v.lock().unwrap_or_else(|e| e.into_inner()));
                                         let surface_size = if let Some(dest) =
                                             viewport.as_ref().and_then(|_| {
                                                 let mut guard =
@@ -163,7 +163,7 @@ where
                 compositor::add_post_commit_hook::<D, _>(&surface, |_state, _dh, surface| {
                     compositor::with_states(surface, |states| {
                         let attributes = states.data_map.get::<Mutex<LockSurfaceAttributes>>();
-                        let mut attributes = attributes.unwrap().lock().unwrap();
+                        let mut attributes = attributes.unwrap().lock().unwrap_or_else(|e| e.into_inner());
 
                         if let Some(state) = attributes.last_acked {
                             attributes.current = state;

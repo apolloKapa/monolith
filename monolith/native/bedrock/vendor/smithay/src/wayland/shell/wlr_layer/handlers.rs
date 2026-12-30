@@ -108,7 +108,7 @@ where
                             .get::<Mutex<LayerSurfaceAttributes>>()
                             .unwrap()
                             .lock()
-                            .unwrap();
+                            .unwrap_or_else(|e| e.into_inner());
                         attributes.surface = id.clone();
                     }
 
@@ -129,7 +129,7 @@ where
                                 .get::<Mutex<LayerSurfaceAttributes>>()
                                 .unwrap()
                                 .lock()
-                                .unwrap();
+                                .unwrap_or_else(|e| e.into_inner());
 
                             let mut cached_guard = states.cached_state.get::<LayerSurfaceCachedState>();
                             let pending = cached_guard.pending();
@@ -158,7 +158,7 @@ where
                                 .get::<Mutex<LayerSurfaceAttributes>>()
                                 .unwrap()
                                 .lock()
-                                .unwrap();
+                                .unwrap_or_else(|e| e.into_inner());
 
                             if let Some(state) = guard.last_acked.clone() {
                                 guard.current = state;
@@ -176,7 +176,7 @@ where
                     .shell_state()
                     .known_layers
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .push(handle.clone());
 
                 WlrLayerShellHandler::new_layer_surface(state, handle, output, layer, namespace);
@@ -229,7 +229,9 @@ where
         match request {
             zwlr_layer_surface_v1::Request::SetSize { width, height } => {
                 let _ = with_surface_pending_state(layer_surface, |data| {
-                    data.size = (width as i32, height as i32).into();
+                    // (Bedrock: over two billion went round to less than nothing)
+                    let whole = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+                    data.size = (whole(width), whole(height)).into();
                 });
             }
             zwlr_layer_surface_v1::Request::SetAnchor { anchor } => {
@@ -305,7 +307,7 @@ where
                         .get::<XdgPopupSurfaceData>()
                         .unwrap()
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .parent = Some(parent_surface);
                 });
 
@@ -328,7 +330,7 @@ where
                         .get::<LayerSurfaceData>()
                         .unwrap()
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .ack_configure(serial)
                 });
 
@@ -358,7 +360,7 @@ where
         data.alive_tracker.destroy_notify();
 
         // remove this surface from the known ones (as well as any leftover dead surface)
-        let mut layers = data.shell_data.known_layers.lock().unwrap();
+        let mut layers = data.shell_data.known_layers.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(index) = layers
             .iter()
             .position(|layer| layer.shell_surface.id() == layer_surface.id())
@@ -373,7 +375,7 @@ where
                     .get::<Mutex<LayerSurfaceAttributes>>()
                     .unwrap()
                     .lock()
-                    .unwrap();
+                    .unwrap_or_else(|e| e.into_inner());
                 attributes.reset();
 
                 let mut guard = states.cached_state.get::<LayerSurfaceCachedState>();

@@ -7,6 +7,12 @@
 /// a screen on the desktop: x, y, width, height
 pub type Spot = (i32, i32, i32, i32);
 
+/// a place as it was typed, or as an app asked for it, kept where the sums still work out: one far
+/// past any desk put every window on it nowhere
+pub fn sane(x: i32, y: i32) -> (i32, i32) {
+    (x.clamp(-100_000, 100_000), y.clamp(-100_000, 100_000))
+}
+
 fn over(a: Spot, b: Spot) -> bool {
     a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
 }
@@ -92,6 +98,12 @@ mod tests {
         assert_eq!(carried(&[(0, 0, 1707, 1067), (0, 1067, 1920, 1080)], &[(2560, 1600), (1920, 1080)], &[None, None]), [(0, 0), (0, 1600)]);
         // (one put somewhere at the same time stays there)
         assert_eq!(carried(&two, &[(2560, 1600), (1920, 1080)], &[None, Some((3000, 40))]), [(0, 0), (3000, 40)]);
+    }
+
+    #[test]
+    fn a_place_past_any_desk_is_kept_near() {
+        assert_eq!(sane(2560, -1440), (2560, -1440));
+        assert_eq!(sane(i32::MAX, i32::MIN), (100_000, -100_000));
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub struct EGLContext {
     pixel_format: Option<PixelFormat>,
     user_data: Arc<UserDataMap>,
     externally_managed: bool,
+    /// Bedrock: made to outlive a lost card (see `new_internal`)
+    robust: bool,
     pub(crate) span: tracing::Span,
 }
 
@@ -111,6 +113,7 @@ impl EGLContext {
             pixel_format: Some(pixel_format),
             user_data: Arc::new(UserDataMap::default()),
             externally_managed: true,
+            robust: false,
             span,
         })
     }
@@ -287,20 +290,43 @@ impl EGLContext {
             }
         }
 
+        // (Bedrock: a context told of its loss instead of ending the program. Mesa's AMD driver calls
+        // abort() when the card refuses one drawing (its memory full, a reset) unless this was asked
+        // for: one app that filled the card's memory ended the whole session. The renderer looks
+        // (`GlesRenderer::context_lost`) and is made anew. A shared one has to be as the other is)
+        let mut robust = match shared {
+            Some(context) => context.robust,
+            None => display.extensions().iter().any(|x| x == "EGL_EXT_create_context_robustness"),
+        };
+        let plain = context_attributes.len();
+        if robust {
+            context_attributes.push(ffi::egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT as i32);
+            context_attributes.push(ffi::egl::LOSE_CONTEXT_ON_RESET_EXT as i32);
+        }
         context_attributes.push(ffi::egl::NONE as i32);
 
         trace!("Creating EGL context...");
-        let context = wrap_egl_call_ptr(|| unsafe {
-            ffi::egl::CreateContext(
-                **display.get_display_handle(),
-                config_id,
-                shared
-                    .map(|context| context.context)
-                    .unwrap_or(ffi::egl::NO_CONTEXT),
-                context_attributes.as_ptr(),
-            )
-        })
-        .map_err(Error::CreationFailed)?;
+        let create = |attributes: &[i32]| {
+            wrap_egl_call_ptr(|| unsafe {
+                ffi::egl::CreateContext(
+                    **display.get_display_handle(),
+                    config_id,
+                    shared
+                        .map(|context| context.context)
+                        .unwrap_or(ffi::egl::NO_CONTEXT),
+                    attributes.as_ptr(),
+                )
+            })
+        };
+        let mut made = create(&context_attributes);
+        // (a driver that says it can and then doesn't: as before)
+        if made.is_err() && robust && shared.is_none() {
+            context_attributes.truncate(plain);
+            context_attributes.push(ffi::egl::NONE as i32);
+            robust = false;
+            made = create(&context_attributes);
+        }
+        let context = made.map_err(Error::CreationFailed)?;
         span.record("ptr", context as usize);
 
         let context_priority = if has_context_priority {
@@ -348,6 +374,7 @@ impl EGLContext {
                 Arc::new(UserDataMap::default())
             },
             externally_managed: false,
+            robust,
             span,
         })
     }

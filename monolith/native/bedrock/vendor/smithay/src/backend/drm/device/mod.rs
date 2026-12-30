@@ -81,7 +81,7 @@ impl PlaneClaimStorage {
         plane: drm::control::plane::Handle,
         crtc: drm::control::crtc::Handle,
     ) -> Option<PlaneClaim> {
-        let mut guard = self.claimed_planes.lock().unwrap();
+        let mut guard = self.claimed_planes.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(claim) = guard.get(&plane).and_then(|claim| claim.upgrade()) {
             if claim.crtc() == crtc {
                 Some(claim)
@@ -102,7 +102,7 @@ impl PlaneClaimStorage {
     }
 
     fn remove(&self, plane: drm::control::plane::Handle) {
-        let mut guard = self.claimed_planes.lock().unwrap();
+        let mut guard = self.claimed_planes.lock().unwrap_or_else(|e| e.into_inner());
         guard.remove(&plane);
     }
 }

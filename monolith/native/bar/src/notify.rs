@@ -78,6 +78,9 @@ pub fn x0() -> f32 { if side() < 0 { EDGE as f32 } else { BLEED as f32 + ear_roo
 /// a card as the joined one is drawn: the bar's shape and colour under it (thrown.rs's copy)
 pub fn draw_joined(p: &mut Painter, pm: &mut PixmapMut, n: &Note, w: f32, ch: f32, s: f32, col: tiny_skia::Color) {
     let r = 16.0 * s;
+    // (the shell's own glass in it, as in its place under the bar; Bedrock's is told where it is as
+    // it moves: thrown.rs)
+    if crate::draw::look().liquid && col.alpha() < 0.995 && !crate::finish::real() { crate::finish::flat(pm, &[crate::finish::Flat::Hang(0.0, 0.0, w * s, ch * s, corner(w, ch) * s)], 1.0); }
     if line().is_some() { fill_out(pm, 0.0, 0.0, w * s, ch * s, corner(w, ch) * s, 1.0, col); }
     else { joined_body(pm, 0.0, 0.0, w * s, ch * s, r, col); }
     BARE.with(|b| b.set(true));
@@ -823,6 +826,21 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
             if let Some(mut layer) = tiny_skia::Pixmap::new(lw.max(1), lh.max(1)) {
                 if let (true, Some((col, _))) = (lead, join) {
                     let r = 16.0 * s;
+                    // (the bar's glass goes on in it, curves and all, one piece with the bar's: it was a
+                    // see-through card, and the bar's end showed as a line across it)
+                    if crate::draw::look().liquid && col.alpha() < 0.995 {
+                        let (x, depth, r, e, q) = out_now(cw, chh, cy, join.map_or(0.0, |j| j.1), s);
+                        let (x1, top) = (x + (cw * s).round(), (HEAD * s).round());
+                        if depth >= 1.0 {
+                            use crate::finish::Flat;
+                            let was = crate::finish::glass_canvas_now();
+                            crate::finish::glass_canvas(pm.width(), pm.height());
+                            let mut parts = vec![Flat::Hang(x, top, x1 - x, depth, r.min(depth))];
+                            if e * q >= 1.0 { parts.push(Flat::Cut(x - e, top, e, e * q, 3)); parts.push(Flat::Cut(x1, top, e, e * q, 4)); }
+                            crate::finish::flat(&mut pm, &parts, 1.0);
+                            crate::finish::glass_canvas_back(was);
+                        }
+                    }
                     if line.is_some() {
                         // (as far out as it is, its corners flat while there's no room for them)
                         let (x, depth, r, _, q) = out_now(cw, chh, cy, join.map_or(0.0, |j| j.1), s);
@@ -869,6 +887,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
                 let (xl, xr, top) = (x0() * s, (x0() + W as f32) * s, (HEAD * s).round());
                 crate::island::ear_px(&mut pm, xl - e, top, e, false, true, col);
                 crate::island::ear_px(&mut pm, xr, top, e, true, true, col);
+                // (with no line the bar opens there all the same: its glass's edge, its shadow)
+                if bottom - HEAD > 0.0 { MOUTH.with(|m| m.set(Some(((xl - e) / s, (xr + e) / s)))); }
             }
         }
         MOVING.with(|c| c.set(moving));

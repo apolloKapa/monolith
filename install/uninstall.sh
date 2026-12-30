@@ -474,8 +474,8 @@ for p in $(pgrep -u "$(id -u)" -f 'quickshell -p [^ ]*/shell/shell\.qml' 2>/dev/
 pkill -u "$(id -u)" -f '^(/bin/)?sh [^ ]*/monolith native-run$' 2>/dev/null
 pkill -u "$(id -u)" -x monolith-bar 2>/dev/null && stopped=true
 [ "$stopped" = true ] && done_ "shell stopped"
-# Strata and Vessel, when they're the ones Monolith installed: each one's own installer takes it out,
-# as `monolith strata remove` and `monolith vessel remove` do (their windows go on till you close
+# Strata, Vessel and Chisel, when they're the ones Monolith installed: each one's own installer takes
+# it out, as `monolith strata remove`, `monolith vessel remove` and `monolith chisel remove` do (their windows go on till you close
 # them; the settings of both, and Vessel's library, covers and prefixes, stay). Before the shell's
 # folder goes: they're in it, else in the copy of Monolith this was started from
 take_out() { # name
@@ -497,7 +497,8 @@ take_out() { # name
 }
 take_out strata && [ ! -e "$BIN/strata" ] && rm -rf "$CACHE/strata"
 take_out vessel
-rm -rf "$CACHE/monolith-strata-build" "$CACHE/monolith-vessel-build"
+take_out chisel
+rm -rf "$CACHE/monolith-strata-build" "$CACHE/monolith-vessel-build" "$CACHE/monolith-chisel-build"
 # shells it replaced were backed up inside its folder by older versions: moved out before that goes,
 # next to the ones backed up since (~/.local/share/monolith-replaced, which stays). One that can't be
 # moved stays where it is, and so does its folder

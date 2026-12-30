@@ -48,7 +48,7 @@ where
         _data_init: &mut wayland_server::DataInit<'_, D>,
     ) {
         let _primary_selection_state = state.primary_selection_state();
-        let mut data = data.inner.lock().unwrap();
+        let mut data = data.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         match request {
             primary_source::Request::Offer { mime_type } => {

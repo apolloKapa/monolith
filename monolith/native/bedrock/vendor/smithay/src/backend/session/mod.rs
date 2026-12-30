@@ -119,23 +119,23 @@ impl<S: Session> Session for Arc<Mutex<S>> {
     type Error = S::Error;
 
     fn open(&mut self, path: &Path, flags: OFlags) -> Result<OwnedFd, Self::Error> {
-        self.lock().unwrap().open(path, flags)
+        self.lock().unwrap_or_else(|e| e.into_inner()).open(path, flags)
     }
 
     fn close(&mut self, fd: OwnedFd) -> Result<(), Self::Error> {
-        self.lock().unwrap().close(fd)
+        self.lock().unwrap_or_else(|e| e.into_inner()).close(fd)
     }
 
     fn change_vt(&mut self, vt: i32) -> Result<(), Self::Error> {
-        self.lock().unwrap().change_vt(vt)
+        self.lock().unwrap_or_else(|e| e.into_inner()).change_vt(vt)
     }
 
     fn is_active(&self) -> bool {
-        self.lock().unwrap().is_active()
+        self.lock().unwrap_or_else(|e| e.into_inner()).is_active()
     }
 
     fn seat(&self) -> String {
-        self.lock().unwrap().seat()
+        self.lock().unwrap_or_else(|e| e.into_inner()).seat()
     }
 }
 

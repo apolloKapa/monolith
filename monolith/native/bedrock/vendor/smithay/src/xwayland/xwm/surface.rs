@@ -101,8 +101,8 @@ enum InputMode {
 impl PartialEq for X11Surface {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        let self_alive = self.state.lock().unwrap().alive;
-        let other_alive = other.state.lock().unwrap().alive;
+        let self_alive = self.state.lock().unwrap_or_else(|e| e.into_inner()).alive;
+        let other_alive = other.state.lock().unwrap_or_else(|e| e.into_inner()).alive;
         self.xwm == other.xwm && self.window == other.window && self_alive && other_alive
     }
 }
@@ -214,7 +214,7 @@ impl X11Surface {
 
     /// X11 protocol id of the reparented window, if any
     pub fn mapped_window_id(&self) -> Option<X11Window> {
-        self.state.lock().unwrap().mapped_onto
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).mapped_onto
     }
 
     /// Set the X11 windows as mapped/unmapped affecting its visibility.
@@ -226,7 +226,7 @@ impl X11Surface {
         }
 
         if let Some(conn) = self.conn.upgrade() {
-            if let Some(frame) = self.state.lock().unwrap().mapped_onto {
+            if let Some(frame) = self.state.lock().unwrap_or_else(|e| e.into_inner()).mapped_onto {
                 if mapped {
                     let property = [1u32 /*NormalState*/, 0 /*WINDOW_NONE*/];
                     conn.change_property32(
@@ -256,19 +256,19 @@ impl X11Surface {
 
     /// Returns if this window has the override redirect flag set or not
     pub fn is_override_redirect(&self) -> bool {
-        self.state.lock().unwrap().override_redirect
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).override_redirect
     }
 
     /// Returns if the window is currently mapped or not
     pub fn is_mapped(&self) -> bool {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.wl_surface.is_some()
     }
 
     /// Returns if the window is still alive
     #[inline]
     pub fn alive(&self) -> bool {
-        self.state.lock().unwrap().alive && self.conn.strong_count() != 0
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).alive && self.conn.strong_count() != 0
     }
 
     /// Send a configure to this window.
@@ -282,7 +282,7 @@ impl X11Surface {
         }
 
         if let Some(conn) = self.conn.upgrade() {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let client_scale = self
                 .client_scale
                 .as_ref()
@@ -323,7 +323,7 @@ impl X11Surface {
     ///     and then committed.
     #[inline]
     pub fn wl_surface(&self) -> Option<WlSurface> {
-        self.state.lock().unwrap().wl_surface.clone()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.clone()
     }
 
     /// Returns the associated `wl_surface` id, once it has been set by
@@ -334,7 +334,7 @@ impl X11Surface {
     /// side.
     #[deprecated = "Since XWayland 23.1, the recommended approach is to use [wl_surface_serial] and the [xwayland shell](crate::wayland::xwayland_shell) protocol on the wayland side to match X11 windows."]
     pub fn wl_surface_id(&self) -> Option<u32> {
-        self.state.lock().unwrap().wl_surface_id
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface_id
     }
 
     /// Returns the associated `wl_surface` serial, once it has been set by
@@ -344,44 +344,44 @@ impl X11Surface {
     /// shell](crate::wayland::xwayland_shell) protocol on the wayland side.
     /// Otherwise, it will set [`wl_surface_id`][Self::wl_surface_id] instead.
     pub fn wl_surface_serial(&self) -> Option<u64> {
-        self.state.lock().unwrap().wl_surface_serial
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface_serial
     }
 
     /// Returns the current geometry of the underlying X11 window
     pub fn geometry(&self) -> Rectangle<i32, Logical> {
-        self.state.lock().unwrap().geometry
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).geometry
     }
 
     /// Returns the current title of the underlying X11 window
     pub fn title(&self) -> String {
-        self.state.lock().unwrap().title.clone()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).title.clone()
     }
 
     /// Returns the current window class of the underlying X11 window
     pub fn class(&self) -> String {
-        self.state.lock().unwrap().class.clone()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).class.clone()
     }
 
     /// Returns the current window instance of the underlying X11 window
     pub fn instance(&self) -> String {
-        self.state.lock().unwrap().instance.clone()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).instance.clone()
     }
 
     /// Returns the startup id of the underlying X11 window
     pub fn startup_id(&self) -> Option<String> {
-        self.state.lock().unwrap().startup_id.clone()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).startup_id.clone()
     }
 
     /// Returns the PID of the underlying X11 window
     pub fn pid(&self) -> Option<u32> {
-        self.state.lock().unwrap().pid
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).pid
     }
 
     /// Returns if the window is considered to be a popup.
     ///
     /// Corresponds to the internal `_NET_WM_STATE_MODAL` state of the underlying X11 window.
     pub fn is_popup(&self) -> bool {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.net_state.contains(&self.atoms._NET_WM_STATE_MODAL)
     }
 
@@ -389,17 +389,17 @@ impl X11Surface {
     ///
     /// This might be used as a hint to manage windows in a group.
     pub fn is_transient_for(&self) -> Option<X11Window> {
-        self.state.lock().unwrap().transient_for
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).transient_for
     }
 
     /// Returns the hints for the underlying X11 window
     pub fn hints(&self) -> Option<WmHints> {
-        self.state.lock().unwrap().hints
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).hints
     }
 
     /// Returns the size hints for the underlying X11 window
     pub fn size_hints(&self) -> Option<WmSizeHints> {
-        self.state.lock().unwrap().normal_hints
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).normal_hints
     }
 
     /// Returns the suggested minimum size of the underlying X11 window
@@ -409,12 +409,13 @@ impl X11Surface {
             .as_ref()
             .map(|s| s.load(Ordering::Acquire))
             .unwrap_or(1.);
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state
             .normal_hints
             .as_ref()
+            // (Bedrock: some say -1 for "none", as 0 is)
             .and_then(|hints| hints.min_size)
-            .map(Size::<i32, Client>::from)
+            .map(|(w, h)| Size::<i32, Client>::from((w.max(0), h.max(0))))
             .map(|s| s.to_f64().to_logical(client_scale).to_i32_round())
     }
 
@@ -425,12 +426,12 @@ impl X11Surface {
             .as_ref()
             .map(|s| s.load(Ordering::Acquire))
             .unwrap_or(1.);
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state
             .normal_hints
             .as_ref()
             .and_then(|hints| hints.max_size)
-            .map(Size::<i32, Client>::from)
+            .map(|(w, h)| Size::<i32, Client>::from((w.max(0), h.max(0))))
             .map(|s| s.to_f64().to_logical(client_scale).to_i32_round())
     }
 
@@ -441,12 +442,12 @@ impl X11Surface {
             .as_ref()
             .map(|s| s.load(Ordering::Acquire))
             .unwrap_or(1.);
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let res = state
             .normal_hints
             .as_ref()
             .and_then(|hints| hints.base_size)
-            .map(Size::<i32, Client>::from)
+            .map(|(w, h)| Size::<i32, Client>::from((w.max(0), h.max(0))))
             .map(|s| s.to_f64().to_logical(client_scale).to_i32_round());
         std::mem::drop(state);
         res.or_else(|| self.min_size())
@@ -454,7 +455,7 @@ impl X11Surface {
 
     /// Returns if the window is in the maximized state
     pub fn is_maximized(&self) -> bool {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.net_state.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_HORZ)
             && state.net_state.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_VERT)
     }
@@ -463,7 +464,7 @@ impl X11Surface {
     pub fn is_fullscreen(&self) -> bool {
         self.state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .net_state
             .contains(&self.atoms._NET_WM_STATE_FULLSCREEN)
     }
@@ -472,7 +473,7 @@ impl X11Surface {
     pub fn is_above(&self) -> bool {
         self.state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .net_state
             .contains(&self.atoms._NET_WM_STATE_ABOVE)
     }
@@ -489,14 +490,14 @@ impl X11Surface {
     /// (Bedrock) The window asked not to be given the keys when it shows (`_NET_WM_USER_TIME` 0,
     /// as EWMH has it; Wine says it for a window that's never to be activated)
     pub fn refuses_keys(&self) -> bool {
-        self.state.lock().unwrap().user_time == Some(0)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).user_time == Some(0)
     }
 
     /// Returns if the window is in the minimized state
     pub fn is_minimized(&self) -> bool {
         self.state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .net_state
             .contains(&self.atoms._NET_WM_STATE_HIDDEN)
     }
@@ -505,14 +506,14 @@ impl X11Surface {
     pub fn is_activated(&self) -> bool {
         self.state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .net_state
             .contains(&self.atoms._NET_WM_STATE_FOCUSED)
     }
 
     /// Returns true if the window is client-side decorated
     pub fn is_decorated(&self) -> bool {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if (state.motif_hints[MWM_HINTS_FLAGS_FIELD] & MWM_HINTS_DECORATIONS) != 0 {
             return state.motif_hints[MWM_HINTS_DECORATIONS_FIELD] == 0;
         }
@@ -522,7 +523,7 @@ impl X11Surface {
     /// (Bedrock) says itself that it wants a title (`_MOTIF_WM_HINTS`: all decorations, or that one).
     /// None: says nothing about it
     pub fn asks_title(&self) -> Option<bool> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         ((state.motif_hints[MWM_HINTS_FLAGS_FIELD] & MWM_HINTS_DECORATIONS) != 0)
             .then(|| state.motif_hints[MWM_HINTS_DECORATIONS_FIELD] & (1 | 8) != 0)
     }
@@ -587,13 +588,13 @@ impl X11Surface {
 
     /// (Bedrock) its states, to see if one changed
     pub(super) fn net_states(&self) -> std::collections::HashSet<Atom> {
-        self.state.lock().unwrap().net_state.iter().copied().collect()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).net_state.iter().copied().collect()
     }
 
     /// (Bedrock) Its states said again, as they are: the answer to a request that changed nothing
     pub(super) fn say_states(&self) -> Result<(), ConnectionError> {
         let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
-        let props = Vec::from_iter(self.state.lock().unwrap().net_state.iter().copied());
+        let props = Vec::from_iter(self.state.lock().unwrap_or_else(|e| e.into_inner()).net_state.iter().copied());
         conn.change_property32(PropMode::REPLACE, self.window, self.atoms._NET_WM_STATE, AtomEnum::ATOM, &props)?;
         conn.flush()
     }
@@ -648,7 +649,7 @@ impl X11Surface {
     pub fn window_type(&self) -> Option<WmWindowType> {
         self.state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .window_type
             .iter()
             .find_map(|atom| match atom {
@@ -667,7 +668,7 @@ impl X11Surface {
     }
 
     fn change_net_state(&self, added: &[Atom], removed: &[Atom]) -> Result<(), ConnectionError> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
         let mut changed = false;
         for atom in removed {
@@ -700,7 +701,7 @@ impl X11Surface {
     }
 
     fn input_mode(&self) -> InputMode {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match (
             state.hints.as_ref().and_then(|hints| hints.input).unwrap_or(true),
             state.protocols.contains(&WMProtocol::TakeFocus),
@@ -727,7 +728,7 @@ impl X11Surface {
             Err(err) => return Err(err),
         };
         let set: Vec<Atom> = atoms.and_then(|a| Some(a.value32()?.collect::<Vec<_>>())).unwrap_or_default();
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         for a in [
             self.atoms._NET_WM_STATE_FULLSCREEN,
             self.atoms._NET_WM_STATE_MAXIMIZED_HORZ,
@@ -822,7 +823,7 @@ impl X11Surface {
             Err(ConnectionError::ParseError(_)) => None,
             Err(err) => return Err(err),
         };
-        self.state.lock().unwrap().user_time = time;
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).user_time = time;
         Ok(())
     }
 
@@ -837,7 +838,7 @@ impl X11Surface {
             Err(err) => return Err(err),
         };
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.class = class;
         state.instance = instance;
 
@@ -846,7 +847,7 @@ impl X11Surface {
 
     fn update_hints(&self) -> Result<(), ConnectionError> {
         let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.hints = match WmHints::get(&*conn, self.window)?.reply_unchecked() {
             Ok(hints) => hints,
             Err(ConnectionError::ParseError(_)) => None,
@@ -857,7 +858,7 @@ impl X11Surface {
 
     fn update_normal_hints(&self) -> Result<(), ConnectionError> {
         let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.normal_hints = match WmSizeHints::get_normal_hints(&*conn, self.window)?.reply_unchecked() {
             Ok(hints) => hints,
             Err(ConnectionError::ParseError(_)) => None,
@@ -890,14 +891,14 @@ impl X11Surface {
             return Ok(());
         }
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.motif_hints = hints;
         Ok(())
     }
 
     fn update_startup_id(&self) -> Result<(), ConnectionError> {
         if let Some(startup_id) = self.read_window_property_string(self.atoms._NET_STARTUP_ID)? {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.startup_id = Some(startup_id);
         }
         Ok(())
@@ -905,7 +906,7 @@ impl X11Surface {
 
     fn update_pid(&self) -> Result<(), ConnectionError> {
         if let Some(pid) = self.read_window_property_u32(self.atoms._NET_WM_PID)? {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.pid = Some(pid);
         }
         Ok(())
@@ -931,7 +932,7 @@ impl X11Surface {
             return Ok(());
         };
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.protocols = protocols
             .into_iter()
             .filter_map(|atom| match atom {
@@ -965,7 +966,7 @@ impl X11Surface {
             .and_then(|mut iter| iter.next())
             .filter(|w| *w != 0);
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.transient_for = window;
         Ok(())
     }
@@ -976,7 +977,7 @@ impl X11Surface {
             .or(self.read_window_property_string(AtomEnum::WM_NAME)?)
             .unwrap_or_default();
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.title = title;
         Ok(())
     }
@@ -999,7 +1000,7 @@ impl X11Surface {
             Err(err) => return Err(err),
         };
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.window_type = atoms
             .and_then(|atoms| Some(atoms.value32()?.collect::<Vec<_>>()))
             .unwrap_or_default();
@@ -1058,7 +1059,7 @@ impl X11Surface {
     /// Will outright destroy windows that don't support the `NET_DELETE_WINDOW` protocol.
     pub fn close(&self) -> Result<(), ConnectionError> {
         let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.protocols.contains(&WMProtocol::DeleteWindow) {
             let event = ClientMessageEvent::new(
                 32,
@@ -1138,7 +1139,7 @@ impl X11Relatable for WlSurface {
 impl IsAlive for X11Surface {
     #[inline]
     fn alive(&self) -> bool {
-        self.state.lock().unwrap().alive
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).alive
     }
 }
 
@@ -1177,7 +1178,7 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for X11Surface {
             let _ = conn.flush();
         }
 
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             KeyboardTarget::enter(surface, seat, data, keys, serial);
         }
     }
@@ -1192,7 +1193,7 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for X11Surface {
             let _ = conn.flush();
         }
 
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             KeyboardTarget::leave(surface, seat, data, serial);
         }
     }
@@ -1210,7 +1211,7 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for X11Surface {
             return;
         }
 
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             KeyboardTarget::key(surface, seat, data, key, state, serial, time)
         }
     }
@@ -1220,7 +1221,7 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for X11Surface {
             return;
         }
 
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             KeyboardTarget::modifiers(surface, seat, data, modifiers, serial);
         }
     }
@@ -1228,91 +1229,91 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for X11Surface {
 
 impl<D: SeatHandler + 'static> PointerTarget<D> for X11Surface {
     fn enter(&self, seat: &Seat<D>, data: &mut D, event: &MotionEvent) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::enter(surface, seat, data, event);
         }
     }
 
     fn motion(&self, seat: &Seat<D>, data: &mut D, event: &MotionEvent) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::motion(surface, seat, data, event);
         }
     }
 
     fn relative_motion(&self, seat: &Seat<D>, data: &mut D, event: &RelativeMotionEvent) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::relative_motion(surface, seat, data, event);
         }
     }
 
     fn button(&self, seat: &Seat<D>, data: &mut D, event: &ButtonEvent) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::button(surface, seat, data, event);
         }
     }
 
     fn axis(&self, seat: &Seat<D>, data: &mut D, frame: AxisFrame) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::axis(surface, seat, data, frame);
         }
     }
 
     fn frame(&self, seat: &Seat<D>, data: &mut D) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::frame(surface, seat, data);
         }
     }
 
     fn leave(&self, seat: &Seat<D>, data: &mut D, serial: Serial, time: u32) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::leave(surface, seat, data, serial, time);
         }
     }
 
     fn gesture_swipe_begin(&self, seat: &Seat<D>, data: &mut D, event: &GestureSwipeBeginEvent) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::gesture_swipe_begin(surface, seat, data, event);
         }
     }
 
     fn gesture_swipe_update(&self, seat: &Seat<D>, data: &mut D, event: &GestureSwipeUpdateEvent) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::gesture_swipe_update(surface, seat, data, event);
         }
     }
 
     fn gesture_swipe_end(&self, seat: &Seat<D>, data: &mut D, event: &GestureSwipeEndEvent) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::gesture_swipe_end(surface, seat, data, event);
         }
     }
 
     fn gesture_pinch_begin(&self, seat: &Seat<D>, data: &mut D, event: &GesturePinchBeginEvent) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::gesture_pinch_begin(surface, seat, data, event)
         }
     }
 
     fn gesture_pinch_update(&self, seat: &Seat<D>, data: &mut D, event: &GesturePinchUpdateEvent) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::gesture_pinch_update(surface, seat, data, event)
         }
     }
 
     fn gesture_pinch_end(&self, seat: &Seat<D>, data: &mut D, event: &GesturePinchEndEvent) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::gesture_pinch_end(surface, seat, data, event)
         }
     }
 
     fn gesture_hold_begin(&self, seat: &Seat<D>, data: &mut D, event: &GestureHoldBeginEvent) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::gesture_hold_begin(surface, seat, data, event)
         }
     }
 
     fn gesture_hold_end(&self, seat: &Seat<D>, data: &mut D, event: &GestureHoldEndEvent) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             PointerTarget::gesture_hold_end(surface, seat, data, event)
         }
     }
@@ -1320,37 +1321,37 @@ impl<D: SeatHandler + 'static> PointerTarget<D> for X11Surface {
 
 impl<D: SeatHandler + 'static> TouchTarget<D> for X11Surface {
     fn down(&self, seat: &Seat<D>, data: &mut D, event: &crate::input::touch::DownEvent, seq: Serial) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             TouchTarget::down(surface, seat, data, event, seq)
         }
     }
 
     fn up(&self, seat: &Seat<D>, data: &mut D, event: &crate::input::touch::UpEvent, seq: Serial) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             TouchTarget::up(surface, seat, data, event, seq)
         }
     }
 
     fn motion(&self, seat: &Seat<D>, data: &mut D, event: &crate::input::touch::MotionEvent, seq: Serial) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             TouchTarget::motion(surface, seat, data, event, seq)
         }
     }
 
     fn frame(&self, seat: &Seat<D>, data: &mut D, seq: Serial) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             TouchTarget::frame(surface, seat, data, seq)
         }
     }
 
     fn cancel(&self, seat: &Seat<D>, data: &mut D, seq: Serial) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             TouchTarget::cancel(surface, seat, data, seq)
         }
     }
 
     fn shape(&self, seat: &Seat<D>, data: &mut D, event: &crate::input::touch::ShapeEvent, seq: Serial) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             TouchTarget::shape(surface, seat, data, event, seq)
         }
     }
@@ -1362,7 +1363,7 @@ impl<D: SeatHandler + 'static> TouchTarget<D> for X11Surface {
         event: &crate::input::touch::OrientationEvent,
         seq: Serial,
     ) {
-        if let Some(surface) = self.state.lock().unwrap().wl_surface.as_ref() {
+        if let Some(surface) = self.state.lock().unwrap_or_else(|e| e.into_inner()).wl_surface.as_ref() {
             TouchTarget::orientation(surface, seat, data, event, seq)
         }
     }

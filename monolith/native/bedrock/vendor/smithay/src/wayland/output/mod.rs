@@ -204,7 +204,7 @@ impl Output {
         D: 'static,
     {
         info!(output = self.name(), "Creating new wl_output");
-        self.inner.0.lock().unwrap().handle = Some(display.backend_handle().downgrade());
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).handle = Some(display.backend_handle().downgrade());
         display.create_global::<D, WlOutput, _>(4, WlOutputData { output: self.clone() })
     }
 
@@ -220,7 +220,7 @@ impl Output {
         new_scale: Option<Scale>,
         new_location: Option<Point<i32, Logical>>,
     ) {
-        let inner = self.inner.0.lock().unwrap();
+        let inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         // XdgOutput has to be updated before WlOutput
         // Because WlOutput::done() has to always be called last
         if let Some(xdg_output) = inner.xdg_output.as_ref() {
@@ -262,7 +262,7 @@ impl Output {
         self.inner
             .0
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .instances
             .iter()
             .any(|o| o.id() == output.id())
@@ -274,7 +274,7 @@ impl Output {
     }
 
     fn client_outputs_internal(&self, client: ClientId) -> impl Iterator<Item = WlOutput> + '_ {
-        let guard = self.inner.0.lock().unwrap();
+        let guard = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
 
         new_locked_obj_iter(guard, client, |inner| inner.instances.iter())
     }
@@ -283,7 +283,7 @@ impl Output {
     /// with the matching client output
     #[profiling::function]
     pub fn enter(&self, surface: &wl_surface::WlSurface) {
-        let mut inner = self.inner.0.lock().unwrap();
+        let mut inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         if inner.surfaces.insert(surface.downgrade()) {
             let client = inner
                 .handle
@@ -304,7 +304,7 @@ impl Output {
     /// with the matching client output
     #[profiling::function]
     pub fn leave(&self, surface: &wl_surface::WlSurface) {
-        let mut inner = self.inner.0.lock().unwrap();
+        let mut inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         if inner.surfaces.remove(&surface.downgrade()) {
             let client = inner
                 .handle
@@ -322,7 +322,7 @@ impl Output {
     }
 
     pub(crate) fn cleanup_surfaces(&self) {
-        let mut inner = self.inner.0.lock().unwrap();
+        let mut inner = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         inner.surfaces.retain(|s| s.is_alive());
     }
 }

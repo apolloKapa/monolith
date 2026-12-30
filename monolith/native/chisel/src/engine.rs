@@ -1,17 +1,14 @@
-//! Chisel, the autoclicker: its engine (its window is clickwin.rs, `monolith clicker`): a thread that presses a
-//! mouse button where the pointer is, as often as asked, until it's told to stop, has clicked as
-//! many times as asked, or can't any more. The clicks go out through the desktop's virtual pointer
-//! (zwlr_virtual_pointer_v1: Hyprland, sway, mango, niri…) on a connection of its own, or, where
-//! the desktop has none, through the kernel (/dev/uinput, which Steam's device rules open to the
-//! person at the computer). What it's doing is in STATE and COUNT; the shell is told when it
-//! changes. It moves the pointer only when it's asked to click at a picked place, and never reads
-//! anything.
+//! Chisel's engine: a thread that presses a mouse button where the pointer is, as often as asked,
+//! until it's told to stop, has clicked as many times as asked, or can't any more. The clicks go out
+//! through the desktop's virtual pointer (zwlr_virtual_pointer_v1: Hyprland, sway, niri, Bedrock…) or,
+//! where the desktop has none (GNOME, KDE, X11), through the kernel (/dev/uinput). It moves the
+//! pointer only when it's asked to click at a set place, and never reads anything.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use calloop::channel::Sender;
+use std::sync::mpsc::Sender;
 use serde_json::Value;
 
 /// the gap between two clicks, in ms: the shortest and the longest it can be set to
@@ -56,9 +53,9 @@ impl Default for Conf {
 }
 
 impl Conf {
-    /// as the settings have it (clicker.*); anything odd in them is what it comes with
+    /// as the settings have it; anything odd in them is what it comes with
     pub fn of(v: &Value) -> Conf {
-        let c = &v["clicker"];
+        let c = v;
         let d = Conf::default();
         Conf {
             every: c["every"].as_f64().filter(|e| e.is_finite()).map_or(d.every, |e| e.clamp(FASTEST, SLOWEST)),
@@ -74,6 +71,18 @@ impl Conf {
     }
     /// the gap as hours, minutes, seconds and milliseconds
     pub fn parts(&self) -> [u64; 4] { let ms = self.every.round().max(1.0) as u64; [ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000] }
+}
+impl Conf {
+    /// as the settings keep it
+    pub fn to(self) -> Value {
+        serde_json::json!({
+            "every": self.every, "uneven": self.uneven,
+            "button": match self.button { 0x111 => "right", 0x112 => "middle", _ => "left" },
+            "kind": match self.kind { Kind::Double => "double", Kind::Hold => "hold", Kind::Single => "single" },
+            "after": self.after, "times": self.times, "delay": self.delay,
+            "place": { "on": self.fixed, "x": self.at.0, "y": self.at.1 },
+        })
+    }
 }
 /// hours, minutes, seconds and milliseconds as one gap (more than 59 of one goes into the next)
 pub fn gap_of(p: [u64; 4]) -> f64 { ((p[0] * 3_600_000 + p[1] * 60_000 + p[2] * 1000 + p[3]) as f64).clamp(FASTEST, SLOWEST) }
@@ -147,6 +156,37 @@ mod vp {
     impl Dispatch<wl_seat::WlSeat, ()> for S { fn event(_: &mut S, _: &wl_seat::WlSeat, _: wl_seat::Event, _: &(), _: &Connection, _: &QueueHandle<S>) {} }
     impl Dispatch<mgr::ZwlrVirtualPointerManagerV1, ()> for S { fn event(_: &mut S, _: &mgr::ZwlrVirtualPointerManagerV1, _: mgr::Event, _: &(), _: &Connection, _: &QueueHandle<S>) {} }
     impl Dispatch<ptr::ZwlrVirtualPointerV1, ()> for S { fn event(_: &mut S, _: &ptr::ZwlrVirtualPointerV1, _: ptr::Event, _: &(), _: &Connection, _: &QueueHandle<S>) {} }
+
+    /// the screens: their names and how big they are, in pixels as they stand (turned ones too)
+    pub fn screens() -> Vec<(String, (i32, i32))> {
+        #[derive(Default)]
+        struct L { v: Vec<(u32, String, (i32, i32), bool)> }
+        impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for L { fn event(_: &mut L, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<L>) {} }
+        impl Dispatch<wl_output::WlOutput, u32> for L {
+            fn event(s: &mut L, _: &wl_output::WlOutput, e: wl_output::Event, id: &u32, _: &Connection, _: &QueueHandle<L>) {
+                let Some(o) = s.v.iter_mut().find(|o| o.0 == *id) else { return };
+                match e {
+                    wl_output::Event::Name { name } => o.1 = name,
+                    wl_output::Event::Mode { flags, width, height, .. } if flags.into_result().is_ok_and(|f| f.contains(wl_output::Mode::Current)) => o.2 = (width, height),
+                    wl_output::Event::Geometry { transform, .. } => { use wl_output::Transform::*; o.3 = matches!(transform.into_result(), Ok(_90 | _270 | Flipped90 | Flipped270)); }
+                    _ => {}
+                }
+            }
+        }
+        let list = || -> Option<Vec<(String, (i32, i32))>> {
+            let conn = Connection::connect_to_env().ok()?;
+            let (globals, mut q) = registry_queue_init::<L>(&conn).ok()?;
+            let qh = q.handle();
+            let mut st = L::default();
+            for g in globals.contents().clone_list().into_iter().filter(|g| g.interface == "wl_output" && g.version >= 4) {
+                st.v.push((g.name, String::new(), (0, 0), false));
+                globals.registry().bind::<wl_output::WlOutput, u32, L>(g.name, 4, &qh, g.name);
+            }
+            q.roundtrip(&mut st).ok()?;
+            Some(st.v.into_iter().filter(|o| !o.1.is_empty() && o.2.0 > 0).map(|o| (o.1, if o.3 { (o.2.1, o.2.0) } else { o.2 })).collect())
+        };
+        list().unwrap_or_default()
+    }
 
     pub struct Vp { conn: Connection, q: EventQueue<S>, p: ptr::ZwlrVirtualPointerV1, t0: std::time::Instant, spot: Option<super::Spot> }
     impl Vp {
@@ -228,7 +268,7 @@ mod kernel {
             // (it says it could move: that's what makes it a mouse to the desktop. It never does)
             for a in [0, 1] { if !set(UI_SET_RELBIT, a) { return None; } }
             let mut s = Setup { bustype: 0x06, vendor: 0x4d4f, product: 0x4e4f, version: 1, name: [0; 80], ff: 0 };
-            let name = b"Monolith Chisel";
+            let name = b"Chisel";
             s.name[..name.len()].copy_from_slice(name);
             if unsafe { libc::ioctl(raw, UI_DEV_SETUP as _, &s as *const Setup) } < 0 { return None; }
             if unsafe { libc::ioctl(raw, UI_DEV_CREATE as _) } < 0 { return None; }
@@ -246,24 +286,13 @@ mod kernel {
     impl Drop for Mouse { fn drop(&mut self) { unsafe { libc::ioctl(self.fd.as_raw_fd(), UI_DEV_DESTROY as _); } } }
 }
 
-/// whether clicks can go out here at all, and how (WAY's numbers); looked at once
-pub fn way() -> u8 {
-    let w = WAY.load(Ordering::Relaxed);
-    if w != 0 { return w; }
-    let w = if kernel_wish() != Some(true) && vp::Vp::new(None).is_some() { 1 } else if kernel_wish() != Some(false) && kernel_open() { 2 } else { 3 };
-    WAY.store(w, Ordering::Relaxed);
-    w
-}
+pub use vp::screens;
 
-/// MONOLITH_CLICKER_KERNEL: 1 only through the kernel, 0 never through it (a desktop inside a
+/// CHISEL_KERNEL: 1 only through the kernel, 0 never through it (a desktop inside a
 /// window: the kernel's clicks would land on the real one, outside it). Not set: when there's no
 /// virtual pointer
-fn kernel_wish() -> Option<bool> { match std::env::var("MONOLITH_CLICKER_KERNEL").ok()?.as_str() { "1" => Some(true), "0" => Some(false), _ => None } }
+fn kernel_wish() -> Option<bool> { match std::env::var("CHISEL_KERNEL").ok()?.as_str() { "1" => Some(true), "0" => Some(false), _ => None } }
 
-#[cfg(target_os = "linux")]
-fn kernel_open() -> bool { std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok() }
-#[cfg(not(target_os = "linux"))]
-fn kernel_open() -> bool { false }
 
 #[cfg(target_os = "linux")]
 fn kernel_out() -> Option<Box<dyn Out>> { kernel::Mouse::new().map(|m| Box::new(m) as Box<dyn Out>) }
@@ -297,14 +326,14 @@ fn wait(until: Instant, stop: &AtomicBool) -> bool {
     }
 }
 
-/// start clicking; the shell hears of what changes through `tell`
+/// start clicking; whoever asked hears of what changes through `tell`
 pub fn start(c: Conf, spot: Option<Spot>, tell: Sender<Msg>) -> Run {
     let stop = Arc::new(AtomicBool::new(false));
     COUNT.store(0, Ordering::Relaxed);
     LEFT.store(c.delay, Ordering::Relaxed);
     STATE.store(if c.delay > 0 { 1 } else { 2 }, Ordering::Relaxed);
     let st = stop.clone();
-    let th = std::thread::Builder::new().name("clicker".into()).spawn(move || {
+    let th = std::thread::Builder::new().name("clicks".into()).spawn(move || {
         let ended = run(c, spot, &st, &tell);
         STATE.store(0, Ordering::Relaxed);
         // (told to stop: whoever told it knows)
@@ -374,19 +403,26 @@ fn clicks(c: &Conf, stop: &AtomicBool, tell: &Sender<Msg>, o: &mut dyn Out) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::channel;
 
     #[test]
     fn settings_are_read_and_kept_in_bounds() {
         let c = Conf::of(&serde_json::json!({}));
         assert_eq!(c, Conf::default());
-        let c = Conf::of(&serde_json::json!({ "clicker": { "every": 0.001, "uneven": true, "button": "right", "kind": "double", "after": 25, "delay": 900 } }));
+        let c = Conf::of(&serde_json::json!({ "every": 0.001, "uneven": true, "button": "right", "kind": "double", "after": 25, "delay": 900 }));
         assert_eq!((c.every, c.uneven, c.button, c.kind, c.after, c.delay), (FASTEST, true, 0x111, Kind::Double, 25, 60));
-        let c = Conf::of(&serde_json::json!({ "clicker": { "every": "fast", "button": 7, "kind": "wild", "after": -3 } }));
+        let c = Conf::of(&serde_json::json!({ "every": "fast", "button": 7, "kind": "wild", "after": -3 }));
         assert_eq!(c, Conf::default());
         assert_eq!(c.times, Conf::default().times);
-        assert_eq!(Conf::of(&serde_json::json!({ "clicker": { "every": 1e12 } })).every, SLOWEST);
-        let c = Conf::of(&serde_json::json!({ "clicker": { "after": 0, "times": 40, "place": { "on": true, "x": -4, "y": 812.6 } } }));
+        assert_eq!(Conf::of(&serde_json::json!({ "every": 1e12 })).every, SLOWEST);
+        let c = Conf::of(&serde_json::json!({ "after": 0, "times": 40, "place": { "on": true, "x": -4, "y": 812.6 } }));
         assert_eq!((c.after, c.times, c.fixed, c.at), (0, 40, true, (0, 812)));
+    }
+
+    #[test]
+    fn what_is_kept_is_what_is_read() {
+        let c = Conf { every: 1234.0, uneven: true, button: 0x112, kind: Kind::Hold, after: 7, times: 7, delay: 5, fixed: true, at: (10, 20) };
+        assert_eq!(Conf::of(&c.to()), c);
     }
 
     #[test]
@@ -424,7 +460,7 @@ mod tests {
     #[test]
     fn it_clicks_as_often_as_asked_then_stops_with_the_button_up() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (tx, _rx) = calloop::channel::channel::<Msg>();
+        let (tx, _rx) = channel::<Msg>();
         let stop = AtomicBool::new(false);
         for (kind, per) in [(Kind::Single, 1usize), (Kind::Double, 2)] {
             seen.lock().unwrap().clear();
@@ -453,7 +489,7 @@ mod tests {
     #[test]
     fn stopped_in_the_middle_of_a_press_the_button_still_comes_up() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (tx, _rx) = calloop::channel::channel::<Msg>();
+        let (tx, _rx) = channel::<Msg>();
         let stop = Arc::new(AtomicBool::new(false));
         let (st, sn) = (stop.clone(), seen.clone());
         let th = std::thread::spawn(move || clicks(&Conf { every: 5.0, ..Conf::default() }, &st, &tx, &mut Seen(sn)));

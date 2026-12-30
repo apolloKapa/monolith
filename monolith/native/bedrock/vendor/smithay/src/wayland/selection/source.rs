@@ -57,19 +57,19 @@ impl SelectionSourceProvider {
         match self {
             Self::DataDevice(source) => {
                 let data: &DataSourceUserData = source.data().unwrap();
-                data.inner.lock().unwrap().mime_types.contains(mime_type)
+                data.inner.lock().unwrap_or_else(|e| e.into_inner()).mime_types.contains(mime_type)
             }
             Self::Primary(source) => {
                 let data: &PrimarySourceUserData = source.data().unwrap();
-                data.inner.lock().unwrap().mime_types.contains(mime_type)
+                data.inner.lock().unwrap_or_else(|e| e.into_inner()).mime_types.contains(mime_type)
             }
             Self::WlrDataControl(source) => {
                 let data: &DataControlSourceUserData = source.data().unwrap();
-                data.inner.lock().unwrap().mime_types.contains(mime_type)
+                data.inner.lock().unwrap_or_else(|e| e.into_inner()).mime_types.contains(mime_type)
             }
             Self::ExtDataControl(source) => {
                 let data: &ExtDataControlSourceUserData = source.data().unwrap();
-                data.inner.lock().unwrap().mime_types.contains(mime_type)
+                data.inner.lock().unwrap_or_else(|e| e.into_inner()).mime_types.contains(mime_type)
             }
         }
     }
@@ -79,19 +79,19 @@ impl SelectionSourceProvider {
         match self {
             Self::DataDevice(source) => {
                 let data: &DataSourceUserData = source.data().unwrap();
-                data.inner.lock().unwrap().mime_types.clone()
+                data.inner.lock().unwrap_or_else(|e| e.into_inner()).mime_types.clone()
             }
             Self::Primary(source) => {
                 let data: &PrimarySourceUserData = source.data().unwrap();
-                data.inner.lock().unwrap().mime_types.clone()
+                data.inner.lock().unwrap_or_else(|e| e.into_inner()).mime_types.clone()
             }
             Self::WlrDataControl(source) => {
                 let data: &DataControlSourceUserData = source.data().unwrap();
-                data.inner.lock().unwrap().mime_types.clone()
+                data.inner.lock().unwrap_or_else(|e| e.into_inner()).mime_types.clone()
             }
             Self::ExtDataControl(source) => {
                 let data: &ExtDataControlSourceUserData = source.data().unwrap();
-                data.inner.lock().unwrap().mime_types.clone()
+                data.inner.lock().unwrap_or_else(|e| e.into_inner()).mime_types.clone()
             }
         }
     }

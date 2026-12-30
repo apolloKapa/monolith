@@ -896,7 +896,7 @@ fn pack_inputs(job: &Job, sources: &[PathBuf], work: &Path) -> Result<(PathBuf, 
     let mut names = Vec::new();
     for src in sources {
         let Some(n) = src.file_name() else { continue };
-        let at = util::unique(&stage, &n.to_string_lossy());
+        let at = util::unique_of(&stage, n, util::is_folder(src));
         stage_one(job, src, &at)?;
         names.push(at.file_name().unwrap_or_default().to_os_string());
     }
@@ -952,7 +952,7 @@ impl Drop for WorkDir {
 /// a finished result given its name in `dest` (one nothing has yet)
 pub fn keep(made: &Path, dest: &Path, name: &str) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
-    let to = util::unique(dest, name);
+    let to = util::unique_of(dest, name.as_ref(), util::is_folder(made));
     // (a folder that is only read can't go to another one: its rights come back once it is there)
     let mode = std::fs::symlink_metadata(made).ok().filter(|m| m.is_dir()).map(|m| m.permissions().mode()).filter(|m| m & 0o200 == 0);
     if let Some(m) = mode {
@@ -2460,6 +2460,28 @@ fn archive_stem(name: &str) -> String {
     if stem.is_empty() { tr("Archive").into() } else { stem.to_string() }
 }
 
+/// One of several couldn't be done: the others still are, and this is said at the end, with its
+/// name. Not when you stopped it, or when there's nowhere left to put them (the folder gone, the
+/// drive full)
+fn past(job: &Job, src: &Path, dest: &Path, e: String, failed: &mut Vec<String>) -> Result<(), String> {
+    job.check_stop()?;
+    if !dest.is_dir() || util::free_space(dest).is_some_and(|b| b < 1 << 20) {
+        return Err(e);
+    }
+    let name = src.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    failed.push(if e.contains(&name) { e } else { format!("“{name}”: {e}") });
+    Ok(())
+}
+/// …what is said then: one alone says just what went wrong
+fn told(n: usize, failed: &[String], src: &Path) -> Result<(), String> {
+    let Some(first) = failed.first() else { return Ok(()) };
+    if n > 1 {
+        return Err(ops::say_failed(failed, false));
+    }
+    let name = src.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    Err(first.strip_prefix(&format!("“{name}”: ")).unwrap_or(first).to_string())
+}
+
 /// Archives unpacked beside themselves, each into a folder named after it (one thing inside:
 /// that thing itself, no folder around it)
 pub fn extract(ctx: &egui::Context, archives: Vec<PathBuf>, dest: PathBuf) -> JobRef {
@@ -2468,7 +2490,8 @@ pub fn extract(ctx: &egui::Context, archives: Vec<PathBuf>, dest: PathBuf) -> Jo
     let what = if n == 1 { ops::What::new(tr("Extracting"), &archives, Some(&dest)) } else { ops::What::said(&title, Some(&dest)) };
     let job = ops::spawn(title, ctx, move |job| {
         let mut made = Vec::new();
-        // (one that can't be unpacked: those before it are still shown, and can be taken back)
+        // (one that can't be unpacked: the others still are, and can be taken back)
+        let mut failed = Vec::new();
         let r = (|| -> Result<(), String> {
         for a in &archives {
             if job.stopped() {
@@ -2477,18 +2500,24 @@ pub fn extract(ctx: &egui::Context, archives: Vec<PathBuf>, dest: PathBuf) -> Jo
             let name = a.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             job.note(&name);
             job.total.store(0, Ordering::Relaxed);
-            let work = WorkDir::new(&dest)?;
-            let out = work.0.join("out");
-            std::fs::create_dir(&out).map_err(|e| e.to_string())?;
-            unpack(job, a, &out)?;
-            let inside: Vec<PathBuf> = std::fs::read_dir(&out).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
-            made.push(match inside.as_slice() {
-                [] => return Err(trf("“{}” is empty", &[&name])),
-                [one] => keep(one, &dest, &one.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())?,
-                _ => keep(&out, &dest, &archive_stem(&name))?,
-            });
+            let one = (|| -> Result<PathBuf, String> {
+                let work = WorkDir::new(&dest)?;
+                let out = work.0.join("out");
+                std::fs::create_dir(&out).map_err(|e| e.to_string())?;
+                unpack(job, a, &out)?;
+                let inside: Vec<PathBuf> = std::fs::read_dir(&out).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+                match inside.as_slice() {
+                    [] => Err(trf("“{}” is empty", &[&name])),
+                    [one] => keep(one, &dest, &one.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+                    _ => keep(&out, &dest, &archive_stem(&name)),
+                }
+            })();
+            match one {
+                Ok(p) => made.push(p),
+                Err(e) => past(job, a, &dest, e, &mut failed)?,
+            }
         }
-        Ok(())
+        told(n, &failed, &archives[0])
         })();
         *job.undo.lock().unwrap() = Some(ops::Undo::made(made.clone()));
         *job.made.lock().unwrap() = made;
@@ -2579,34 +2608,49 @@ pub fn start_named(ctx: &egui::Context, sources: Vec<PathBuf>, target: Target, q
                     made.push(keep(&out, &dest, &name)?);
                 }
                 How::Repack => {
+                    let mut failed = Vec::new();
                     for a in &sources {
                         job.check_stop()?;
                         let name = a.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                         job.note(&name);
                         job.total.store(0, Ordering::Relaxed);
-                        let work = WorkDir::new(&dest)?;
-                        let inside = work.0.join("inside");
-                        std::fs::create_dir(&inside).map_err(|e| e.to_string())?;
-                        unpack(job, a, &inside)?;
-                        let names: Vec<std::ffi::OsString> = std::fs::read_dir(&inside).map_err(|e| e.to_string())?.flatten().map(|e| e.file_name()).collect();
-                        if names.is_empty() {
-                            return Err(trf("“{}” is empty", &[&name]));
+                        let one = (|| -> Result<PathBuf, String> {
+                            let work = WorkDir::new(&dest)?;
+                            let inside = work.0.join("inside");
+                            std::fs::create_dir(&inside).map_err(|e| e.to_string())?;
+                            unpack(job, a, &inside)?;
+                            let names: Vec<std::ffi::OsString> = std::fs::read_dir(&inside).map_err(|e| e.to_string())?.flatten().map(|e| e.file_name()).collect();
+                            if names.is_empty() {
+                                return Err(trf("“{}” is empty", &[&name]));
+                            }
+                            let out = work.0.join(format!("out.{}", target.ext));
+                            pack(job, &inside, &names, &out, &target.ext, quality)?;
+                            keep(&out, &dest, &format!("{}.{}", archive_stem(&name), target.ext))
+                        })();
+                        match one {
+                            Ok(p) => made.push(p),
+                            Err(e) => past(job, a, &dest, e, &mut failed)?,
                         }
-                        let out = work.0.join(format!("out.{}", target.ext));
-                        pack(job, &inside, &names, &out, &target.ext, quality)?;
-                        made.push(keep(&out, &dest, &format!("{}.{}", archive_stem(&name), target.ext))?);
                     }
+                    told(n, &failed, &sources[0])?;
                 }
                 _ => {
                     job.total.store(n as u64 * 1000, Ordering::Relaxed);
                     job.items.store(n as u64, Ordering::Relaxed);
+                    let mut failed = Vec::new();
                     for (i, src) in sources.iter().enumerate() {
                         job.check_stop()?;
                         let base = i as u64 * 1000;
                         job.done.store(base, Ordering::Relaxed);
-                        made.push(convert_one(job, base, src, &target, quality, &dest)?);
+                        match convert_one(job, base, src, &target, quality, &dest) {
+                            Ok(p) => made.push(p),
+                            Err(e) => past(job, src, &dest, e, &mut failed)?,
+                        }
                         job.done.store(base + 1000, Ordering::Relaxed);
                         job.items_done.store(i as u64 + 1, Ordering::Relaxed);
+                    }
+                    if let Some(first) = sources.first() {
+                        told(n, &failed, first)?;
                     }
                 }
             }
@@ -2724,13 +2768,14 @@ pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, targ
         job.total.store(count * 1000, Ordering::Relaxed);
         job.items.store(count, Ordering::Relaxed);
         let mut made = Vec::new();
-        let mut at = 0u64;
+        let (mut at, mut well) = (0u64, 0u64);
+        let mut failed = Vec::new();
         let r = (|| -> Result<(), String> {
             for (folder, files) in &plans {
                 let parent = folder.parent().ok_or(tr("No folder"))?;
                 let name = folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 job.check_stop()?;
-                let root = util::unique(parent, &format!("{name} ({})", target.ext));
+                let root = util::unique_folder(parent, &format!("{name} ({})", target.ext));
                 std::fs::create_dir(&root).map_err(|e| trf("Couldn't make “{}”: {}", &[&(root.display()), &e]))?;
                 made.push(root.clone());
                 for rel in files {
@@ -2740,7 +2785,11 @@ pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, targ
                     let src = folder.join(rel);
                     if is_kind(&rel.to_string_lossy()) {
                         job.done.store(at * 1000, Ordering::Relaxed);
-                        convert_one(job, at * 1000, &src, &target, quality, &dest)?;
+                        // (one that won't convert: the rest of the album still does)
+                        match convert_one(job, at * 1000, &src, &target, quality, &dest) {
+                            Ok(_) => well += 1,
+                            Err(e) => past(job, &src, &dest, e, &mut failed)?,
+                        }
                         at += 1;
                         job.done.store(at * 1000, Ordering::Relaxed);
                         job.items_done.store(at, Ordering::Relaxed);
@@ -2753,6 +2802,10 @@ pub fn start_inside(ctx: &egui::Context, folders: Vec<PathBuf>, kind: Kind, targ
                     }
                 }
             }
+            if !failed.is_empty() && well == 0 {
+                return Err(ops::say_failed(&failed, false));
+            }
+            missed.append(&mut failed);
             // (done, but not all of it: said, with the first few (#132))
             if !missed.is_empty() {
                 let some = missed.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
@@ -3560,6 +3613,52 @@ mod tests {
                 assert_eq!(wait(&j), None);
                 assert_eq!(magic(&out.join("solo.zip"), 2), b"PK");
             }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// one of several that can't be done: the ones after it still are, and it is named
+    #[test]
+    fn one_that_fails_stops_none_of_the_others() {
+        let d = scratch("goes-on");
+        let ctx = egui::Context::default();
+        for n in ["a.png", "c.png"] {
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([9, 90, 200, 255])).save(d.join(n)).unwrap();
+        }
+        std::fs::write(d.join("b.png"), "no picture").unwrap();
+        let srcs: Vec<PathBuf> = ["a.png", "b.png", "c.png"].iter().map(|n| d.join(n)).collect();
+        let tg = of(&targets_for(&srcs.iter().map(|p| entry(p)).collect::<Vec<_>>()), "jpg", &How::Image).clone();
+        let said = wait(&start(&ctx, srcs.clone(), tg.clone(), 1, d.clone())).expect("the broken one is told");
+        assert!(said.contains("b.png"), "{said}");
+        assert!(d.join("a.jpg").is_file() && d.join("c.jpg").is_file() && !d.join("b.jpg").exists());
+        // …alone: only what went wrong
+        let said = wait(&start(&ctx, vec![srcs[1].clone()], tg.clone(), 1, d.clone())).unwrap();
+        assert!(!said.starts_with("“b.png”: "), "{said}");
+        // …inside a folder
+        std::fs::create_dir(d.join("Pics")).unwrap();
+        for p in &srcs {
+            std::fs::copy(p, d.join("Pics").join(p.file_name().unwrap())).unwrap();
+        }
+        let said = wait(&start_inside(&ctx, vec![d.join("Pics")], Kind::Image, tg, 1, false)).expect("told there too");
+        assert!(said.contains("b.png"), "{said}");
+        assert!(d.join("Pics (jpg)/a.jpg").is_file() && d.join("Pics (jpg)/c.jpg").is_file());
+        // …and archives
+        if pack_missing(tools(), "zip").is_none() {
+            std::fs::write(d.join("x.txt"), "x").unwrap();
+            std::fs::write(d.join("z.txt"), "z").unwrap();
+            for n in ["x", "z"] {
+                let one = targets_for(&[entry(&d.join(format!("{n}.txt")))]);
+                assert_eq!(wait(&start(&ctx, vec![d.join(format!("{n}.txt"))], of(&one, "zip", &How::Pack).clone(), 1, d.clone())), None);
+            }
+            std::fs::write(d.join("y.zip"), "no archive").unwrap();
+            let out = d.join("out");
+            std::fs::create_dir(&out).unwrap();
+            let j = extract(&ctx, ["x.zip", "y.zip", "z.zip"].iter().map(|n| d.join(n)).collect(), out.clone());
+            let said = wait(&j).expect("the broken archive is told");
+            assert!(said.contains("y.zip"), "{said}");
+            assert!(out.join("x.txt").is_file() && out.join("z.txt").is_file());
+            assert_eq!(j.made.lock().unwrap().len(), 2);
+            assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2, "nothing half made is left");
         }
         let _ = std::fs::remove_dir_all(&d);
     }

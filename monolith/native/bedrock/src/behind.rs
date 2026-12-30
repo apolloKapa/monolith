@@ -32,6 +32,9 @@ use crate::round::RoundRenderer;
 pub enum Level {
     /// the panels over the windows (the bar, the menus): the windows and what's under them
     UnderPanels,
+    /// the panels over a window that's over the bar already (one growing to fullscreen, or sliding
+    /// there with its workspace): that window too
+    UnderOverlay,
     /// the windows too: the wallpaper and the widgets on it
     UnderWindows,
     /// one window (its id) and all over it: the windows under it, the widgets, the wallpaper
@@ -44,6 +47,7 @@ impl Level {
             Level::UnderWindows => 2,
             // (a window's piece is its own, behind that window alone: one tag does for them all)
             Level::UnderWindow(_) => 3,
+            Level::UnderOverlay => 4,
         }
     }
 }
@@ -146,7 +150,7 @@ pub fn window_lens<R: RoundRenderer>(renderer: &mut R, mine: &mut Mine, whole: R
         Some(g) => (grow(at, g), r * g.0 as f32, rows.map(|(a, b)| (a * g.1 as f32, b * g.1 as f32)), far * g.0 as f32),
         None => (at, r, rows, far),
     };
-    let pane = Pane { x: 0.0, y: 0.0, w: (at.size.w / scale) as f32, h: (at.size.h / scale) as f32, r, k: 1.0, rows, lens: false, corner: (0.0, 0.0), ears: None, all: false };
+    let pane = Pane { x: 0.0, y: 0.0, w: (at.size.w / scale) as f32, h: (at.size.h / scale) as f32, r, k: 1.0, rows, lens: false, corner: (0.0, 0.0), ears: None, cut: 0, all: false };
     let look = Look { frost: far / 2.0, vivid: 1.0, tint: [0.0; 3], mix: 0.0, dark: true, limit: 0.0 };
     let lens = lens(renderer, &output, level, mine, at, &pane, &look, scale, alpha, None)?;
     WINDOWS.with_borrow_mut(|w| w.asked = true);
@@ -188,7 +192,7 @@ fn grow(b: Rectangle<f64, Physical>, (sx, sy, from): (f64, f64, Point<f64, Physi
 pub struct Mine {
     pub id: Id,
     pub commit: Rc<Cell<CommitCounter>>,
-    was: Option<[u32; 21]>,
+    was: Option<[u32; 25]>,
 }
 impl Default for Mine {
     fn default() -> Self {
@@ -293,6 +297,7 @@ pub fn lens<R: RoundRenderer>(renderer: &mut R, output: &Output, level: Level, m
         how: [pane.k, far, if pane.lens { 1.0 } else { 0.0 }, look.vivid],
         shade: [look.tint[0], look.tint[1], look.tint[2], look.mix],
         keep: [look.limit, if look.dark { 1.0 } else { 0.0 }],
+        ear: match pane.ears { Some((e, row, up)) => [e, row - pane.y, if up { 1.0 } else { -1.0 }, pane.cut as f32], None => [0.0, 0.0, 1.0, pane.cut as f32] },
         alpha,
         level: level.tag(),
     };
@@ -310,6 +315,9 @@ pub fn lens<R: RoundRenderer>(renderer: &mut R, output: &Output, level: Level, m
 /// the pixels a pane is drawn in: its box on the screen `at`, in its rows, no further than the
 /// screen. None: none of it shows
 pub fn shown(at: Rectangle<f64, Physical>, pane: &Pane, scale: f64, screen: Size<i32, Physical>) -> Option<Rectangle<i32, Physical>> {
+    // (its ears stand out at its sides)
+    let e = pane.ears.map_or(0.0, |e| e.0 as f64 * scale);
+    let at = Rectangle::<f64, Physical>::new((at.loc.x - e, at.loc.y).into(), (at.size.w + 2.0 * e, at.size.h).into());
     let mut geo = Rectangle::<i32, Physical>::new((at.loc.x.floor() as i32, at.loc.y.floor() as i32).into(), ((at.loc.x + at.size.w).ceil() as i32 - at.loc.x.floor() as i32, (at.loc.y + at.size.h).ceil() as i32 - at.loc.y.floor() as i32).into());
     if let Some((y0, y1)) = pane.rows {
         // (rows count in the surface, as the pane's own y does)
@@ -333,6 +341,11 @@ pub fn cut(output: &Output, level: Level, index: usize) {
             p.cut = Some(index);
         }
     });
+}
+
+/// every picture let go: they were made with a renderer that's gone (lostcard.rs)
+pub fn forget() {
+    ON.with_borrow_mut(|on| on.clear());
 }
 
 /// the pictures asked of this frame drawn (only what changed), the deepest first: one over it may
@@ -389,20 +402,24 @@ pub struct Lens {
     how: [f32; 4],
     shade: [f32; 4],
     keep: [f32; 2],
+    ear: [f32; 4],
     alpha: f32,
     /// which picture it shows (another one: drawn again)
     level: u32,
 }
 
 impl Lens {
-    fn key(&self) -> [u32; 21] {
-        let mut k = [0u32; 21];
+    fn key(&self) -> [u32; 25] {
+        let mut k = [0u32; 25];
         let all = self.pane.iter().chain(&self.shape).chain(&self.how).chain(&self.shade).chain(&self.keep).chain([&self.alpha]);
         for (o, v) in k.iter_mut().zip(all) {
             *o = v.to_bits();
         }
         k[19] = (self.geo.loc.y as u32) ^ ((self.geo.size.h as u32) << 16);
         k[20] = self.level;
+        for (o, v) in k[21..].iter_mut().zip(self.ear) {
+            *o = v.to_bits();
+        }
         k
     }
 }
@@ -447,6 +464,7 @@ impl<R: RoundRenderer> RenderElement<R> for Lens {
             Uniform::new("how", (self.how[0], self.how[1], self.how[2], self.how[3])),
             Uniform::new("shade", (self.shade[0], self.shade[1], self.shade[2], self.shade[3])),
             Uniform::new("keep", (self.keep[0], self.keep[1])),
+            Uniform::new("ear", (self.ear[0], self.ear[1], self.ear[2], self.ear[3])),
         ];
         R::lens_texture(frame, &self.tex, src, dst, damage, self.alpha, &u)
     }
@@ -457,7 +475,7 @@ mod tests {
     use super::*;
 
     fn pane(y: f32, h: f32, rows: Option<(f32, f32)>) -> Pane {
-        Pane { x: 0.0, y, w: 100.0, h, r: 12.0, k: 1.0, rows, lens: true, corner: (0.0, 0.0), ears: None, all: false }
+        Pane { x: 0.0, y, w: 100.0, h, r: 12.0, k: 1.0, rows, lens: true, corner: (0.0, 0.0), ears: None, cut: 0, all: false }
     }
 
     /// a window on a Canvas at half its size: its glass where it's seen, not cut where the full one leaves the screen

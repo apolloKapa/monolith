@@ -238,7 +238,7 @@ impl Placed<'_> {
 }
 
 /// threads a frame is put together on (a frame at 240 a second has four milliseconds)
-fn hands() -> usize {
+pub(crate) fn hands() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| (std::thread::available_parallelism().map_or(2, |n| n.get()) / 2).clamp(1, 8))
 }

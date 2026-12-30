@@ -88,19 +88,12 @@ where
             // Always render `Default` for a named shape.
             CursorImageStatus::Named(_) => {
                 if let Some(buffer) = self.buffer.as_ref() {
-                    vec![PointerRenderElement::<R>::from(
-                        MemoryRenderBufferRenderElement::from_buffer(
-                            renderer,
-                            location.to_f64(),
-                            buffer,
-                            None,
-                            None,
-                            None,
-                            Kind::Cursor,
-                        )
-                        .expect("Lost system pointer buffer"),
-                    )
-                    .into()]
+                    // (the card can't take the picture just now (its memory full, set up anew):
+                    // no pointer in this one frame. It used to end the session)
+                    match MemoryRenderBufferRenderElement::from_buffer(renderer, location.to_f64(), buffer, None, None, None, Kind::Cursor) {
+                        Ok(e) => vec![PointerRenderElement::<R>::from(e).into()],
+                        Err(_) => vec![],
+                    }
                 } else {
                     vec![]
                 }

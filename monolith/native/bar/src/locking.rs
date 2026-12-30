@@ -19,7 +19,7 @@ use smithay_client_toolkit::{
     session_lock::{SessionLock, SessionLockSurface},
     shm::slot::SlotPool,
 };
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use tiny_skia::Pixmap;
 
 use crate::{draw, faces, goodbye, lock, prof, settings, sounds, stats, wall, widgets, App};
 
@@ -86,6 +86,9 @@ pub struct LockSurf {
     pub scale: i32,
     pub pool: Option<SlotPool>,
     back: Option<Pixmap>,
+    /// the backdrop still being made when it locked, since when it's waited for, and whether the
+    /// desktop's picture stands there meanwhile
+    coming: Option<(Coming, Instant, bool)>,
     /// the screen as it was when locked: sharp and blurred
     shot: Option<goodbye::Shot>,
     /// everything in its place, as last sent (kept while nothing moves in or out)
@@ -121,8 +124,9 @@ pub struct LockSurf {
     changes: Vec<(u64, Vec<Rect>)>,
 }
 impl LockSurf {
-    pub fn new(output: wl_output::WlOutput, surface: SessionLockSurface, scale: i32, shot: Option<goodbye::Shot>, back: Option<Pixmap>) -> LockSurf {
-        LockSurf { output, surface, size: (0, 0), scale, pool: None, back, shot, frame: Vec::new(), composed: false, isl: None, faces: Vec::new(), faces_stamp: String::new(), gone: Vec::new(), stirs: false, parts: Vec::new(), design: None, wake_at: None, who: None, slots: Vec::new(), frame_no: 0, changes: Vec::new(), hits: Vec::new(), frame_asked: false, drawn_at: Instant::now(), wait: false, last: None }
+    pub fn new(output: wl_output::WlOutput, surface: SessionLockSurface, scale: i32, shot: Option<goodbye::Shot>, back: Option<Coming>) -> LockSurf {
+        let coming = back.map(|b| (b, Instant::now(), false));
+        LockSurf { output, surface, size: (0, 0), scale, pool: None, back: None, coming, shot, frame: Vec::new(), composed: false, isl: None, faces: Vec::new(), faces_stamp: String::new(), gone: Vec::new(), stirs: false, parts: Vec::new(), design: None, wake_at: None, who: None, slots: Vec::new(), frame_no: 0, changes: Vec::new(), hits: Vec::new(), frame_asked: false, drawn_at: Instant::now(), wait: false, last: None }
     }
     /// its size changed: everything made again
     pub fn resized(&mut self, size: (u32, u32)) {
@@ -203,7 +207,9 @@ fn piece(e: f32, a: f32, b: f32) -> f32 { let t = ((e - a) / (b - a)).clamp(0.0,
 pub struct Pending { began: Instant, shots: Arc<Mutex<(usize, Vec<Shot>)>>, want: usize }
 /// a screen's name, its picture, and the lock's backdrop for it (made meanwhile: reading the
 /// wallpaper takes a moment, and the screen would sit blank for it once locked)
-type Shot = (String, Option<goodbye::Shot>, Option<Pixmap>);
+type Shot = (String, Option<goodbye::Shot>, Option<Coming>);
+/// a backdrop being made on a thread of its own
+type Coming = std::sync::mpsc::Receiver<Option<Pixmap>>;
 
 impl App {
     /// lock, the way in animated (each screen pictured first: a few hundredths of a second)
@@ -214,7 +220,7 @@ impl App {
     fn lock_start(&mut self, quick: bool) {
         if self.lock.is_some() { return; }
         // (nothing clicks on behind a locked screen)
-        self.clk_end();
+        crate::chisel::stop();
         // (no way in to play: locked at once, no picture of the desktop taken at all)
         if quick || crate::locktrans::pick(false).is_none() || self.bars.is_empty() { self.lock_pending = None; self.lock_begin(Vec::new(), quick); return; }
         if self.lock_pending.is_some() { return; }
@@ -236,12 +242,13 @@ impl App {
                 let size = px.as_ref().map(|p| (p.width(), p.height()));
                 // (the two at once: the blurred desktop and the lock's own backdrop; locked as soon
                 // as the desktop's picture is in: the backdrop, if it's not ready, is made after)
-                let back_slot = Arc::new(Mutex::new(None));
-                let bs = back_slot.clone();
-                std::thread::spawn(move || { let b = size.and_then(|(w, h)| match design { Some(d) => crate::lockdesign::backdrop(d, wp.as_ref(), w, h, tones), None => lock::backdrop(wp.as_ref(), w, h, frame) }); if let Ok(mut s) = bs.lock() { *s = b; } });
+                // (…and never made twice: one that wasn't ready was thrown away and made again from
+                // nothing, waiting for the first reading of the wallpaper to end before its own
+                // began. The screen was black for all of it: seconds on a 4K one)
+                let (bs, back) = std::sync::mpsc::channel();
+                std::thread::spawn(move || { let b = size.and_then(|(w, h)| match design { Some(d) => crate::lockdesign::backdrop(d, wp.as_ref(), w, h, tones), None => lock::backdrop(wp.as_ref(), w, h, frame) }); let _ = bs.send(b); });
                 let shot = px.as_ref().and_then(|px| goodbye::shot(px, px.width(), px.height()));
-                let back = back_slot.lock().ok().and_then(|mut s| s.take());
-                if let Ok(mut g) = shots.lock() { g.0 += 1; g.1.push((n, shot, back)); }
+                if let Ok(mut g) = shots.lock() { g.0 += 1; g.1.push((n, shot, Some(back))); }
             });
         }
         self.lock_pending = Some(Pending { began: Instant::now(), shots, want: names.len() });
@@ -417,12 +424,44 @@ impl App {
         let name = self.bars.iter().find(|b| b.output == ls.output).map(|b| b.name.clone()).unwrap_or_default();
         // (another design than it was made for, a song begun or over under the Record: all of it anew)
         if ls.design != design { ls.design = design; ls.back = None; ls.parts.clear(); ls.isl = None; ls.who = None; ls.faces.clear(); ls.faces_stamp.clear(); ls.hits.clear(); ls.composed = false; }
+        // (its backdrop is on the way: the desktop as it was stands there till it's in, and the way
+        // in begins from that)
+        if let Some((rx, since, stands)) = ls.coming.take_if(|_| ls.back.is_none()) {
+            match rx.try_recv() {
+                Ok(b) => ls.back = b,
+                Err(std::sync::mpsc::TryRecvError::Empty) if since.elapsed() < Duration::from_millis(2500) => {
+                    let mut stands = stands;
+                    if let (false, Some(sh)) = (stands, ls.shot.as_ref().filter(|x| x.sharp.width() == w && x.sharp.height() == h)) {
+                        let bytes = (w * h * 4) as usize;
+                        if ls.pool.is_none() { ls.pool = SlotPool::new(bytes * 2, &self.shm).ok(); }
+                        if let Some(pool) = &mut ls.pool {
+                            if let Some((slot, buffer)) = pool.new_slot(bytes).ok().and_then(|sl| { let b = pool.create_buffer_in(&sl, w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888).ok()?; Some((sl, b)) }) {
+                                if let Some(c) = slot.canvas(pool).and_then(|c| c.get_mut(..bytes)) { c.copy_from_slice(sh.sharp.data()); }
+                                let sf = ls.surface.wl_surface();
+                                sf.set_buffer_scale(sc);
+                                sf.damage_buffer(0, 0, w as i32, h as i32);
+                                if buffer.attach_to(sf).is_ok() { sf.commit(); }
+                                ls.slots.push((slot, 0));
+                            }
+                        }
+                        stands = true;
+                    }
+                    ls.coming = Some((rx, since, stands));
+                    let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(6)), move |_, _, app: &mut App| { app.draw_lock(i); TimeoutAction::Drop });
+                    return;
+                }
+                // (never long for a picture: a plain dark one, as with no wallpaper)
+                Err(std::sync::mpsc::TryRecvError::Empty) => ls.back = match design { Some(d) => crate::lockdesign::backdrop(d, None, w, h, tones), None => lock::backdrop(None, w, h, self.painter.colors.frame) },
+                Err(_) => {}
+            }
+        }
         if ls.back.as_ref().is_none_or(|b| b.width() != w || b.height() != h) {
             ls.back = match design { Some(d) => crate::lockdesign::backdrop(d, wall::path_for(&name).as_ref(), w, h, tones), None => lock::backdrop(wall::path_for(&name).as_ref(), w, h, self.painter.colors.frame) };
             ls.composed = false;
             // (another backdrop: all of the screen is new, not only where its pieces are)
             ls.last = None;
         }
+        prof::mark("back");
         let Some(back) = &ls.back else { return };
         let (items, at, pass_screen) = widgets::load_lock(design);
         // (each screen its own lock screen: its widgets, its place for the password box)
@@ -481,7 +520,9 @@ impl App {
             let v = crate::lockdesign::View { lw, lh, s, quiet: password.is_none(), typed, message: &message, checking, wrong, caps: self.caps, user: &user, avatar: self.avatar.as_ref(), hover, hold, fp, hms, weather,
                 media: &media_now, art: self.media_art.as_ref().map(|a| &a.1), lyrics: &self.lyrics.lines, line, came: &came, mins: since.elapsed().as_secs() / 60, tab, net: &self.status.net, still: false,
                 parts: crate::lockdesign::parts(), fit: tones.fit, places: crate::lockdesign::places(d) };
+            prof::mark("read");
             let (pieces, hits) = crate::lockdesign::layout(d, &mut self.painter, &v);
+            prof::mark("laid out");
             let busy = crate::typed::moving() || hold.is_some();
             let mut was = std::mem::take(&mut ls.parts);
             for pc in &pieces {
@@ -576,7 +617,7 @@ impl App {
             // (a song's line: a running wave, 30 times a second here)
             let waves = anim && spec.kind == "media" && !matches!(spec.face.as_str(), "round" | "lyrics" | "simpleLyrics" | "karaoke" | "cover" | "dot" | "cyber") && !media.title.is_empty() && crate::songline::moves(crate::songline::Of::Shell);
             // (paused: the record runs down, the sound's own rounds over by then)
-            let spins = anim && !crate::draw::still() && spec.kind == "media" && spec.face == "round" && !media.playing && crate::songline::speed(crate::songline::Of::Shell) > 0.0;
+            let spins = anim && !crate::draw::still() && spec.kind == "media" && spec.face == "round" && !media.playing && (crate::songline::speed(crate::songline::Of::Shell) > 0.0 || crate::songline::winding(crate::songline::Of::Shell));
             if spins { faces::SPIN.store((crate::songline::spun(crate::songline::Of::Shell) * 15.0).to_bits(), Ordering::Relaxed); }
             let waves = waves || spins;
             live |= sweeps || scans || waves;

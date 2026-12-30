@@ -85,7 +85,7 @@ impl<A: Allocator> Allocator for Arc<Mutex<A>> {
         fourcc: Fourcc,
         modifiers: &[Modifier],
     ) -> Result<Self::Buffer, Self::Error> {
-        let mut guard = self.lock().unwrap();
+        let mut guard = self.lock().unwrap_or_else(|e| e.into_inner());
         guard.create_buffer(width, height, fourcc, modifiers)
     }
 }

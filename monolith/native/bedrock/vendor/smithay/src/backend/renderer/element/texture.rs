@@ -340,7 +340,7 @@ impl<T: Texture> TextureRenderBuffer<T> {
         self.scale = scale;
         self.transform = transform;
         self.opaque_regions = opaque_regions;
-        self.damage_tracker.lock().unwrap().reset();
+        self.damage_tracker.lock().unwrap_or_else(|e| e.into_inner()).reset();
     }
 
     /// Update the texture from a chunk of memory
@@ -353,7 +353,7 @@ impl<T: Texture> TextureRenderBuffer<T> {
     ) -> Result<(), R::Error> {
         assert_eq!(self.context_id, renderer.context_id());
         renderer.update_memory(&self.texture, data, region)?;
-        self.damage_tracker.lock().unwrap().add([region]);
+        self.damage_tracker.lock().unwrap_or_else(|e| e.into_inner()).add([region]);
         self.opaque_regions = opaque_regions;
         Ok(())
     }
@@ -403,7 +403,7 @@ impl<T: Texture> Drop for RenderContext<'_, T> {
         self.buffer
             .damage_tracker
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .add(std::mem::take(&mut self.damage));
         if let Some(opaque_regions) = self.opaque_regions.take() {
             self.buffer.opaque_regions = opaque_regions;
@@ -457,7 +457,7 @@ impl<T: Texture + Clone> TextureRenderElement<T> {
             src,
             size,
             buffer.opaque_regions.clone(),
-            buffer.damage_tracker.lock().unwrap().snapshot(),
+            buffer.damage_tracker.lock().unwrap_or_else(|e| e.into_inner()).snapshot(),
             kind,
         )
     }

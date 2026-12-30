@@ -952,12 +952,28 @@ pub fn decode_for(path: &PathBuf, w: u32, h: u32) -> Option<Pixmap> {
     decode(path)
 }
 
+/// `src` drawn over the whole of `out`, a stretch of its rows on each of a few threads: worked out
+/// from sixteen of the picture's pixels for every one of the screen's, a 4K screen took seconds on one
+pub(crate) fn spread(out: &mut Pixmap, src: &Pixmap, at: Transform) {
+    let (w, h) = (out.width(), out.height());
+    let n = if (w as u64 * h as u64) < 512 * 512 { 1 } else { crate::lock::hands() as u32 };
+    let rows = h.div_ceil(n).max(1);
+    let one = |band: &mut [u8], y: u32| {
+        let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(band, w, (band.len() / (w as usize * 4)) as u32) else { return };
+        pm.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, at.post_translate(0.0, -(y as f32)), None);
+    };
+    let one = &one;
+    std::thread::scope(|sc| for (i, band) in out.data_mut().chunks_mut((rows * w * 4) as usize).enumerate() {
+        if n == 1 { one(band, 0) } else { sc.spawn(move || one(band, i as u32 * rows)); }
+    });
+}
+
 pub fn render(path: &PathBuf, w: u32, h: u32) -> Option<Vec<u8>> {
     let src = decode_for(path, w, h)?;
     let mut out = Pixmap::new(w, h)?;
     let k = (w as f32 / src.width() as f32).max(h as f32 / src.height() as f32);
     let (dx, dy) = ((w as f32 - src.width() as f32 * k) / 2.0, (h as f32 - src.height() as f32 * k) / 2.0);
-    out.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, dx, dy), None);
+    spread(&mut out, &src, Transform::from_row(k, 0.0, 0.0, k, dx, dy));
     drop(src);
     let mut v = out.take();
     for px in v.chunks_exact_mut(4) { px.swap(0, 2); }
@@ -1748,5 +1764,36 @@ mod decode_tests {
         // (a file that can't be read: 4; and before the input, where it's the decoder's)
         assert_eq!(a[k + 1], "4");
         assert!(k < a.iter().position(|x| x == "-i").unwrap());
+    }
+
+    /// drawn in stretches on threads: the picture it is drawn whole, no seam between them
+    #[test]
+    fn spread_is_the_picture_whole() {
+        let mut src = Pixmap::new(700, 433).unwrap();
+        for (i, p) in src.data_mut().chunks_exact_mut(4).enumerate() { let v = (i as u32).wrapping_mul(2654435761); p.copy_from_slice(&[v as u8, (v >> 9) as u8, (v >> 17) as u8, 255]); }
+        let (w, h) = (1280u32, 721u32);
+        let k = (w as f32 / 700.0).max(h as f32 / 433.0);
+        let at = Transform::from_row(k, 0.0, 0.0, k, (w as f32 - 700.0 * k) / 2.0, (h as f32 - 433.0 * k) / 2.0);
+        let (mut a, mut b) = (Pixmap::new(w, h).unwrap(), Pixmap::new(w, h).unwrap());
+        a.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, at, None);
+        spread(&mut b, &src, at);
+        let worst = a.data().iter().zip(b.data()).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+        assert!(worst <= 2, "off by {worst}");
+        assert!(b.data().chunks_exact(4).all(|p| p[3] == 255));
+    }
+
+    /// how long a screen's wallpaper takes, in parts: WALLPIC=file, printed
+    #[test]
+    #[ignore]
+    fn wallpaper_time() {
+        let p = PathBuf::from(std::env::var("WALLPIC").unwrap());
+        for (w, h) in [(1920u32, 1080u32), (2560, 1440), (2160, 3840), (3840, 2160)] {
+            let t = std::time::Instant::now(); let src = decode_for(&p, w, h).unwrap(); let t1 = t.elapsed();
+            let k = (w as f32 / src.width() as f32).max(h as f32 / src.height() as f32); let at = Transform::from_scale(k, k);
+            let mut o = Pixmap::new(w, h).unwrap();
+            let t = std::time::Instant::now(); o.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, at, None); let t2 = t.elapsed();
+            let t = std::time::Instant::now(); spread(&mut o, &src, at); let t3 = t.elapsed();
+            println!("{w}x{h} from {}x{}: read {t1:.0?}, one thread {t2:.0?}, spread {t3:.0?}", src.width(), src.height());
+        }
     }
 }

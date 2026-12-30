@@ -510,6 +510,24 @@ def tidy(t):
     t = str(t).replace(HOME, "~")
     u = os.path.basename(HOME)
     return re.sub(r"\b%s\b" % re.escape(u), "user", t) if len(u) > 2 else t
+def desktop_version():
+    """the desktop's own version: a crash can be its doing, and it's updated apart from Monolith"""
+    d = desktop()
+    if d in ("bedrock", "") or not d or not has("Hyprland" if d == "hyprland" else d): return ""
+    c, t = run(["Hyprland" if d == "hyprland" else d, "-v" if d == "mango" else "--version"])
+    m = re.search(r"v?\d+(\.\d+)+\S*", t or "")
+    return m.group(0) if c == 0 and m else ""
+def desktop_crashes():
+    """what the desktop and the shell left when they stopped, in the last two days: a desktop that
+    crashes at the login takes the shell with it, and the shell's log doesn't say why"""
+    out = []
+    if has("coredumpctl"):
+        c, t = run(["coredumpctl", "list", "--no-pager", "--no-legend", "--since", "-2days"])
+        out += [l for l in (t or "").splitlines() if re.search(r"/(monolith-bar|bedrock|niri|Hyprland|sway|mango|driftwm|umbriel|sddm\S*)\b", l)][-10:] if c == 0 else []
+    if has("journalctl"):
+        c, t = run(["journalctl", "--user", "--no-pager", "--since", "-2days", "-o", "short", "-g", "panicked at|segfault|dumped core|code=dumped"], 10)
+        out += [l[:300] for l in (t or "").splitlines() if not l.startswith("--")][-15:] if c == 0 else []
+    return out
 def report(res):
     o = ["Monolith doctor", ""]
     try: o.append("Monolith " + open(HERE + "/version.txt").read().strip())
@@ -517,7 +535,7 @@ def report(res):
     try: o.append("System   " + re.search(r'^PRETTY_NAME=["\']?([^"\'\n]*)', open("/etc/os-release").read(), re.M).group(1))
     except (OSError, AttributeError): o.append("System   " + sys.platform)
     o.append("Kernel   " + os.uname().release)
-    o.append("Desktop  " + (NAMES.get(desktop(), "") or "none"))
+    o.append("Desktop  " + ((NAMES.get(desktop(), "") or "none") + " " + desktop_version()).strip())
     if has("lspci"):
         c, t = run(["lspci"])
         o += ["Graphics " + l.split(": ", 1)[-1] for l in t.splitlines() if re.search("VGA|3D controller", l)]
@@ -531,6 +549,8 @@ def report(res):
     for f in ("session.log",):
         try: o += ["", "The end of " + f + ":"] + open(STATE + "/" + f, errors="replace").read().splitlines()[-25:]
         except OSError: pass
+    t = desktop_crashes()
+    if t: o += ["", "Programs that crashed in the last two days:"] + t
     return tidy("\n".join(o)) + "\n"
 
 def main():

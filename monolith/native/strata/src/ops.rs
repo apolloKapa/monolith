@@ -458,8 +458,35 @@ pub fn spawn(title: impl Into<String>, ctx: &egui::Context, work: impl FnOnce(&J
     job
 }
 
+thread_local! {
+    /// what the system called the last error put in words on this thread (0: none, or it was stopped)
+    static WHY: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+/// what a copy couldn't take along: how many can't be copied by anyone (pipes, sockets, devices),
+/// and, where it goes on past a file it can't read or write (`go_on`), what it said of each
+#[derive(Default)]
+struct Missed {
+    skipped: usize,
+    go_on: bool,
+    failed: Vec<String>,
+}
+/// the last error was that one thing's own (its rights, a name or a kind the drive there doesn't
+/// take, gone meanwhile), so the next may well work; a full or lost drive stops them all.
+/// `at`: where it was going
+fn its_own(at: &Path) -> bool {
+    matches!(WHY.get(), libc::EACCES | libc::EPERM | libc::ENOENT | libc::ENAMETOOLONG | libc::EINVAL | libc::EILSEQ | libc::ELOOP | libc::EFBIG | libc::EOPNOTSUPP | libc::ETXTBSY)
+        && at.parent().is_none_or(|p| std::fs::metadata(p).is_ok_and(|m| m.is_dir()))
+}
+/// …said at the end: the first, and how many more. `rest`: something was copied
+pub(crate) fn say_failed(failed: &[String], rest: bool) -> String {
+    let Some(first) = failed.first() else { return String::new() };
+    let what = if failed.len() == 1 { first.clone() } else { trf("{}. {} more like it", &[first, &(failed.len() - 1)]) };
+    if rest { trf("{}. The rest was copied", &[&what]) } else { what }
+}
+
 /// `what`: the whole sentence, "Couldn't read “{}”: {}" (the name, then why)
 fn say(e: std::io::Error, what: &str, path: &Path) -> String {
+    WHY.set(e.raw_os_error().unwrap_or(0));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned());
     let why = match e.kind() {
         std::io::ErrorKind::PermissionDenied => tr("you aren't allowed to").to_string(),
@@ -608,13 +635,28 @@ fn copy_file(src: &Path, dst: &Path, job: &Job) -> Result<Copied, String> {
             return Ok(());
         }
         buf.resize(CHUNK, 0u8);
+        // (a file with holes, a virtual computer's drive: they stay holes. Written out they took the
+        // room it says it has, and could fill the drive)
+        let holes = meta.blocks() * 512 < meta.len();
+        let mut hole = false;
         loop {
             job.check_stop()?;
             let n = from.read(&mut buf).map_err(|e| say(e, words!("Couldn't read “{}”: {}"), src))?;
             if n == 0 {
+                // (one at its very end: its last byte makes the file as long as it is)
+                if hole {
+                    use std::io::{Seek, SeekFrom};
+                    to.seek(SeekFrom::Current(-1)).and_then(|_| to.write_all(&[0])).map_err(|e| say(e, words!("Couldn't write “{}”: {}"), dst))?;
+                }
                 break;
             }
-            to.write_all(&buf[..n]).map_err(|e| say(e, words!("Couldn't write “{}”: {}"), dst))?;
+            hole = holes && buf[..n].iter().all(|b| *b == 0) && {
+                use std::io::{Seek, SeekFrom};
+                to.seek(SeekFrom::Current(n as i64)).is_ok()
+            };
+            if !hole {
+                to.write_all(&buf[..n]).map_err(|e| say(e, words!("Couldn't write “{}”: {}"), dst))?;
+            }
             job.done.fetch_add(n as u64, Ordering::Relaxed);
             let limit = job.limit.load(Ordering::Relaxed);
             if limit > 0 {
@@ -633,6 +675,7 @@ fn copy_file(src: &Path, dst: &Path, job: &Job) -> Result<Copied, String> {
     // (out of an archive looked into: its look-only copies' rights aren't the file's own; yours
     // to change once copied (#104))
     let own = if src.starts_with(crate::inside::root()) { 0o200 } else { 0 };
+    copy_marks(&from, &to);
     let _ = to.set_permissions(std::fs::Permissions::from_mode((meta.permissions().mode() & keep) | own));
     if let Ok(t) = meta.modified() {
         let _ = to.set_modified(t);
@@ -650,6 +693,30 @@ fn copy_file(src: &Path, dst: &Path, job: &Job) -> Result<Copied, String> {
     }
     Ok(Copied::of(&meta))
 }
+
+/// what other apps wrote on a file or a folder (Dolphin's tags, a comment, where it was downloaded
+/// from), to the copy: a move to another drive lost it. A drive that keeps none: left out
+#[cfg(target_os = "linux")]
+fn copy_marks(from: &std::fs::File, to: &std::fs::File) {
+    use std::os::fd::AsRawFd;
+    let (from, to) = (from.as_raw_fd(), to.as_raw_fd());
+    let mut names = vec![0u8; 1 << 16];
+    let n = unsafe { libc::flistxattr(from, names.as_mut_ptr().cast(), names.len()) };
+    if n <= 0 {
+        return;
+    }
+    let mut v = vec![0u8; 1 << 16];
+    for name in names[..n as usize].split_inclusive(|b| *b == 0).filter(|n| n.starts_with(b"user.")) {
+        let Ok(name) = std::ffi::CStr::from_bytes_with_nul(name) else { continue };
+        let n = unsafe { libc::fgetxattr(from, name.as_ptr(), v.as_mut_ptr().cast(), v.len()) };
+        if n >= 0 {
+            unsafe { libc::fsetxattr(to, name.as_ptr(), v.as_ptr().cast(), n as usize, 0) };
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn copy_marks(_: &std::fs::File, _: &std::fs::File) {}
 
 /// closed, and whether all of it was written
 fn close(f: std::fs::File) -> std::io::Result<()> {
@@ -688,11 +755,11 @@ struct Names {
 }
 
 impl Names {
-    fn place(&mut self, dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    fn place(&mut self, dir: &Path, name: &std::ffi::OsStr, folder: bool) -> PathBuf {
         let mut to = dir.join(name);
         let key = name.to_string_lossy().to_lowercase();
         if std::fs::symlink_metadata(&to).is_ok() && (self.ours || self.put.get(&key).is_some_and(|p| one_entry(p, &to))) {
-            to = util::unique_os(dir, name);
+            to = util::unique_of(dir, name, folder);
         }
         self.put.insert(key, to.clone());
         to
@@ -783,8 +850,14 @@ fn put_in(new: &Path, at: &Path) -> std::io::Result<()> {
 
 /// one thing copied, whatever it is (a link stays a link; a folder is gone through)
 fn copy_tree(src: &Path, dst: &Path, job: &Job) -> Result<(), String> {
-    let mut skipped = 0;
-    copy_counting(src, dst, job, &mut skipped, None)?;
+    let mut missed = Missed { go_on: true, ..Default::default() };
+    copy_counting(src, dst, job, &mut missed, None)?;
+    // (its own trouble, not the drive's: the next thing is copied all the same)
+    WHY.set(libc::EOPNOTSUPP);
+    if !missed.failed.is_empty() {
+        return Err(say_failed(&missed.failed, true));
+    }
+    let skipped = missed.skipped;
     if skipped > 0 && std::fs::symlink_metadata(dst).is_ok() {
         return Err(trf(if skipped == 1 { "All of “{}” was copied but {} thing that can't be (a pipe, a socket or a device)" } else { "All of “{}” was copied but {} things that can't be (pipes, sockets, devices)" }, &[&src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &skipped]));
     }
@@ -793,7 +866,8 @@ fn copy_tree(src: &Path, dst: &Path, job: &Job) -> Result<(), String> {
 
 /// …counting what can't be copied (pipes, sockets, devices): a move must not remove those (#82);
 /// and, for a move, writing down what was (`log`)
-fn copy_counting(src: &Path, dst: &Path, job: &Job, skipped: &mut usize, mut log: Option<&mut Log>) -> Result<(), String> {
+fn copy_counting(src: &Path, dst: &Path, job: &Job, missed: &mut Missed, mut log: Option<&mut Log>) -> Result<(), String> {
+    WHY.set(0);
     job.check_stop()?;
     let m = std::fs::symlink_metadata(src).map_err(|e| say(e, words!("Couldn't read “{}”: {}"), src))?;
     if m.file_type().is_symlink() {
@@ -828,13 +902,34 @@ fn copy_counting(src: &Path, dst: &Path, job: &Job, skipped: &mut usize, mut log
         let mut names = Names { ours: !joined, put: Default::default() };
         for e in std::fs::read_dir(src).map_err(|e| say(e, words!("Couldn't read “{}”: {}"), src))? {
             let e = e.map_err(|e| say(e, words!("Couldn't read “{}”: {}"), src))?;
-            copy_counting(&e.path(), &names.place(dst, &e.file_name()), job, skipped, log.as_deref_mut())?;
+            let to = names.place(dst, &e.file_name(), e.file_type().is_ok_and(|t| t.is_dir()));
+            let there = missed.go_on && std::fs::symlink_metadata(&to).is_ok();
+            if let Err(e) = copy_counting(&e.path(), &to, job, missed, log.as_deref_mut()) {
+                // (one file nobody may read, or a link onto a stick that has none: the rest was
+                // never copied)
+                if !missed.go_on || job.stopped() || !its_own(&to) {
+                    return Err(e);
+                }
+                // (a folder that couldn't be looked into: not left there empty, as if it were)
+                if !there {
+                    let _ = std::fs::remove_dir(&to);
+                }
+                missed.failed.push(e);
+                job.items_done.fetch_add(1, Ordering::Relaxed);
+            }
         }
         if let Some(l) = log {
             l.insert(src.to_path_buf(), Copied::of(&m));
         }
         if !joined {
             use std::os::unix::fs::PermissionsExt;
+            // (its date too, once everything is in it: each folder moved to another drive was from today)
+            if let (Ok(a), Ok(b)) = (std::fs::File::open(src), std::fs::File::open(dst)) {
+                copy_marks(&a, &b);
+                if let Ok(t) = m.modified() {
+                    let _ = b.set_modified(t);
+                }
+            }
             let own = if src.starts_with(crate::inside::root()) { 0o700 } else { 0 };
             let _ = std::fs::set_permissions(dst, std::fs::Permissions::from_mode(m.permissions().mode() | own));
         }
@@ -847,7 +942,7 @@ fn copy_counting(src: &Path, dst: &Path, job: &Job, skipped: &mut usize, mut log
         job.items_done.fetch_add(1, Ordering::Relaxed);
     } else {
         // (pipes, sockets and devices are not copied)
-        *skipped += 1;
+        missed.skipped += 1;
         job.items_done.fetch_add(1, Ordering::Relaxed);
     }
     Ok(())
@@ -1022,6 +1117,9 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
         let mut uncopied: Vec<String> = Vec::new();
         // (what a move left where it was: it changed while it was copied)
         let mut kept: Vec<String> = Vec::new();
+        // (a copy goes on past what it can't read or write: what it said of each, and what to try again)
+        let mut failed: Vec<String> = Vec::new();
+        let mut again: Vec<PathBuf> = Vec::new();
         let mut put: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
         // (the one it is on: what it didn't get to starts there, when it fails or is stopped)
         let mut at = 0;
@@ -1065,7 +1163,7 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                 if exists {
                     match if same_folder { Conflict::KeepBoth } else { policy } {
                         Conflict::Skip => continue,
-                        Conflict::KeepBoth => target = util::unique_os(&dest, name_os),
+                        Conflict::KeepBoth => target = util::unique_of(&dest, name_os, is_dir),
                         Conflict::Replace => {
                             // (a folder onto a folder: its things join the ones there)
                             merge = target.is_dir() && src.is_dir() && !std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
@@ -1101,11 +1199,13 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                     job.items_done.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
-                let mut skipped = 0;
+                // (what replaces something there: whole, or the old one stays)
+                let mut missed = Missed { go_on: !moving && replace_at.is_none(), ..Default::default() };
                 let mut log = Log::new();
                 // (wholly new there: what Undo may take back (#84))
                 let fresh = replace_at.is_none() && !merge;
-                if let Err(e) = copy_counting(src, &target, job, &mut skipped, moving.then_some(&mut log)) {
+                if let Err(e) = copy_counting(src, &target, job, &mut missed, moving.then_some(&mut log)) {
+                    let own = !moving && !job.stopped() && its_own(&target);
                     if replace_at.is_some() {
                         let _ = remove_any(&target);
                     } else if moving && fresh {
@@ -1116,10 +1216,22 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                     } else if fresh && std::fs::symlink_metadata(&target).is_ok() {
                         // (a folder stopped part way: what was made of it is listed, and Undo
                         // takes it back (#88))
-                        made.push(target.clone());
-                        new_ones.push(target);
+                        if !own || std::fs::remove_dir(&target).is_err() {
+                            made.push(target.clone());
+                            new_ones.push(target);
+                        }
+                    }
+                    if own {
+                        failed.push(e);
+                        again.push(src.clone());
+                        continue;
                     }
                     return Err(e);
+                }
+                let skipped = missed.skipped;
+                if !missed.failed.is_empty() {
+                    failed.append(&mut missed.failed);
+                    again.push(src.clone());
                 }
                 if let Some(at) = &replace_at {
                     // (nothing to put there: it can't be copied (#770))
@@ -1184,6 +1296,9 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                 made.push(target);
             }
             at = sources.len();
+            if !failed.is_empty() {
+                return Err(say_failed(&failed, !made.is_empty()));
+            }
             if let Some(first) = kept.first().filter(|_| uncopied.is_empty()) {
                 return Err(if kept.len() == 1 { first.clone() } else { trf("{}. {} more like it", &[&first, &(kept.len() - 1)]) });
             }
@@ -1207,7 +1322,8 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
             *job.undo.lock().unwrap() = Some(Undo::made(new_ones));
         }
         *job.made.lock().unwrap() = made;
-        *job.left.lock().unwrap() = sources[at.min(sources.len())..].to_vec();
+        again.extend_from_slice(&sources[at.min(sources.len())..]);
+        *job.left.lock().unwrap() = again;
         r
     });
     *job.what.lock().unwrap() = Some(What::new(what, &route.sources, Some(&route.dest)));
@@ -1226,16 +1342,22 @@ pub fn duplicate(ctx: &egui::Context, paths: Vec<PathBuf>) -> JobRef {
         job.items.store(files, Ordering::Relaxed);
         job.total.store(bytes, Ordering::Relaxed);
         let mut made = Vec::new();
+        let mut failed: Vec<String> = Vec::new();
         let r = (|| -> Result<(), String> {
             for src in &paths {
                 job.check_stop()?;
                 let (Some(dir), Some(name)) = (src.parent(), src.file_name()) else { continue };
-                let target = copy_name(dir, &name.to_string_lossy());
+                let target = copy_name(dir, &name.to_string_lossy(), util::is_folder(src));
                 job.note(&name.to_string_lossy());
                 if let Err(e) = copy_tree(src, &target, job) {
+                    let own = !job.stopped() && its_own(&target);
                     // (stopped part way: what was made of it can be taken back (#88))
-                    if std::fs::symlink_metadata(&target).is_ok() {
+                    if std::fs::symlink_metadata(&target).is_ok() && (!own || std::fs::remove_dir(&target).is_err()) {
                         made.push(target);
+                    }
+                    if own {
+                        failed.push(e);
+                        continue;
                     }
                     return Err(e);
                 }
@@ -1245,7 +1367,7 @@ pub fn duplicate(ctx: &egui::Context, paths: Vec<PathBuf>) -> JobRef {
                     return Err(trf("“{}” can't be copied (a pipe, a socket or a device)", &[&(name.to_string_lossy())]));
                 }
             }
-            Ok(())
+            if failed.is_empty() { Ok(()) } else { Err(say_failed(&failed, false)) }
         })();
         if !made.is_empty() {
             *job.undo.lock().unwrap() = Some(Undo::made(made.clone()));
@@ -1280,7 +1402,7 @@ pub fn make_links(sources: &[PathBuf], dest: &Path) -> (Vec<PathBuf>, Option<Str
 pub fn from_template(ctx: &egui::Context, template: PathBuf, dest: PathBuf) -> JobRef {
     let name = template.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     spawn(trf("Making “{}”", &[&name]), ctx, move |job| {
-        let at = util::unique(&dest, &name);
+        let at = util::unique_of(&dest, name.as_ref(), template.is_dir());
         let r = if template.is_dir() {
             job.total.store(total_size(std::slice::from_ref(&template), &job.cancel), Ordering::Relaxed);
             copy_tree(&template, &at, job)
@@ -1422,8 +1544,8 @@ pub fn set_rights(ctx: &egui::Context, paths: Vec<PathBuf>, files: u32, dirs: u3
 }
 
 /// a free name for a copy in `dir`
-pub fn copy_name(dir: &Path, name: &str) -> PathBuf {
-    let (stem, ext) = util::split_ext(name);
+pub fn copy_name(dir: &Path, name: &str, folder: bool) -> PathBuf {
+    let (stem, ext) = if folder { (name, "") } else { util::split_ext(name) };
     let dot = if ext.is_empty() { String::new() } else { format!(".{ext}") };
     for n in 1..10_000 {
         let tail = if n == 1 { format!(" ({}){dot}", tr("copy")) } else { format!(" ({}){dot}", trf("copy {}", &[&n])) };
@@ -1465,6 +1587,7 @@ pub fn delete(ctx: &egui::Context, paths: Vec<(PathBuf, Option<Same>)>) -> JobRe
         job.items.store(files, Ordering::Relaxed);
         job.total.store(files + folders, Ordering::Relaxed);
         let mut kept = Vec::new();
+        let mut failed: Vec<String> = Vec::new();
         for (p, was) in &paths {
             job.check_stop()?;
             let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1477,8 +1600,18 @@ pub fn delete(ctx: &egui::Context, paths: Vec<(PathBuf, Option<Same>)>) -> JobRe
                 kept.push(name);
                 continue;
             }
-            remove_counting(p, job)?;
+            // (one that can't be deleted: the others all the same, and it's said at the end)
+            if let Err(e) = remove_counting(p, job) {
+                if job.stopped() {
+                    return Err(e);
+                }
+                failed.push(e);
+                continue;
+            }
             job.gone.lock().unwrap().push(p.clone());
+        }
+        if !failed.is_empty() {
+            return Err(say_failed(&failed, false));
         }
         match kept.as_slice() {
             [] => Ok(()),
@@ -1528,7 +1661,7 @@ pub fn rename(from: &Path, new_name: &str) -> Result<PathBuf, String> {
 }
 
 pub fn new_folder(dir: &Path, name: &str) -> Result<PathBuf, String> {
-    let p = util::unique(dir, name);
+    let p = util::unique_folder(dir, name);
     std::fs::create_dir(&p).map_err(|e| say(e, words!("Couldn't make “{}”: {}"), &p))?;
     Ok(p)
 }
@@ -1682,7 +1815,7 @@ pub fn trash(ctx: &egui::Context, paths: Vec<PathBuf>) -> JobRef {
     spawn(if n == 1 { tr("Moving to the trash").to_string() } else { trf("Moving {} things to the trash", &[&n]) }, ctx, move |job| {
         job.total.store(n as u64, Ordering::Relaxed);
         let mut did = Vec::new();
-        let mut r = Ok(());
+        let mut failed: Vec<String> = Vec::new();
         for p in &paths {
             // (Pause holds it here, as it does a copy (#230))
             if job.check_stop().is_err() {
@@ -1691,14 +1824,13 @@ pub fn trash(ctx: &egui::Context, paths: Vec<PathBuf>) -> JobRef {
             if !went_along(p, &paths) {
                 match trash_one(p) {
                     Ok(x) => did.push(x),
-                    Err(e) => {
-                        r = Err(e);
-                        break;
-                    }
+                    // (one that can't go there: the others do)
+                    Err(e) => failed.push(e),
                 }
             }
             job.done.fetch_add(1, Ordering::Relaxed);
         }
+        let r = if failed.is_empty() { Ok(()) } else { Err(say_failed(&failed, false)) };
         if !did.is_empty() {
             *job.undo.lock().unwrap() = Some(Undo::Trashed(did.into_iter().map(Binned::of).collect()));
         }
@@ -1714,7 +1846,7 @@ pub fn trash_copies(ctx: &egui::Context, groups: Vec<(Vec<PathBuf>, std::collect
         job.total.store(n as u64, Ordering::Relaxed);
         let mut did = Vec::new();
         let mut kept = 0;
-        let mut r = Ok(());
+        let mut failed: Vec<String> = Vec::new();
         'all: for (files, ticked) in &groups {
             job.note(tr("Checking they are still the same"));
             // (Stop and Pause are heard inside a big file; a group stopped in the middle is left
@@ -1728,14 +1860,12 @@ pub fn trash_copies(ctx: &egui::Context, groups: Vec<(Vec<PathBuf>, std::collect
                 }
                 match trash_one(&p) {
                     Ok(x) => did.push(x),
-                    Err(e) => {
-                        r = Err(e);
-                        break 'all;
-                    }
+                    Err(e) => failed.push(e),
                 }
                 job.done.fetch_add(1, Ordering::Relaxed);
             }
         }
+        let mut r = if failed.is_empty() { Ok(()) } else { Err(say_failed(&failed, false)) };
         if !did.is_empty() {
             *job.undo.lock().unwrap() = Some(Undo::Trashed(did.into_iter().map(Binned::of).collect()));
         }
@@ -1871,12 +2001,21 @@ pub fn trash_list_counted() -> (Vec<Entry>, u64) {
 }
 
 /// out of the trash, back where it was (under another name if that one is taken by now)
-pub fn restore_one(file: &Path, info: &Path, origin: &Path) -> Result<PathBuf, String> {
+pub fn restore_one(file: &Path, info: &Path, origin: &Path, job: &Job) -> Result<PathBuf, String> {
     let parent = origin.parent().ok_or(tr("No folder"))?;
     std::fs::create_dir_all(parent).map_err(|e| say(e, words!("Couldn't make “{}”: {}"), parent))?;
     // (its name as its bytes are (#99))
-    let target = util::unique_os(parent, origin.file_name().ok_or(tr("No name"))?);
-    std::fs::rename(file, &target).map_err(|e| say(e, words!("Couldn't restore “{}”: {}"), origin))?;
+    let target = util::unique_of(parent, origin.file_name().ok_or(tr("No name"))?, util::is_folder(file));
+    if let Err(e) = std::fs::rename(file, &target) {
+        // (from another drive: KDE and others copy what they trash there into your own trash)
+        if e.raw_os_error() != Some(libc::EXDEV) {
+            return Err(say(e, words!("Couldn't restore “{}”: {}"), origin));
+        }
+        // (what changed in the trash meanwhile stays there, with its record)
+        if !move_by_copy(file, &target, job)?.is_empty() {
+            return Ok(target);
+        }
+    }
     let _ = std::fs::remove_file(info);
     Ok(target)
 }
@@ -1886,6 +2025,7 @@ pub fn restore(ctx: &egui::Context, items: Vec<Binned>) -> JobRef {
         job.total.store(items.len() as u64, Ordering::Relaxed);
         let mut made = Vec::new();
         let mut others = Vec::new();
+        let mut failed: Vec<String> = Vec::new();
         let r = (|| -> Result<(), String> {
             for b in &items {
                 job.check_stop()?;
@@ -1894,9 +2034,17 @@ pub fn restore(ctx: &egui::Context, items: Vec<Binned>) -> JobRef {
                 if b.still() == Some(false) {
                     others.push(b.origin.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
                 } else {
-                    made.push(restore_one(&b.file, &b.info, &b.origin)?);
+                    match restore_one(&b.file, &b.info, &b.origin, job) {
+                        Ok(p) => made.push(p),
+                        // (one that can't go back (its drive isn't there): the others do)
+                        Err(e) if !job.stopped() => failed.push(e),
+                        Err(e) => return Err(e),
+                    }
                 }
                 job.done.fetch_add(1, Ordering::Relaxed);
+            }
+            if !failed.is_empty() {
+                return Err(say_failed(&failed, false));
             }
             match others.len() {
                 0 => Ok(()),
@@ -1914,6 +2062,21 @@ pub fn restore(ctx: &egui::Context, items: Vec<Binned>) -> JobRef {
     })
 }
 
+/// the folders in a thing of yours made ones you may take things out of (no link followed)
+fn open_up(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(m) = std::fs::symlink_metadata(p) else { return };
+    if !m.is_dir() {
+        return;
+    }
+    if m.permissions().mode() & 0o700 != 0o700 {
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(m.permissions().mode() | 0o700));
+    }
+    for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+        open_up(&e.path());
+    }
+}
+
 /// things in the trash deleted for good: only the ones asked about, and each only while it is
 /// still the same thing (something put in the trash meanwhile, by another window, under the same
 /// name, is left) (#226)
@@ -1928,6 +2091,7 @@ pub fn purge(ctx: &egui::Context, items: Vec<(PathBuf, PathBuf, Option<Same>)>, 
         job.items.store(files, Ordering::Relaxed);
         job.total.store(files + folders, Ordering::Relaxed);
         let mut kept = 0;
+        let mut failed: Vec<String> = Vec::new();
         // (where each had been, read before its record goes: what was set on it there goes too (#972))
         let had_been: std::collections::HashMap<PathBuf, PathBuf> = trash_list().into_iter().filter_map(|e| Some((e.info?, e.origin?))).collect();
         for (file, info, was) in &items {
@@ -1942,11 +2106,27 @@ pub fn purge(ctx: &egui::Context, items: Vec<(PathBuf, PathBuf, Option<Same>)>, 
                 kept += 1;
                 continue;
             }
-            remove_counting(file, job)?;
+            let mut r = remove_counting(file, job);
+            // (a folder of yours nothing may be taken out of, as Go's downloads are: it could never
+            // leave the trash, and nothing after it did)
+            if r.is_err() && !job.stopped() && WHY.get() == libc::EACCES {
+                open_up(file);
+                r = remove_counting(file, job);
+            }
+            if let Err(e) = r {
+                if job.stopped() {
+                    return Err(e);
+                }
+                failed.push(e);
+                continue;
+            }
             let _ = std::fs::remove_file(info);
             if let Some(o) = had_been.get(info) {
                 job.gone.lock().unwrap().push(o.clone());
             }
+        }
+        if !failed.is_empty() {
+            return Err(say_failed(&failed, false));
         }
         if kept > 0 {
             return Err(if kept == 1 { tr("1 thing put in the trash after you were asked was kept").to_string() } else { trf("{} things put in the trash after you were asked were kept", &[&kept]) });
@@ -1966,8 +2146,9 @@ pub fn purge(ctx: &egui::Context, items: Vec<(PathBuf, PathBuf, Option<Same>)>, 
 /// given back. Stopped or failed, nothing is there under its name, so it can be tried again (#837)
 fn move_by_copy(from: &Path, to: &Path, job: &Job) -> Result<Vec<PathBuf>, String> {
     let part = part_name(to);
-    let (mut skipped, mut log) = (0, Log::new());
-    let r = copy_counting(from, &part, job, &mut skipped, Some(&mut log)).and_then(|_| {
+    let (mut missed, mut log) = (Missed::default(), Log::new());
+    let r = copy_counting(from, &part, job, &mut missed, Some(&mut log)).and_then(|_| {
+        let skipped = missed.skipped;
         if skipped > 0 {
             return Err(trf(if skipped == 1 { "“{}” has {} thing that can't go to another drive (a pipe, a socket or a device): not moved back" } else { "“{}” has {} things that can't go to another drive (pipes, sockets, devices): not moved back" }, &[&from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &skipped]));
         }
@@ -1992,15 +2173,26 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
             let mut made = Vec::new();
             let mut back = Vec::new();
             let mut kept: Vec<String> = Vec::new();
+            // (one that can't go back doesn't keep the others from it: this Undo is used up, and
+            // they'd have stayed where they are with nothing to take them back)
+            let mut failed: Vec<String> = Vec::new();
             let r = (|| {
                 for (now, was) in pairs.iter().rev() {
                     // (Stop stops it between things (#86))
                     job.check_stop()?;
                     if std::fs::symlink_metadata(was).is_ok() {
-                        return Err(trf("“{}” is there again: not moved back", &[&was.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()]));
+                        failed.push(trf("“{}” is there again: not moved back", &[&was.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()]));
+                        continue;
                     }
                     if std::fs::rename(now, was).is_err() {
-                        let left = move_by_copy(now, was, job)?;
+                        let left = match move_by_copy(now, was, job) {
+                            Ok(l) => l,
+                            Err(e) if job.stopped() => return Err(e),
+                            Err(e) => {
+                                failed.push(e);
+                                continue;
+                            }
+                        };
                         if !left.is_empty() {
                             made.push(was.clone());
                             let name = was.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -2010,6 +2202,9 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
                     }
                     made.push(was.clone());
                     back.push((was.clone(), now.clone()));
+                }
+                if !failed.is_empty() {
+                    return Err(say_failed(&failed, false));
                 }
                 kept.first().map_or(Ok(()), |k| Err(k.clone()))
             })();
@@ -2026,7 +2221,7 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
             let mut did = Vec::new();
             let mut left = Vec::new();
             let mut unsure = Vec::new();
-            let mut r = Ok(());
+            let mut failed: Vec<String> = Vec::new();
             for (p, was) in &items {
                 if job.check_stop().is_err() {
                     break;
@@ -2048,12 +2243,10 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
                 }
                 match trash_one(p) {
                     Ok(x) => did.push(x),
-                    Err(e) => {
-                        r = Err(e);
-                        break;
-                    }
+                    Err(e) => failed.push(e),
                 }
             }
+            let mut r = if failed.is_empty() { Ok(()) } else { Err(say_failed(&failed, false)) };
             if !did.is_empty() {
                 *job.undo.lock().unwrap() = Some(Undo::Trashed(did.into_iter().map(Binned::of).collect()));
             }
@@ -2070,20 +2263,29 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
             let mut back = Vec::new();
             let mut made = Vec::new();
             let mut beside = Vec::new();
+            let mut failed: Vec<String> = Vec::new();
             let r = (|| {
                 for Changed { now, was, made: print, old } in &items {
                     job.check_stop()?;
                     let name = now.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     // (another file may have that name in the trash by now (#835))
                     if old.still() != Some(true) {
-                        return Err(trf("The old “{}” isn't in the trash any more", &[&name]));
+                        failed.push(trf("The old “{}” isn't in the trash any more", &[&name]));
+                        continue;
                     }
                     let here = Print::of(now);
                     // (saved over since, by you or another app: that one is kept, and the earlier
                     // one put beside it; it went to the trash (#834). Gone: the earlier one just
                     // comes back)
                     if here.is_none() || here != *print {
-                        let at = restore_one(&old.file, &old.info, was)?;
+                        let at = match restore_one(&old.file, &old.info, was, job) {
+                            Ok(at) => at,
+                            Err(e) if job.stopped() => return Err(e),
+                            Err(e) => {
+                                failed.push(e);
+                                continue;
+                            }
+                        };
                         if here.is_some() {
                             beside.push((name, at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
                         }
@@ -2092,23 +2294,33 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
                     }
                     // (the changed one to the trash, the old one back in its place; the old one
                     // can't be put back: the changed one comes back out, never neither (#228))
-                    let (t2, r2, origin) = trash_one(now)?;
+                    let (t2, r2, origin) = match trash_one(now) {
+                        Ok(x) => x,
+                        Err(e) => {
+                            failed.push(e);
+                            continue;
+                        }
+                    };
                     // (of another kind, and something has its old name by now: that isn't written over)
                     let taken = was != now && std::fs::symlink_metadata(was).is_ok();
                     let put = if taken { Err(std::io::ErrorKind::AlreadyExists.into()) } else { std::fs::rename(&old.file, was) };
                     if let Err(e) = put {
                         let why = say(e, words!("Couldn't put “{}” back: {}"), now);
-                        return Err(match std::fs::rename(&t2, now) {
+                        failed.push(match std::fs::rename(&t2, now) {
                             Ok(()) => {
                                 let _ = std::fs::remove_file(&r2);
                                 why
                             }
                             Err(_) => trf("{}. Both are in the trash: the changed one as “{}”, the old one as “{}”", &[&why, &(t2.display()), &(old.file.display())]),
                         });
+                        continue;
                     }
                     let _ = std::fs::remove_file(&old.info);
                     back.push(Changed::moved(was.clone(), now.clone(), (t2, r2, origin)));
                     made.push(was.clone());
+                }
+                if !failed.is_empty() {
+                    return Err(say_failed(&failed, false));
                 }
                 match beside.first() {
                     None => Ok(()),
@@ -2532,10 +2744,10 @@ mod tests {
         std::fs::write(d.join("src/pipes/f.txt"), "f").unwrap();
         let fifo = std::ffi::CString::new(d.join("src/pipes/p").to_string_lossy().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
-        let mut skipped = 0;
+        let mut missed = Missed::default();
         let job = Job { id: 0, title: String::new(), done: AtomicU64::new(0), total: AtomicU64::new(0), cancel: AtomicBool::new(false), paused: AtomicBool::new(false), finished: AtomicBool::new(false), note: Mutex::new(String::new()), error: Mutex::new(None), made: Mutex::new(Vec::new()), joined: Mutex::new(Vec::new()), gone: Mutex::new(Vec::new()), undo: Mutex::new(None), replaced: Mutex::new(Vec::new()), said: Mutex::new(None), started: std::time::Instant::now(), held_ms: AtomicU64::new(0), route: Mutex::new(None), left: Mutex::new(Vec::new()), what: Mutex::new(None), unit: AtomicU8::new(0), items: AtomicU64::new(0), items_done: AtomicU64::new(0), pace: Mutex::new(crate::pace::Pace::default()), limit: AtomicU64::new(0) };
-        copy_counting(&d.join("src/pipes"), &d.join("dst/pipes"), &job, &mut skipped, None).unwrap();
-        assert_eq!(skipped, 1, "the pipe is counted, not quietly dropped");
+        copy_counting(&d.join("src/pipes"), &d.join("dst/pipes"), &job, &mut missed, None).unwrap();
+        assert_eq!(missed.skipped, 1, "the pipe is counted, not quietly dropped");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2572,6 +2784,90 @@ mod tests {
         assert!(e.contains("“pipe”") && e.contains("one in “in”"), "{e}");
         assert!(d.join("b/in/f.txt").exists() && d.join("b/z.txt").exists(), "the rest is copied");
         assert_eq!(*j.made.lock().unwrap(), [d.join("b/in"), d.join("b/z.txt")]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// one thing that can't be deleted, trashed or put back doesn't keep the others from it; and a
+    /// read-only folder in the trash can be emptied out of it
+    #[test]
+    fn the_others_go_on_when_one_cannot() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 { return; }
+        let d = scratch("others");
+        let ctx = egui::Context::default();
+        let lock = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        for p in ["shut", "free", "back"] { std::fs::create_dir_all(d.join(p)).unwrap(); }
+        for p in ["shut/1.txt", "free/2.txt", "free/3.txt", "back/4.txt", "back/5.txt"] { std::fs::write(d.join(p), p).unwrap(); }
+        lock(&d.join("shut"), 0o500);
+        // (to the trash)
+        let j = trash(&ctx, vec![d.join("shut/1.txt"), d.join("free/2.txt")]);
+        let e = wait(&j).expect("said");
+        assert!(e.contains("1.txt") && !d.join("free/2.txt").exists() && d.join("shut/1.txt").exists(), "{e}");
+        assert!(matches!(&*j.undo.lock().unwrap(), Some(Undo::Trashed(v)) if v.len() == 1), "the one that went can be taken back");
+        // (for good)
+        let ask = |p: &str| (d.join(p), Same::of(&d.join(p)));
+        let e = wait(&delete(&ctx, vec![ask("shut/1.txt"), ask("free/3.txt")])).expect("said");
+        assert!(e.contains("1.txt") && !d.join("free/3.txt").exists() && d.join("shut/1.txt").exists(), "{e}");
+        // (put back: the first one's folder can't be written to)
+        let v: Vec<Binned> = ["back/4.txt", "back/5.txt"].iter().map(|p| Binned::of(trash_one(&d.join(p)).unwrap())).collect();
+        let mut v = v;
+        v[0].origin = d.join("shut/4.txt");
+        let j = restore(&ctx, v);
+        let e = wait(&j).expect("said");
+        assert!(e.contains("4.txt") && d.join("back/5.txt").exists(), "{e}");
+        assert_eq!(*j.made.lock().unwrap(), [d.join("back/5.txt")]);
+        // (a move undone: the last one's old place is taken by now, the first goes back all the same)
+        for p in ["was", "now"] { std::fs::create_dir_all(d.join(p)).unwrap(); }
+        for p in ["now/a", "now/b", "was/b"] { std::fs::write(d.join(p), p).unwrap(); }
+        let j = undo(&ctx, Undo::Moved(["a", "b"].iter().map(|n| (d.join("now").join(n), d.join("was").join(n))).collect()));
+        let e = wait(&j).expect("said");
+        assert!(e.contains("“b”") && d.join("was/a").exists() && d.join("now/b").exists(), "{e}");
+        assert_eq!(std::fs::read_to_string(d.join("was/b")).unwrap(), "was/b", "never written over");
+        assert!(matches!(&*j.undo.lock().unwrap(), Some(Undo::Moved(v)) if v.len() == 1));
+        // (a read-only folder in the trash)
+        std::fs::create_dir_all(d.join("ro/in")).unwrap();
+        std::fs::write(d.join("ro/in/f"), "f").unwrap();
+        lock(&d.join("ro/in"), 0o500);
+        let (file, info, _) = trash_one(&d.join("ro")).unwrap();
+        assert_eq!(wait(&purge(&ctx, vec![(file.clone(), info.clone(), Same::of(&file))], 0)), None);
+        assert!(!file.exists() && !info.exists());
+        lock(&d.join("shut"), 0o755);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// one file that can't be read (or written) doesn't end the copy: everything else is copied, it's
+    /// said, and only that thing is there to try again. A move still leaves the whole thing where it was
+    #[test]
+    fn a_copy_goes_on_past_what_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 { return; }
+        let d = scratch("goon");
+        let ctx = egui::Context::default();
+        let lock = |p: &str, m: u32| std::fs::set_permissions(d.join(p), std::fs::Permissions::from_mode(m)).unwrap();
+        for p in ["a/album/in", "a/album/shut", "b", "c"] { std::fs::create_dir_all(d.join(p)).unwrap(); }
+        for p in ["a/album/1.txt", "a/album/2.txt", "a/album/3.txt", "a/album/in/4.txt", "a/album/shut/5.txt", "a/first.txt", "a/last.txt"] { std::fs::write(d.join(p), p).unwrap(); }
+        lock("a/album/2.txt", 0); lock("a/album/shut", 0); lock("a/first.txt", 0);
+        let srcs = vec![d.join("a/first.txt"), d.join("a/album"), d.join("a/last.txt")];
+        let j = transfer(&ctx, srcs.clone(), d.join("b"), Conflict::KeepBoth, false);
+        let e = wait(&j).expect("said");
+        assert!(e.contains("first.txt") && e.contains("2 more like it") && e.contains("The rest was copied"), "{e}");
+        for p in ["album/1.txt", "album/3.txt", "album/in/4.txt", "last.txt"] { assert!(d.join("b").join(p).exists(), "{p}"); }
+        assert!(!d.join("b/album/2.txt").exists() && !d.join("b/album/shut").exists() && !d.join("b/first.txt").exists(), "nothing half made");
+        assert_eq!(*j.left.lock().unwrap(), srcs[..2].to_vec(), "what to try again");
+        assert_eq!(*j.made.lock().unwrap(), [d.join("b/album"), d.join("b/last.txt")]);
+        // (only it: its own words, and no "the rest")
+        let e = wait(&transfer(&ctx, vec![d.join("a/first.txt")], d.join("c"), Conflict::KeepBoth, false)).expect("said");
+        assert!(!e.contains("The rest"), "{e}");
+        // (a copy beside it: the same)
+        let e = wait(&duplicate(&ctx, srcs.clone())).expect("said");
+        assert!(e.contains("first.txt") && d.join("a/last (copy).txt").exists() && d.join("a/album (copy)/3.txt").exists(), "{e}");
+        // (moved to another drive: nothing of the folder goes, as before)
+        if let Some(f) = far(&d, "goon") {
+            assert!(wait(&transfer(&ctx, vec![d.join("a/album")], f.clone(), Conflict::KeepBoth, true)).is_some());
+            assert!(!f.join("album").exists() && d.join("a/album/1.txt").exists());
+            let _ = std::fs::remove_dir_all(&f);
+        }
+        for (p, m) in [("a/album/2.txt", 0o644), ("a/album/shut", 0o755), ("a/first.txt", 0o644)] { lock(p, m); }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2657,6 +2953,99 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&far);
+    }
+
+    /// what goes with a file or a folder to another drive: a folder's date, a file's holes (a virtual
+    /// computer's drive that says it is 64 MB and takes 4 KB), what other apps wrote on it (tags)
+    #[test]
+    fn dates_holes_and_tags_go_along_to_another_drive() {
+        let d = scratch("along-dates");
+        let Some(o) = far(&d, "along") else { return };
+        let ctx = egui::Context::default();
+        std::fs::create_dir_all(d.join("f/in")).unwrap();
+        let disk = std::fs::File::create(d.join("f/in/disk.img")).unwrap();
+        disk.set_len(64 << 20).unwrap();
+        {
+            use std::os::unix::fs::FileExt;
+            disk.write_all_at(b"data", 40 << 20).unwrap();
+        }
+        let tagged = tag_file(&d.join("f/in/disk.img"), "user.xdg.tags", b"holiday") && tag_file(&d.join("f/in"), "user.xdg.comment", b"mine");
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+        for p in ["f/in", "f"] {
+            std::fs::File::open(d.join(p)).unwrap().set_modified(old).unwrap();
+        }
+        for (moving, name) in [(false, "a"), (true, "b")] {
+            std::fs::create_dir_all(o.join(name)).unwrap();
+            assert_eq!(wait(&transfer(&ctx, vec![d.join("f")], o.join(name), Conflict::KeepBoth, moving)), None);
+            let at = o.join(name).join("f");
+            for p in [at.clone(), at.join("in")] {
+                assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), old, "{p:?}");
+            }
+            let img = std::fs::read(at.join("in/disk.img")).unwrap();
+            assert_eq!(img.len(), 64 << 20);
+            assert_eq!(&img[40 << 20..(40 << 20) + 4], b"data");
+            assert!(img.iter().filter(|b| **b != 0).count() == 4);
+            assert!(std::fs::metadata(at.join("in/disk.img")).unwrap().blocks() * 512 < 4 << 20, "its holes were filled");
+            if tagged {
+                assert_eq!(tag_of(&at.join("in/disk.img"), "user.xdg.tags").as_deref(), Some(&b"holiday"[..]));
+                assert_eq!(tag_of(&at.join("in"), "user.xdg.comment").as_deref(), Some(&b"mine"[..]));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&o);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn tag_file(p: &Path, k: &str, v: &[u8]) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let (p, k) = (std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap(), std::ffi::CString::new(k).unwrap());
+        unsafe { libc::setxattr(p.as_ptr(), k.as_ptr(), v.as_ptr().cast(), v.len(), 0) == 0 }
+    }
+    #[cfg(target_os = "linux")]
+    fn tag_of(p: &Path, k: &str) -> Option<Vec<u8>> {
+        use std::os::unix::ffi::OsStrExt;
+        let (p, k) = (std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap(), std::ffi::CString::new(k).unwrap());
+        let mut b = vec![0u8; 256];
+        let n = unsafe { libc::getxattr(p.as_ptr(), k.as_ptr(), b.as_mut_ptr().cast(), b.len()) };
+        (n >= 0).then(|| { b.truncate(n as usize); b })
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn tag_file(_: &Path, _: &str, _: &[u8]) -> bool { false }
+    #[cfg(not(target_os = "linux"))]
+    fn tag_of(_: &Path, _: &str) -> Option<Vec<u8>> { None }
+
+    /// a folder's name has no ending: its number, or "(copy)", goes at its end
+    #[test]
+    fn a_folder_with_a_dot_in_its_name_is_numbered_at_its_end() {
+        let d = scratch("dots");
+        let ctx = egui::Context::default();
+        for p in ["app-8.2.7", "to/app-8.2.7"] {
+            std::fs::create_dir_all(d.join(p)).unwrap();
+        }
+        std::fs::write(d.join("app-8.2.7/notes.txt"), "n").unwrap();
+        assert_eq!(wait(&transfer(&ctx, vec![d.join("app-8.2.7")], d.join("to"), Conflict::KeepBoth, false)), None);
+        assert!(d.join("to/app-8.2.7 (1)/notes.txt").exists());
+        assert_eq!(wait(&duplicate(&ctx, vec![d.join("app-8.2.7"), d.join("app-8.2.7/notes.txt")])), None);
+        assert!(d.join("app-8.2.7 (copy)/notes.txt").exists() && d.join("app-8.2.7/notes (copy).txt").exists());
+        assert_eq!(new_folder(&d, "app-8.2.7").unwrap(), d.join("app-8.2.7 (1)"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// in your trash from another drive (KDE and others copy it there): it goes back all the same
+    #[test]
+    fn put_back_onto_another_drive() {
+        let d = scratch("back");
+        let ctx = egui::Context::default();
+        let Some(o) = far(&d, "back") else { return };
+        std::fs::create_dir_all(d.join("trash/album")).unwrap();
+        std::fs::write(d.join("trash/album/a.txt"), "a").unwrap();
+        std::fs::write(d.join("trash/album.trashinfo"), "[Trash Info]\nPath=/x\nDeletionDate=2026-12-01T10:00:00\n").unwrap();
+        let j = restore(&ctx, vec![Binned::of((d.join("trash/album"), d.join("trash/album.trashinfo"), o.join("pictures/album")))]);
+        assert_eq!(wait(&j), None);
+        assert_eq!(std::fs::read_to_string(o.join("pictures/album/a.txt")).unwrap(), "a");
+        assert!(!d.join("trash/album").exists() && !d.join("trash/album.trashinfo").exists());
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&o);
     }
 
     /// a move back from another drive stopped in the middle leaves nothing under the old name, and

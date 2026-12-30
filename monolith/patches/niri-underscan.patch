@@ -1,21 +1,18 @@
---- a/src/backend/tty.rs	2026-04-25 14:19:21.000000000 +0300
-+++ b/src/backend/tty.rs	2026-11-22 17:38:09.094473510 +0200
-@@ -1308,6 +1308,12 @@
-                 Err(err) => debug!("couldn't reset HDR properties: {err:?}"),
-             }
+diff --git a/src/backend/tty.rs b/src/backend/tty.rs
+index 5368c7e..5b3bbda 100644
+--- a/src/backend/tty.rs
++++ b/src/backend/tty.rs
+@@ -1320,2 +1320,9 @@ impl Tty {
  
-+            // HDMI scaling (Monolith patch)
-+            match set_underscan(&props, &connector_name) {
-+                Ok(()) => (),
-+                Err(err) => debug!("couldn't set underscan: {err:?}"),
++        // HDMI scaling (Monolith patch; on its own here, so it fits niri 26.04 and 26.12)
++        if let Ok(props) = ConnectorProperties::try_new(&device.drm, connector.handle()) {
++            if let Err(err) = set_underscan(&props, &connector_name) {
++                debug!("couldn't set underscan: {err:?}");
 +            }
++        }
 +
-             match get_panel_orientation(&props) {
-                 Ok(x) => orientation = Some(x),
-                 Err(err) => {
-@@ -3293,6 +3299,69 @@
-     Ok(())
- }
+         let mut gamma_props = GammaProps::new(&device.drm, crtc)
+@@ -3295,2 +3302,65 @@ fn reset_hdr(props: &ConnectorProperties) -> anyhow::Result<()> {
  
 +// HDMI scaling (underscan) for TVs that cut the edges off (overscan): the borders the GPU puts
 +// around the picture, per connector, from $XDG_CONFIG_HOME/aquamarine/underscan, one line each:
@@ -81,5 +78,3 @@
 +}
 +
  fn is_vrr_capable(device: &DrmDevice, connector: connector::Handle) -> Option<bool> {
-     let (_, info, value) = find_drm_property(device, connector, "vrr_capable")?;
-     info.value_type().convert_value(value).as_boolean()

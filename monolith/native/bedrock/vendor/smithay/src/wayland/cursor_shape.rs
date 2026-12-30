@@ -292,7 +292,7 @@ where
                             .handle
                             .inner
                             .lock()
-                            .unwrap()
+                            .unwrap_or_else(|e| e.into_inner())
                             .focus
                             .as_ref()
                             .map(|focus| focus.same_client_as(&tablet.id()))

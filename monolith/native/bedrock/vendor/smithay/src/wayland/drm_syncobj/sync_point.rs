@@ -23,7 +23,7 @@ pub(super) struct DrmTimelineInner {
 
 impl DrmTimelineInner {
     pub(super) fn update_device(&self, device: &DrmDeviceFd) -> io::Result<()> {
-        let mut ctx = self.dev_ctx.lock().unwrap();
+        let mut ctx = self.dev_ctx.lock().unwrap_or_else(|e| e.into_inner());
         let mut new = DrmTimelineDeviceSpecific::import(self.timeline_fd.as_fd(), device)?;
         for (point, eventfd) in ctx
             .event_fds
@@ -38,7 +38,7 @@ impl DrmTimelineInner {
     }
 
     pub(super) fn invalidate(&self) {
-        self.dev_ctx.lock().unwrap().invalidate()
+        self.dev_ctx.lock().unwrap_or_else(|e| e.into_inner()).invalidate()
     }
 }
 
@@ -93,7 +93,7 @@ impl DrmTimeline {
 
     /// Query the last signalled timeline point
     pub fn query_signalled_point(&self) -> io::Result<u64> {
-        let ctx = self.0.dev_ctx.lock().unwrap();
+        let ctx = self.0.dev_ctx.lock().unwrap_or_else(|e| e.into_inner());
         let device = ctx
             .device
             .upgrade()
@@ -119,7 +119,7 @@ impl DrmSyncPoint {
             0,
             rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK,
         )?;
-        let mut ctx = self.timeline.0.dev_ctx.lock().unwrap();
+        let mut ctx = self.timeline.0.dev_ctx.lock().unwrap_or_else(|e| e.into_inner());
         ctx.device
             .upgrade()
             .ok_or::<io::Error>(io::ErrorKind::InvalidInput.into())?
@@ -133,7 +133,7 @@ impl DrmSyncPoint {
 
     /// Signal the sync point.
     pub fn signal(&self) -> io::Result<()> {
-        let ctx = self.timeline.0.dev_ctx.lock().unwrap();
+        let ctx = self.timeline.0.dev_ctx.lock().unwrap_or_else(|e| e.into_inner());
         ctx.device
             .upgrade()
             .ok_or::<io::Error>(io::ErrorKind::InvalidInput.into())?
@@ -142,7 +142,7 @@ impl DrmSyncPoint {
 
     /// Wait for sync point.
     pub fn wait(&self, timeout_nsec: i64) -> io::Result<()> {
-        let ctx = self.timeline.0.dev_ctx.lock().unwrap();
+        let ctx = self.timeline.0.dev_ctx.lock().unwrap_or_else(|e| e.into_inner());
         ctx.device
             .upgrade()
             .ok_or::<io::Error>(io::ErrorKind::InvalidInput.into())?
@@ -152,7 +152,7 @@ impl DrmSyncPoint {
 
     /// Export DRM sync file for sync point.
     pub fn export_sync_file(&self) -> io::Result<OwnedFd> {
-        let ctx = self.timeline.0.dev_ctx.lock().unwrap();
+        let ctx = self.timeline.0.dev_ctx.lock().unwrap_or_else(|e| e.into_inner());
         let Some(device) = ctx.device.upgrade() else {
             return Err(io::ErrorKind::InvalidInput.into());
         };

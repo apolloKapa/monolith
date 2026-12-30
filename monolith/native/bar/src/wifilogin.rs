@@ -349,6 +349,11 @@ const OUT: &str = "\u{2}";
 fn joined(l: &Login, pw: Option<&str>, dev: &str) -> Result<(), String> {
     let gone = |_| format!("{OUT}NetworkManager didn't answer.");
     let conn = zbus::blocking::connection::Builder::system().and_then(|b| b.method_timeout(Duration::from_secs(20)).build()).map_err(gone)?;
+    // (closed on every way out: one that was refused left both listeners below, and the connection,
+    // behind it for good)
+    struct Closed(zbus::blocking::Connection);
+    impl Drop for Closed { fn drop(&mut self) { let _ = self.0.clone().close(); } }
+    let _closed = Closed(conn.clone());
     let nm = crate::bus::proxy(&conn, NM, "/org/freedesktop/NetworkManager".into(), NM).ok_or_else(|| gone(zbus::Error::InvalidReply))?;
     let refused = |e: zbus::Error| {
         let t = match &e { zbus::Error::MethodError(_, Some(t), _) => t.clone(), _ => e.to_string() };
@@ -379,7 +384,17 @@ fn joined(l: &Login, pw: Option<&str>, dev: &str) -> Result<(), String> {
         }
         let root = zbus::zvariant::ObjectPath::try_from("/").map_err(|e| e.to_string())?;
         let p = zbus::zvariant::ObjectPath::try_from(path).map_err(|e| e.to_string())?;
-        let a: zbus::zvariant::OwnedObjectPath = nm.call("ActivateConnection", &(p, &card, root)).map_err(refused)?;
+        let a: zbus::zvariant::OwnedObjectPath = match nm.call("ActivateConnection", &(p, &card, root)) {
+            Ok(a) => a,
+            // (refused after the new login was saved: the saved one as it was)
+            Err(e) => {
+                if let Some((path, all, _)) = before {
+                    let c = crate::bus::proxy(&conn, NM, path, "org.freedesktop.NetworkManager.Settings.Connection");
+                    let _ = c.map(|c| c.call_method("Update2", &(all, 1u32, HashMap::<&str, Value>::new())));
+                }
+                return Err(refused(e));
+            }
+        };
         (None, a.to_string())
     } else {
         let login = section(l, pw.unwrap_or(""), None).map_err(|e| format!("{NEW}{e}"))?;
@@ -421,7 +436,6 @@ fn joined(l: &Login, pw: Option<&str>, dev: &str) -> Result<(), String> {
         } else if added.is_none() { if let Ok(a) = zbus::zvariant::ObjectPath::try_from(running.clone()) { let _ = nm.call_method("DeactivateConnection", &(a,)); } }
         if let Some(c) = added.and_then(|p| crate::bus::proxy(&conn, NM, p, "org.freedesktop.NetworkManager.Settings.Connection")) { let _ = c.call_method("Delete", &()); }
     }
-    let _ = conn.close();
     if told { eprintln!("wifi login: ok {ok} after {:.1} s: {heard:?}", start.elapsed().as_secs_f32()); }
     if ok { forget(&l.ssid); return Ok(()); }
     let w = why(&heard, l, late);

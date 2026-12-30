@@ -14,10 +14,13 @@ pub(crate) fn prepare_x11_sockets(
 ) -> Result<(X11Lock, Vec<UnixStream>), std::io::Error> {
     match display {
         Some(d) => {
-            if let Ok(lock) = X11Lock::grab(d) {
+            if let Ok(mut lock) = X11Lock::grab(d) {
                 // we got a lockfile, try and create the socket
                 match open_x11_sockets_for_display(d, open_abstract_socket) {
-                    Ok(sockets) => return Ok((lock, sockets)),
+                    Ok(sockets) => {
+                        lock.socket = true;
+                        return Ok((lock, sockets));
+                    }
                     Err(err) => return Err(std::io::Error::from(err)),
                 };
             }
@@ -25,10 +28,13 @@ pub(crate) fn prepare_x11_sockets(
         None => {
             for d in 0..33 {
                 // if fails, try the next one
-                if let Ok(lock) = X11Lock::grab(d) {
+                if let Ok(mut lock) = X11Lock::grab(d) {
                     // we got a lockfile, try and create the socket
                     match open_x11_sockets_for_display(d, open_abstract_socket) {
-                        Ok(sockets) => return Ok((lock, sockets)),
+                        Ok(sockets) => {
+                            lock.socket = true;
+                            return Ok((lock, sockets));
+                        }
                         Err(err) => warn!(display = d, "Failed to create sockets: {}", err),
                     }
                 }
@@ -47,6 +53,10 @@ pub(crate) fn prepare_x11_sockets(
 #[derive(Debug)]
 pub(crate) struct X11Lock {
     display: u32,
+    /// Bedrock: the socket of this number is ours too. Without it only the lock file is: a number
+    /// whose socket another X server has (one that keeps no lock file, as a login screen's can)
+    /// had that server's socket deleted when the number was let go, and before it was tried
+    socket: bool,
 }
 
 impl X11Lock {
@@ -73,7 +83,7 @@ impl X11Lock {
                 } else {
                     debug!(display = number, "X11 lock acquired");
                     // we got the lockfile and wrote our pid to it, all is good
-                    Ok(X11Lock { display: number })
+                    Ok(X11Lock { display: number, socket: false })
                 }
             }
             Err(_) => {
@@ -124,7 +134,9 @@ impl Drop for X11Lock {
     fn drop(&mut self) {
         info!("Cleaning up X11 lock.");
         // Cleanup all the X11 files
-        if let Err(e) = ::std::fs::remove_file(format!("/tmp/.X11-unix/X{}", self.display)) {
+        if !self.socket {
+            // (never ours)
+        } else if let Err(e) = ::std::fs::remove_file(format!("/tmp/.X11-unix/X{}", self.display)) {
             warn!(error = ?e, "Failed to remove X11 socket");
         }
         if let Err(e) = ::std::fs::remove_file(format!("/tmp/.X{}-lock", self.display)) {
@@ -142,6 +154,10 @@ fn open_x11_sockets_for_display(
     open_abstract_socket: bool,
 ) -> rustix::io::Result<Vec<UnixStream>> {
     let path = format!("/tmp/.X11-unix/X{}", display);
+    // (Bedrock: one a server answers on is in use, whatever the lock file said)
+    if UnixStream::connect(&path).is_ok() {
+        return Err(Errno::ADDRINUSE);
+    }
     let _ = ::std::fs::remove_file(&path);
     // We know this path is not too long, these unwrap cannot fail
     let fs_addr = SocketAddrUnix::new(path.as_bytes()).unwrap();
@@ -162,6 +178,10 @@ fn open_x11_sockets_for_display(
     _open_abstract_socket: bool,
 ) -> rustix::io::Result<Vec<UnixStream>> {
     let path = format!("/tmp/.X11-unix/X{}", display);
+    // (Bedrock: one a server answers on is in use, whatever the lock file said)
+    if UnixStream::connect(&path).is_ok() {
+        return Err(Errno::ADDRINUSE);
+    }
     let _ = ::std::fs::remove_file(&path);
     // We know this path is not too long, these unwrap cannot fail
     let fs_addr = SocketAddrUnix::new(path.as_bytes()).unwrap();

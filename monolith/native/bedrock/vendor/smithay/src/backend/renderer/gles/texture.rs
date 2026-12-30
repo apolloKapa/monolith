@@ -36,6 +36,7 @@ impl GlesTexture {
             y_inverted: false,
             size,
             egl_images: None,
+            egl_display: None,
             destruction_callback_sender: renderer.destruction_callback_sender.clone(),
         }))
     }
@@ -85,12 +86,12 @@ unsafe fn wait_for_syncpoint(sync: &mut Option<ffi::types::GLsync>, gl: &Gles2) 
 impl TextureSync {
     pub(super) fn wait_for_upload(&self, gl: &Gles2) {
         unsafe {
-            wait_for_syncpoint(&mut self.write_sync.lock().unwrap(), gl);
+            wait_for_syncpoint(&mut self.write_sync.lock().unwrap_or_else(|e| e.into_inner()), gl);
         }
     }
 
     pub(super) fn update_read(&self, gl: &Gles2) {
-        let mut read_sync = self.read_sync.lock().unwrap();
+        let mut read_sync = self.read_sync.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = read_sync.take() {
             unsafe {
                 gl.WaitSync(old, 0, ffi::TIMEOUT_IGNORED);
@@ -102,13 +103,13 @@ impl TextureSync {
 
     pub(super) fn wait_for_all(&mut self, gl: &Gles2) {
         unsafe {
-            wait_for_syncpoint(self.read_sync.get_mut().unwrap(), gl);
-            wait_for_syncpoint(self.write_sync.get_mut().unwrap(), gl);
+            wait_for_syncpoint(self.read_sync.get_mut().unwrap_or_else(|e| e.into_inner()), gl);
+            wait_for_syncpoint(self.write_sync.get_mut().unwrap_or_else(|e| e.into_inner()), gl);
         }
     }
 
     pub(super) fn update_write(&mut self, gl: &Gles2) {
-        let write_sync = self.write_sync.get_mut().unwrap();
+        let write_sync = self.write_sync.get_mut().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = write_sync.take() {
             unsafe {
                 gl.WaitSync(old, 0, ffi::TIMEOUT_IGNORED);
@@ -130,6 +131,8 @@ pub(super) struct GlesTextureInternal {
     pub(super) y_inverted: bool,
     pub(super) size: Size<i32, BufferCoord>,
     pub(super) egl_images: Option<Vec<EGLImage>>,
+    /// Bedrock: whose those are, to give them back when the renderer is gone before the texture
+    pub(super) egl_display: Option<Arc<crate::backend::egl::display::EGLDisplayHandle>>,
     pub(super) destruction_callback_sender: Sender<CleanupResource>,
 }
 unsafe impl Send for GlesTextureInternal {}
@@ -140,22 +143,29 @@ impl Drop for GlesTextureInternal {
         let _ = self
             .destruction_callback_sender
             .send(CleanupResource::Texture(self.texture));
-        let mut sync = self.sync.write().unwrap();
-        if let Some(sync) = sync.read_sync.get_mut().unwrap().take() {
+        let mut sync = self.sync.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(sync) = sync.read_sync.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = self
                 .destruction_callback_sender
                 .send(CleanupResource::Sync(sync as *const _));
         }
-        if let Some(sync) = sync.write_sync.get_mut().unwrap().take() {
+        if let Some(sync) = sync.write_sync.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = self
                 .destruction_callback_sender
                 .send(CleanupResource::Sync(sync as *const _));
         }
         if let Some(images) = self.egl_images.take() {
             for image in images {
-                let _ = self
+                let sent = self
                     .destruction_callback_sender
                     .send(CleanupResource::EGLImage(image));
+                // (Bedrock: the renderer was made anew: its textures went with it, but an image is
+                // the display's, and held the app's picture in the card's memory for good)
+                if let (Err(_), Some(display)) = (sent, self.egl_display.as_ref()) {
+                    unsafe {
+                        crate::backend::egl::ffi::egl::DestroyImageKHR(***display, image);
+                    }
+                }
             }
         }
     }
@@ -189,6 +199,8 @@ pub struct GlesMapping {
     pub(super) layout: ffi::types::GLenum,
     pub(super) has_alpha: bool,
     pub(super) size: Size<i32, BufferCoord>,
+    /// Bedrock: whose it is
+    pub(super) context: ContextId<GlesTexture>,
     pub(super) mapping: AtomicPtr<std::ffi::c_void>,
     pub(super) destruction_callback_sender: Sender<CleanupResource>,
 }

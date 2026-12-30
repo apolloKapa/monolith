@@ -327,9 +327,13 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                                     }
                                 }
                             }
-                            while let Some(nl) = buf.iter().position(|b| *b == b'\n') {
-                                let line: Vec<u8> = buf.drain(..=nl).collect();
-                                let text = String::from_utf8_lossy(&line).trim().to_string();
+                            // (the whole lines taken out in one go: taken one by one, each moved all the
+                            // rest of the buffer up, and a megabyte of very short lines held the desktop
+                            // up for minutes)
+                            let whole = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+                            let lines: Vec<u8> = buf.drain(..whole).collect();
+                            for line in lines.split_inclusive(|b| *b == b'\n') {
+                                let text = String::from_utf8_lossy(line).trim().to_string();
                                 if text.is_empty() {
                                     continue;
                                 }
@@ -434,6 +438,7 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
 }
 
 fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, String> {
+    let _slow = crate::slow::span("a request over IPC");
     match req["cmd"].as_str().unwrap_or("") {
         "outputs" => Ok(state.ipc_outputs()),
         // (the screens showing another's picture: {"DP-2": "DP-1"})

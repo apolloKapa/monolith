@@ -735,6 +735,55 @@ pub fn paint_shape(out: &mut [u8], bw: u32, bh: u32, k: f32, w: f32, h: f32, r: 
     }
 }
 
+/// A box's soft shadow a logical px a pixel, cut out exactly along the box as it's drawn (`sn`: its
+/// corners eased into the sides, draw::smooth_corner; `chamfer`: the style cuts one corner, this big). At a
+/// quarter of the size and stretched the hole ended two or three px off the box, and it was cut
+/// round where the box's corners reach further: a pale line round every menu on a light
+/// wallpaper, widest at its corners. Only the corners are worked out a pixel at a time: along
+/// the sides every pixel is the one beside it
+#[allow(clippy::too_many_arguments)]
+fn paint_box(out: &mut [u8], bw: u32, bh: u32, w: f32, h: f32, r: f32, p: f32, l: &Look, alpha: f32, chamfer: Option<f32>, sn: (f32, f32)) {
+    let _t = crate::prof::Part::new(&crate::prof::SHADOW_NS);
+    let (gw, gh) = (bw as usize, bh as usize);
+    let (hx, hy) = (w / 2.0, h / 2.0);
+    let r = r.min(hx).min(hy).max(0.0);
+    let sigma = (l.blur / 2.0).max(0.5);
+    let a = (l.alpha * alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let ((mx, my), (ox, oy)) = ((p + hx, p + hy), (p + hx - l.dx, p + hy - l.dy));
+    let lut: Vec<[u8; 4]> = (0..256u32).map(|v| [(l.rgb.2 as u32 * v / 255) as u8, (l.rgb.1 as u32 * v / 255) as u8, (l.rgb.0 as u32 * v / 255) as u8, v as u8]).collect();
+    let at = |x: usize, y: usize| -> [u8; 4] {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        let outside = (crate::draw::box_sdf(px, py, ox, oy, hx, hy, chamfer.unwrap_or(r), chamfer.is_some(), sn) + 0.5).clamp(0.0, 1.0);
+        if outside <= 0.0 { return [0; 4]; }
+        let (qx, qy) = ((px - mx).abs() - (hx - r), (py - my).abs() - (hy - r));
+        let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+        lut[(a * cdf(-d / sigma) * outside * 255.0).round() as usize]
+    };
+    // (where a side is straight for both boxes, the one that casts and the one cut out: from
+    // `reach` past the corner. Nothing straight on a small box: all of it by the pixel)
+    let straight = |n: usize, len: f32, off: f32| -> (usize, usize) {
+        let reach = r.max(sn.0).max(chamfer.unwrap_or(0.0)) + off.abs() + 2.0;
+        let (from, to) = ((p + reach).ceil() as usize, (p + len - reach).floor().max(0.0) as usize);
+        if from < to.min(n) { (from, to.min(n)) } else { (n, n) }
+    };
+    let ((x0, x1), (y0, y1)) = (straight(gw, w, l.dx), straight(gh, h, l.dy));
+    let row_at = |y: usize, row: &mut [u8]| {
+        for x in (0..x0).chain(x1..gw) { row[x * 4..x * 4 + 4].copy_from_slice(&at(x, y)); }
+        if x0 < x1 { let c = at(x0, y); for px in row[x0 * 4..x1 * 4].chunks_exact_mut(4) { px.copy_from_slice(&c); } }
+    };
+    let line = gw * 4;
+    for y in (0..(y0 + 1).min(gh)).chain(y1.max(y0 + 1)..gh) { row_at(y, &mut out[y * line..(y + 1) * line]); }
+    for y in y0 + 1..y1.max(y0 + 1).min(gh) { out.copy_within(y0 * line..(y0 + 1) * line, y * line); }
+}
+
+/// the four strips round what's always clear in a box's shadow (`reach`: how far its corners go along
+/// the sides). None: the box is too small to leave any out
+fn ring(bw: i32, bh: i32, p: f32, (w, h): (f32, f32), (dx, dy): (f32, f32), reach: f32) -> Option<[(i32, i32, i32, i32); 4]> {
+    let (x0, x1) = ((p - dx + 1.0).ceil() as i32, (p - dx + w - 1.0).floor() as i32);
+    let (y0, y1) = ((p - dy + reach + 1.0).ceil() as i32, (p - dy + h - reach - 1.0).floor() as i32);
+    (x0 > 0 && y0 > 0 && x1 > x0 && y1 > y0 && x1 < bw && y1 < bh).then_some([(0, 0, bw, y0), (0, y1, bw, bh - y1), (0, y0, x0, y1 - y0), (x1, y0, bw - x1, y1 - y0)])
+}
+
 /// the look with the shell's colours (they're stored with red and blue swapped: draw::c)
 pub fn look_in(colors: &crate::palette::Colors) -> Option<Look> {
     let un = |c: tiny_skia::Color| ((c.blue() * 255.0).round() as u8, (c.green() * 255.0).round() as u8, (c.red() * 255.0).round() as u8);
@@ -809,6 +858,36 @@ pub fn frame_skirt(sh: &mut Shadow, at: (i32, i32), dest: (i32, i32), sc: i32, k
     sh.surface.commit();
 }
 
+/// from and to along the edge, the curve's size at each end, and how far it leans for each step out
+pub type LeftAt = (f32, f32, (f32, f32, f32));
+thread_local! { static LEFT_OPEN: std::cell::RefCell<Vec<LeftAt>> = const { std::cell::RefCell::new(Vec::new()) }; }
+/// where the shadow drawn next is left out: from and to along what casts it (logical), each end a
+/// curve this wide. Until the guard goes
+pub fn left_open(o: Vec<LeftAt>) -> LeftOpen { LEFT_OPEN.with(|c| *c.borrow_mut() = o); LeftOpen }
+pub struct LeftOpen;
+impl Drop for LeftOpen { fn drop(&mut self) { LEFT_OPEN.with(|c| c.borrow_mut().clear()); } }
+/// a picture of a shadow (`bw` cells wide, `k` logical px each, its corner at `at` from what casts
+/// it) with those left out: past the edge at `y`, going down or up from it
+fn leave_open(px: &mut [u8], bw: u32, bh: u32, k: f32, at: (f32, f32), y: f32, up: bool, open: &[LeftAt]) {
+    for &(a, b, (el, er, lean)) in open {
+        // (leaning, it reaches past its opening, further the deeper: as far as the picture goes)
+        let far = lean * bh as f32 * k;
+        let (x0, x1) = ((((a + far.min(0.0) - at.0) / k).floor().max(0.0)) as usize, (((b + far.max(0.0) - at.0) / k).ceil().clamp(0.0, bw as f32)) as usize);
+        for r in 0..bh as usize {
+            let v = (at.1 + (r as f32 + 0.5) * k - y) * if up { -1.0 } else { 1.0 };
+            for c in x0..x1.max(x0) {
+                let u = at.0 + (c as f32 + 0.5) * k - lean * v.max(0.0);
+                // (in the curves: only beyond the circle that makes them)
+                let (u, e) = if u - a < b - u { (u - a, el) } else { (b - u, er) };
+                let cov = if u >= e { 1.0 } else if v >= e || u <= 0.0 { 0.0 } else { (((e - v.max(0.0)).powi(2) + u * u).sqrt() - e + 0.5).clamp(0.0, 1.0) };
+                if cov <= 0.0 { continue; }
+                let i = (r * bw as usize + c) * 4;
+                for p in &mut px[i..i + 4] { *p = (*p as f32 * (1.0 - cov)) as u8; }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn frame_any(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, cut: Option<(f32, bool)>, edge: Option<Edge>, mv: Option<Move>, mask: Option<&Mask>) {
     let alpha = alpha.clamp(0.0, 1.0);
@@ -846,7 +925,10 @@ fn frame_any(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha:
     // shadow was cut out under the shape a 4 px block at a time, and showed steps all round it)
     // (nor a bar's at an edge: cut out in 4 px blocks and stretched, it began a pixel or two away from
     // the bar's outline, a pale line all along it on a light wallpaper)
-    let k = if l.hard || !stretches || mask.is_some() || edge.is_some() { 1.0 } else { 4.0 };
+    // (nor a box's, a menu's or a card's: paint_box)
+    let boxed = !l.hard && mask.is_none() && edge.is_none() && cut.is_none();
+    let k = if l.hard || !stretches || mask.is_some() || edge.is_some() || boxed { 1.0 } else { 4.0 };
+    let (chamfer, sn) = if boxed { let lk = crate::draw::look(); ((lk.chamfer && r > 1.5).then(|| (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4)), crate::draw::smooth_corner(r.min(w / 2.0).min(h / 2.0), w.min(h) / 2.0, lk.smooth)) } else { (None, (0.0, 2.0)) };
     let (bw, bh) = ((((w + 2.0 * p) / k).ceil() as u32).max(1), (((h + 2.0 * p) / k).ceil() as u32).max(1));
     // (where its picture's top left is under the box at rest; and now, under a menu drawn smaller
     // or moved: only with a viewport to stretch it by)
@@ -861,7 +943,8 @@ fn frame_any(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha:
     if sh.own.is_none() && at != sh.at { if let Some(sub) = &sh.sub { sub.set_position(at.0, at.1); } }
     let was = (sh.at, sh.dest);
     sh.at = at;
-    let key = format!("{bw} {bh} {w:.1} {h:.1} {r:.1} {a:.3} {l:?} {cut:?} {edge:?} {room:?} {:?}", mask.map(|m| m.hash));
+    let open = LEFT_OPEN.with(|c| c.borrow().clone());
+    let key = format!("{bw} {bh} {w:.1} {h:.1} {r:.1} {a:.3} {l:?} {cut:?} {edge:?} {room:?} {:?} {chamfer:?} {sn:?} {open:?}", mask.map(|m| m.hash));
     if key == sh.drawn {
         match &sh.own {
             // (the same picture somewhere else or another size: its surface was told, and says so)
@@ -877,19 +960,26 @@ fn frame_any(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha:
     let need = (bw * bh * 4) as usize;
     // (the line in the picture: the picture's top is at `at` in the parent)
     let cut = cut.map(|(line, below)| (line - at.1 as f32, below));
-    if (fw, fh) == (bw, bh) { match mask { Some(m) => paint_mask(&mut canvas[..need], bw, bh, k, p, &l, a, m), None => paint_shape(&mut canvas[..need], bw, bh, k, w, h, r, p, &l, a, cut, edge) } }
+    let up = edge.as_ref().is_some_and(|e| e.bottom);
+    let (over, line) = ((at.0 as f32, at.1 as f32), if up { y } else { y + h });
+    if (fw, fh) == (bw, bh) { match mask { Some(m) => paint_mask(&mut canvas[..need], bw, bh, k, p, &l, a, m), None if boxed => paint_box(&mut canvas[..need], bw, bh, w, h, r, p, &l, a, chamfer, sn), None => paint_shape(&mut canvas[..need], bw, bh, k, w, h, r, p, &l, a, cut, edge) } leave_open(&mut canvas[..need], bw, bh, k, over, line, up, &open); }
     else {
         // (with clear room round it: drawn by itself, then set in its place)
         let mut pic = vec![0u8; need];
-        match mask { Some(m) => paint_mask(&mut pic, bw, bh, k, p, &l, a, m), None => paint_shape(&mut pic, bw, bh, k, w, h, r, p, &l, a, cut, edge) }
+        match mask { Some(m) => paint_mask(&mut pic, bw, bh, k, p, &l, a, m), None if boxed => paint_box(&mut pic, bw, bh, w, h, r, p, &l, a, chamfer, sn), None => paint_shape(&mut pic, bw, bh, k, w, h, r, p, &l, a, cut, edge) }
         canvas[..(fw * fh * 4) as usize].fill(0);
         let (ox, oy) = (room.0.max(0) as usize, room.1.max(0) as usize);
+        leave_open(&mut pic, bw, bh, k, over, line, up, &open);
         for row in 0..bh as usize {
             let to = ((oy + row) * fw as usize + ox) * 4;
             canvas[to..to + bw as usize * 4].copy_from_slice(&pic[row * bw as usize * 4..(row + 1) * bw as usize * 4]);
         }
     }
     sh.dest = dest;
+    // (the same box only fainter or stronger, a menu's fade: nothing was under it and nothing is, so
+    // the ring round it is all that's sent)
+    let bare = |k: &str| k.split(' ').enumerate().filter(|(i, _)| *i != 5).map(|(_, v)| v.to_string()).collect::<Vec<_>>();
+    let ring = (boxed && !sh.drawn.is_empty() && bare(&sh.drawn) == bare(&key)).then(|| ring(bw as i32, bh as i32, p, (w, h), (l.dx, l.dy), r.max(sn.0).max(chamfer.unwrap_or(0.0)))).flatten();
     sh.drawn = key;
     if let Some(link) = &sh.own {
         let mut link = link.borrow_mut();
@@ -904,8 +994,34 @@ fn frame_any(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha:
     }
     if let Some(v) = &sh.viewport { v.set_destination(dest.0, dest.1); }
     let _ = buffer.attach_to(&sh.surface);
-    sh.surface.damage_buffer(0, 0, bw as i32, bh as i32);
+    match ring {
+        Some(r) => for (x, y, w, h) in r { sh.surface.damage_buffer(x, y, w, h); },
+        None => sh.surface.damage_buffer(0, 0, bw as i32, bh as i32),
+    }
     sh.surface.commit();
+}
+
+#[cfg(test)]
+mod open_test {
+    use super::*;
+    /// the bar's shadow stops where a card hangs from it: none between the card's sides, all of it
+    /// past its curves, and in a curve only what's outside the card
+    #[test]
+    fn none_under_a_card() {
+        let mut px = vec![200u8; 60 * 30 * 4];
+        leave_open(&mut px, 60, 30, 1.0, (0.0, 0.0), 10.0, false, &[(10.0, 50.0, (8.0, 8.0, 0.0))]);
+        let at = |x: usize, y: usize| px[(y * 60 + x) * 4 + 3];
+        assert!((0..30).all(|y| at(20, y) == 0 && at(40, y) == 0));
+        assert!((0..30).all(|y| at(8, y) == 200 && at(52, y) == 200));
+        assert_eq!((at(17, 10), at(42, 10)), (0, 0));
+        assert_eq!((at(11, 16), at(48, 16), at(12, 25)), (200, 200, 200));
+        // (dragged: it leans, and the shadow is left out where it is then)
+        let mut px = vec![200u8; 60 * 30 * 4];
+        leave_open(&mut px, 60, 30, 1.0, (0.0, 0.0), 10.0, false, &[(10.0, 50.0, (8.0, 12.0, -0.5))]);
+        let at = |x: usize, y: usize| px[(y * 60 + x) * 4 + 3];
+        assert_eq!((at(20, 10), at(12, 28), at(30, 28)), (0, 0, 200));
+        assert_eq!((at(6, 28), at(52, 12)), (200, 200));
+    }
 }
 
 #[cfg(test)]
@@ -1197,7 +1313,43 @@ mod paint_test {
         let mut big = vec![0u8; ow * oh * 4];
         time("paint_under", &mut || { paint_under(&mut big, ow, oh, room, &pic, w, h, 1, &l); });
         let mut boxed = vec![0u8; ow * oh * 4];
+        let (sw, sh) = (1282.0f32, 843.0f32);
+        let (sbw, sbh) = ((sw + 2.0 * p) as u32, (sh + 2.0 * p) as u32);
+        let mut settings = vec![0u8; (sbw * sbh * 4) as usize];
+        time("paint_box, as big as Settings", &mut || { paint_box(&mut settings, sbw, sbh, sw, sh, 24.0, p, &l, 1.0, None, crate::draw::smooth_corner(24.0, 400.0, 0.6)); });
         time("paint box, full size", &mut || { paint(&mut boxed, ow as u32, oh as u32, 1.0, w as f32, h as f32, 20.0, p, &l, 1.0); });
+    }
+
+    /// a box's own quick shadow is the one worked out a pixel at a time, and begins at the box's
+    /// outline all round, its eased corners too (no pale gap between the two)
+    #[test]
+    fn a_boxs_shadow_begins_at_its_outline() {
+        for (w, h, r, dx, dy, sm) in [(300.0f32, 200.0f32, 20.0f32, 0.0f32, 6.0f32, 0.0f32), (300.0, 200.0, 20.0, 0.0, 6.0, 0.6), (240.0, 90.0, 30.0, 5.0, -4.0, 0.49), (40.0, 30.0, 14.0, 0.0, 6.0, 0.6), (120.0, 60.0, 0.0, 0.0, 0.0, 0.6)] {
+            let l = Look { rgb: (40, 20, 10), alpha: 0.55, blur: 19.8, dx, dy, hard: false };
+            let p = pad(&l);
+            let sn = crate::draw::smooth_corner(r, w.min(h) / 2.0, sm);
+            let (bw, bh) = ((w + 2.0 * p).ceil() as u32, (h + 2.0 * p).ceil() as u32);
+            let mut quick = vec![9u8; (bw * bh * 4) as usize];
+            paint_box(&mut quick, bw, bh, w, h, r, p, &l, 1.0, None, sn);
+            let (hx, hy) = (w / 2.0, h / 2.0);
+            for y in 0..bh { for x in 0..bw {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let o = crate::draw::box_sdf(px, py, p + hx - dx, p + hy - dy, hx, hy, r, false, sn);
+                let (qx, qy) = ((px - p - hx).abs() - (hx - r), (py - p - hy).abs() - (hy - r));
+                let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+                let full = 0.55 * cdf(-d / 9.9) * 255.0;
+                let got = quick[((y * bw + x) * 4 + 3) as usize] as f32;
+                let want = full * (o + 0.5).clamp(0.0, 1.0);
+                assert!((got - want).abs() <= 1.0, "{w}x{h} r {r} ease {sm} at {x},{y}: {got}, not {want}");
+                if o >= 0.5 { assert!((got - full).abs() <= 1.0, "whole right outside the outline"); }
+                if o <= -0.5 { assert_eq!(got, 0.0, "nothing under the box"); }
+                // (left out of what a fade sends: clear)
+                if let Some(s) = ring(bw as i32, bh as i32, p, (w, h), (dx, dy), r.max(sn.0)) {
+                    let sent = s.iter().any(|(sx, sy, sw, sh)| (x as i32) >= *sx && (x as i32) < sx + sw && (y as i32) >= *sy && (y as i32) < sy + sh);
+                    assert!(sent || got == 0.0, "{x},{y} changes with a fade and isn't sent");
+                }
+            } }
+        }
     }
 
     /// a box's shadow: nothing under the box itself, all round it something

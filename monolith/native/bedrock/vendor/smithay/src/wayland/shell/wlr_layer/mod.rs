@@ -259,7 +259,7 @@ impl WlrLayerShellState {
 
     /// Access all the shell surfaces known by this handler
     pub fn layer_surfaces(&self) -> impl DoubleEndedIterator<Item = LayerSurface> {
-        self.known_layers.lock().unwrap().clone().into_iter()
+        self.known_layers.lock().unwrap_or_else(|e| e.into_inner()).clone().into_iter()
     }
 }
 
@@ -373,7 +373,7 @@ impl LayerSurface {
                 .get::<Mutex<LayerSurfaceAttributes>>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
 
             let state = self
                 .get_pending_state(&mut attributes)
@@ -410,7 +410,7 @@ impl LayerSurface {
                 .get::<Mutex<LayerSurfaceAttributes>>()
                 .unwrap()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .configured
         });
         if !configured {
@@ -452,7 +452,7 @@ impl LayerSurface {
                 .get::<Mutex<LayerSurfaceAttributes>>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
             if attributes.server_pending.is_none() {
                 attributes.server_pending = Some(attributes.current_server_state().clone());
             }
@@ -473,7 +473,7 @@ impl LayerSurface {
                 .get::<Mutex<LayerSurfaceAttributes>>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
 
             !attributes.initial_configure_sent || attributes.has_pending_changes()
         })
@@ -490,7 +490,7 @@ impl LayerSurface {
                 .get::<Mutex<LayerSurfaceAttributes>>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
 
             attributes.current.clone()
         })

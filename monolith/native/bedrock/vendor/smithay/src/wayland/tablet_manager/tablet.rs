@@ -80,7 +80,7 @@ impl TabletHandle {
 
         wl_tablet.done();
 
-        self.inner.lock().unwrap().instances.push(wl_tablet.downgrade());
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).instances.push(wl_tablet.downgrade());
     }
 
     pub(super) fn with_focused_tablet<F>(&self, focus: &WlSurface, cb: F)
@@ -90,7 +90,7 @@ impl TabletHandle {
         if let Some(instance) = self
             .inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .instances
             .iter()
             .find(|i| i.id().same_client_as(&focus.id()))
@@ -127,7 +127,7 @@ where
         data.handle
             .inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .instances
             .retain(|i| i.id() != Resource::id(tablet));
     }

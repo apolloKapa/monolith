@@ -392,23 +392,43 @@ fn picture_at(job: &Job, base: u64, input: &Path, to: &str, out: &Path, quality:
     enc.write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())
 }
 
-fn picture(job: &Job, base: u64, input: &Path, from: &str, to: &str, name: &str, out: &Path, w: &Want) -> Result<bool, String> {
+/// the most pixels a WebP has along a side
+const WEBP_MOST: u32 = 16383;
+
+/// more than one picture in it: a GIF, a WebP or a PNG that moves, whatever its name says it is
+fn moves(b: &[u8]) -> bool {
+    // (a PNG says so before its picture begins; its colours may stand before that, at any length)
+    let png = b.starts_with(b"\x89PNG") && {
+        let head = b.windows(4).position(|w| w == b"IDAT").unwrap_or(b.len());
+        b[..head].windows(4).any(|w| w == b"acTL")
+    };
+    png || b.starts_with(b"GIF8") || convert::many_pictures(b, "webp")
+}
+
+fn picture(job: &Job, base: u64, input: &Path, to: &str, name: &str, out: &Path, w: &Want) -> Result<bool, String> {
+    let b = std::fs::read(input).map_err(|e| e.to_string())?;
     // (one that moves would lose all but its first picture)
-    if std::fs::read(input).is_ok_and(|b| convert::many_pictures(&b, from) || (from == "png" && b[..b.len().min(4096)].windows(4).any(|w| w == b"acTL"))) {
+    if moves(&b) {
         return Ok(false);
     }
+    // (by what it is, not by its name: a WebP or PNG saved as .jpg is common, and wasn't read)
+    let size = image::ImageReader::new(std::io::Cursor::new(&b)).with_guessed_format().map_err(|e| e.to_string()).and_then(|r| r.into_dimensions().map_err(|e| e.to_string()));
+    drop(b);
+    // (a WebP is no longer than this: a whole page in one screenshot is)
+    let most = if to == "webp" && size.as_ref().is_ok_and(|s| s.0.max(s.1) > WEBP_MOST) { WEBP_MOST } else { 0 };
     let Some(room) = w.room() else {
-        picture_at(job, base, input, to, out, w.of([88, 78, 62]), w.of([0, 0, 2048]))?;
+        let side = w.of([0, 0, 2048]);
+        picture_at(job, base, input, to, out, w.of([88, 78, 62]), if side == 0 { most } else { side })?;
         return Ok(true);
     };
-    let (iw, ih) = image::image_dimensions(input).map_err(|e| e.to_string())?;
-    let mut side = iw.max(ih);
+    let (iw, ih) = size?;
+    let mut side = if most > 0 { most } else { iw.max(ih) };
     for k in 0..12 {
         job.check_stop()?;
         if k > 3 {
             side = side * 3 / 4;
         }
-        picture_at(job, base, input, to, out, [88, 80, 70, 60][k.min(3)], if k > 3 { side.max(64) } else { 0 })?;
+        picture_at(job, base, input, to, out, [88, 80, 70, 60][k.min(3)], if k > 3 { side.max(64) } else { most })?;
         if weight(out) <= room {
             return Ok(true);
         }
@@ -434,7 +454,7 @@ pub fn one(job: &Job, base: u64, src: &Path, w: &Want, dest: &Path) -> Result<Ou
     let made = match kind {
         Kind::Video => video(job, base, &work.0, &input, &from, &to, &name, &out, w).map(|_| true)?,
         Kind::Audio => sound(job, base, &input, &to, &name, &out, w)?,
-        _ => picture(job, base, &input, &from, &to, &name, &out, w)?,
+        _ => picture(job, base, &input, &to, &name, &out, w)?,
     };
     job.check_stop()?;
     if !made {
@@ -652,6 +672,46 @@ mod tests {
         let (made, _) = run(&[jpg.clone()], Want { replace: true, ..Want::default() }).unwrap();
         assert_eq!(made, [jpg.clone()]);
         assert!(weight(&jpg) < was);
+        nothing_left(&d);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a picture from the web: what it is and what its name says are two things
+    #[test]
+    fn pictures_named_wrong_are_read_for_what_they_are() {
+        let d = scratch("named");
+        let img = image::RgbImage::from_fn(900, 700, |x, y| image::Rgb([(x * y / 90 % 256) as u8, (x / 9 % 256) as u8, ((x ^ y) % 256) as u8]));
+        let named = d.join("really a png.jpg");
+        img.save_with_format(&named, image::ImageFormat::Png).unwrap();
+        let (made, _) = run(&[named.clone()], Want { level: FIT, mb: 0.1, ..Want::default() }).unwrap();
+        assert!(weight(&made[0]) <= 100_000);
+        // (one that moves keeps all of it, whatever it's called and however far in it says so)
+        let frames = |p: &Path| {
+            let mut e = image::codecs::gif::GifEncoder::new(std::fs::File::create(p).unwrap());
+            for k in 0..3u8 { e.encode_frame(image::Frame::new(image::RgbaImage::from_pixel(300, 300, image::Rgba([k * 80, 9, 9, 255])))).unwrap(); }
+        };
+        let gif = d.join("moves.png");
+        frames(&gif);
+        assert_eq!(run(&[gif], Want::default()).unwrap().0.len(), 0, "a GIF named .png");
+        if tools().ffmpeg {
+            let ap = d.join("moves too.jpg");
+            ff(&["-f", "lavfi", "-i", "testsrc2=s=300x300:r=5:d=1", "-f", "apng"], &ap);
+            assert_eq!(run(&[ap], Want::default()).unwrap().0.len(), 0, "a PNG that moves, named .jpg");
+        }
+        nothing_left(&d);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a whole page as one screenshot: longer than a WebP can be
+    #[test]
+    fn a_very_long_picture_gets_smaller_too() {
+        let d = scratch("long");
+        let png = d.join("page.png");
+        image::RgbImage::from_fn(200, 17000, |x, y| image::Rgb([(x * y / 90 % 256) as u8, (x / 9 % 256) as u8, ((x ^ y) % 256) as u8])).save(&png).unwrap();
+        for w in [Want::default(), Want { level: FIT, mb: 1.0, ..Want::default() }] {
+            let (made, _) = run(&[png.clone()], w).unwrap();
+            assert!(weight(&made[0]) > 0 && weight(&made[0]) < weight(&png), "{w:?}");
+        }
         nothing_left(&d);
         let _ = std::fs::remove_dir_all(&d);
     }

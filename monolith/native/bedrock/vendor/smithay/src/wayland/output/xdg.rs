@@ -53,7 +53,7 @@ impl XdgOutput {
     }
 
     pub(super) fn add_instance(&self, xdg_output: &ZxdgOutputV1, wl_output: &WlOutput) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let client_scale = wl_output
             .data::<OutputUserData>()
             .unwrap()
@@ -95,7 +95,7 @@ impl XdgOutput {
         new_location: Option<Point<i32, Logical>>,
         new_transform: Option<impl Into<Transform>>,
     ) {
-        let mut output = self.inner.lock().unwrap();
+        let mut output = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         let new_transform = new_transform.map(|x| x.into());
 

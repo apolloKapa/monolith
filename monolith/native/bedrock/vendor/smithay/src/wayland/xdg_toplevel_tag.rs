@@ -74,14 +74,14 @@ impl XdgToplevelTagSurfaceData {
     ///
     /// Example of a tag would be "main window", "settings", "e-mail composer".
     pub fn tag(&self) -> Option<Arc<str>> {
-        self.tag.lock().unwrap().clone()
+        self.tag.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Get description of a toplevel.
     ///
     /// This description may be shown to the user in UI or read by a screen reader for accessibility purposes.
     pub fn description(&self) -> Option<Arc<str>> {
-        self.description.lock().unwrap().clone()
+        self.description.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -150,7 +150,7 @@ impl<D: XdgToplevelTagHandler> Dispatch<XdgToplevelTagManagerV1, (), D> for XdgT
                     let data = states
                         .data_map
                         .get_or_insert_threadsafe(XdgToplevelTagSurfaceData::default);
-                    *data.tag.lock().unwrap() = Some(tag.clone().into());
+                    *data.tag.lock().unwrap_or_else(|e| e.into_inner()) = Some(tag.clone().into());
                 });
 
                 state.set_tag(toplevel, tag);
@@ -165,7 +165,7 @@ impl<D: XdgToplevelTagHandler> Dispatch<XdgToplevelTagManagerV1, (), D> for XdgT
                     let data = states
                         .data_map
                         .get_or_insert_threadsafe(XdgToplevelTagSurfaceData::default);
-                    *data.tag.lock().unwrap() = Some(description.clone().into());
+                    *data.tag.lock().unwrap_or_else(|e| e.into_inner()) = Some(description.clone().into());
                 });
 
                 state.set_description(toplevel, description);

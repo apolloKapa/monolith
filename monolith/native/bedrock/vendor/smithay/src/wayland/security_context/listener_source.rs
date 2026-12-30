@@ -45,20 +45,26 @@ impl EventSource for SecurityContextListenerSource {
         token: Token,
         mut callback: F,
     ) -> io::Result<PostAction> {
-        self.listen_fd.process_events(readiness, token, |_, socket| {
+        // Bedrock: an error out of here ends the whole loop, and so the session. What an app gave
+        // may not be listening at all (its source goes), and out of file numbers is tried again
+        let listening = self.listen_fd.process_events(readiness, token, |_, socket| {
             loop {
                 match socket.accept() {
                     Ok((stream, _)) => callback(stream, &mut ()),
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         break;
                     }
-                    Err(e) => {
-                        return Err(e);
-                    }
+                    Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => {}
+                    // (EMFILE, ENFILE, ENOBUFS, ENOMEM)
+                    Err(e) if matches!(e.raw_os_error(), Some(24 | 23 | 105 | 12)) => break,
+                    Err(_) => return Ok(PostAction::Remove),
                 }
             }
             Ok(PostAction::Continue)
         })?;
+        if listening == PostAction::Remove {
+            return Ok(listening);
+        }
 
         self.close_fd
             .process_events(readiness, token, |_, _fd| Ok(PostAction::Remove))

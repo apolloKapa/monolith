@@ -71,6 +71,11 @@ pub enum Kind { Photo, Video }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode { Region, Screen }
 
+/// what a recording starts on: what was picked for the last one (capture.recordWhat), at first the
+/// whole screen
+pub fn record_mode() -> Mode { mode_of(&crate::settings::get("capture.recordWhat")) }
+fn mode_of(v: &serde_json::Value) -> Mode { if v.as_str() == Some("area") { Mode::Region } else { Mode::Screen } }
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Photo, Video, Region, Screen, Save, Copy, Edit, Pin, Text, Qr, Record, Close,
     /// the text translated over the picture; that and the picture as it was, in turn; the list of
@@ -137,6 +142,12 @@ pub struct Cap {
 }
 
 impl Cap {
+    /// an area or a screen picked for a recording: the next one starts on it
+    pub fn keep_mode(&self) {
+        if self.kind != Kind::Video || record_mode() == self.mode { return; }
+        crate::settings::write("capture.recordWhat", serde_json::json!(if self.mode == Mode::Region { "area" } else { "screen" }));
+    }
+
     pub fn has_sel(&self) -> bool { self.sel.is_some_and(|s| s[2] >= 2.0 && s[3] >= 2.0) }
 
     /// the area as it'll be taken: the whole screen in screen mode
@@ -471,7 +482,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
         TrState::Done => format!("{} → {}   ·   {}", if t.from.is_empty() { "?".into() } else { crate::translate::name(&t.from) }, crate::translate::name(&t.to), crate::i18n::tr("Esc to go back")),
     });
     let busy = cap.tr.as_ref().is_some_and(|t| matches!(t.state, TrState::Busy(_)));
-    let hint = said.as_deref().unwrap_or(if cap.mode == Mode::Screen { "Click a screen" } else { "Drag to pick an area   ·   F for the whole screen   ·   Esc to cancel" });
+    let hint = said.as_deref().unwrap_or(if cap.mode == Mode::Screen { "Click a screen   ·   F for an area   ·   Esc to cancel" } else { "Drag to pick an area   ·   F for the whole screen   ·   Esc to cancel" });
     let turn = if busy { 20.0 } else { 0.0 };
     let hw = p.width(hint, 11.5 * s) / s + 24.0 + turn;
     if glassy { frost(&mut pm, ((lw - hw) / 2.0) * s, (by - 40.0) * s, hw * s, 30.0 * s, 15.0 * s, frame); }
@@ -818,6 +829,12 @@ fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<(String, bo
 #[cfg(test)]
 mod save_tests {
     use super::*;
+    /// a recording starts on the whole screen until an area was picked for one
+    #[test]
+    fn a_recording_starts_on_the_screen_or_on_what_was_picked_last() {
+        for (v, want) in [(serde_json::Value::Null, Mode::Screen), ("screen".into(), Mode::Screen), ("area".into(), Mode::Region), (7.into(), Mode::Screen)] { assert_eq!(mode_of(&v), want, "{v}"); }
+    }
+
     #[test]
     fn two_shots_of_one_second_are_two_files() {
         let d = std::env::temp_dir().join(format!("monolith-shots-test-{}", std::process::id()));

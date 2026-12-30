@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -299,7 +300,9 @@ def files_of(d):
     out = set()
     for root, dirs, files in os.walk(d):
         for f in files + [x for x in dirs if os.path.islink(os.path.join(root, x))]:
-            out.add(os.path.relpath(os.path.join(root, f), d))
+            p = os.path.join(root, f)
+            # (a link and a file of that name aren't the same: one added while links came out as text)
+            out.add(os.path.relpath(p, d) + (" ->" if os.path.islink(p) else ""))
     return out
 
 
@@ -390,15 +393,45 @@ def unpack(archive, dest):
                     total += m.file_size
                     if total > MOST or os.path.isabs(m.filename) or ".." in m.filename.replace("\\", "/").split("/"):
                         return "That archive isn't a cursor theme's"
-                z.extractall(dest)
+                links = [m for m in z.infolist() if stat.S_ISLNK(m.external_attr >> 16)]
+                z.extractall(dest, [m for m in z.infolist() if m not in links])
+                # (GitHub's "Download ZIP" keeps a theme's links as links: zipfile alone writes them as
+                # small text files, and most of the pointers were none. Last, so nothing is written through one)
+                root = os.path.realpath(dest)
+                for m in links:
+                    at, to = os.path.join(dest, m.filename), z.read(m).decode("utf-8", "replace")
+                    os.makedirs(os.path.dirname(at), exist_ok=True)
+                    around = os.path.realpath(os.path.dirname(at))
+                    if not (around + "/").startswith(root + "/") or not (os.path.realpath(os.path.join(around, to)) + "/").startswith(root + "/"):
+                        return "That archive isn't a cursor theme's"
+                    if not os.path.lexists(at):
+                        os.symlink(to, at)
             return None
         import tarfile
+        # (Python reads .zst itself from 3.14 on: the zstd program before that)
+        if low.endswith(".zst") and sys.version_info < (3, 14):
+            if not shutil.which("zstd"):
+                return "Install zstd to open that archive"
+            plain = os.path.join(os.path.dirname(dest), ".tar")
+            with open(plain, "wb") as f:
+                p = subprocess.Popen(["zstd", "-dcq", "--", archive], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                while (part := p.stdout.read(1 << 20)):
+                    if f.tell() > MOST * 2:
+                        p.kill()
+                        break
+                    f.write(part)
+                p.stdout.close()
+                p.wait()
+            archive = plain
         with tarfile.open(archive) as t:
             keep = []
             for m in t:
                 total += m.size
                 parts = m.name.split("/")
-                if total > MOST or m.name.startswith("/") or ".." in parts or not (m.isfile() or m.isdir() or m.issym()):
+                if total > MOST or m.name.startswith("/") or ".." in parts or not (m.isfile() or m.isdir() or m.issym() or m.islnk()):
+                    return "That archive isn't a cursor theme's"
+                # (one file under two names, as tar packs a theme with hard links: the other one is in here too)
+                if m.islnk() and (m.linkname.startswith("/") or ".." in m.linkname.split("/")):
                     return "That archive isn't a cursor theme's"
                 if m.issym():
                     # (a link stays inside the folder it's in: cursor themes link their pointers to each other)

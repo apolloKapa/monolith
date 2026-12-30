@@ -7,6 +7,7 @@
 use tiny_skia::{Color, Pixmap, PixmapMut};
 
 use crate::draw::Painter;
+use crate::songroll::{self, Roll, Step};
 use crate::widgets::DockPlay;
 
 pub const W: u32 = 340;
@@ -25,8 +26,13 @@ pub fn lay() -> Lay { lay_for(look(), crate::draw::pad_in(R, W as f32, 300.0, 16
 
 /// the look it opens in: the one the bar's Now playing has (Bar → Now playing → Look)
 pub fn look() -> &'static str {
+    #[cfg(test)]
+    if let Some(l) = LOOK_AT.with(|l| l.get()) { return l; }
     match crate::settings::get("bar.media.look").as_str() { Some("segments") => "segments", Some("record") => "record", _ => "classic" }
 }
+#[cfg(test)]
+thread_local! { /// a test's own look, on its thread only (and it moves, whatever the settings)
+    static LOOK_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
 /// the Record look: how far the disc comes out of the sleeve, and how far the text is from it
 const DISC_OUT: f32 = 50.0;
 /// the Segments look: between its pieces, and the seek, buttons and volume pieces' heights
@@ -67,7 +73,8 @@ pub fn next_loop(now: &str) -> &'static str { match now { "None" => "Playlist", 
 
 /// what it shows: the player, where the song is (s), its cover, the part under the pointer, and the
 /// seek or volume line being dragged (where to)
-pub struct View<'a> { pub d: &'a DockPlay, pub pos: f64, pub art: Option<&'a Pixmap>, pub hover: Option<Hit>, pub seek: Option<f32>, pub vol: Option<f32> }
+/// `song`: the song its top row shows, when that isn't `d`'s (a moment with no title between two songs)
+pub struct View<'a> { pub d: &'a DockPlay, pub pos: f64, pub art: Option<&'a Pixmap>, pub hover: Option<Hit>, pub seek: Option<f32>, pub vol: Option<f32>, pub song: Option<(&'a DockPlay, Option<&'a Pixmap>)> }
 
 /// `t` on at most two lines of `room` (as `width` measures): whole words on the first while they
 /// fit (letters, a word longer than the line), the rest on the second, cut there by the caller
@@ -90,8 +97,9 @@ pub fn wrap2(t: &str, room: f32, mut width: impl FnMut(&str) -> f32) -> (String,
 
 fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
-/// the card; returns its parts' boxes (logical: x, y, w, h, what)
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &View) -> Vec<(f32, f32, f32, f32, Hit)> {
+/// the card; returns its parts' boxes (logical: x, y, w, h, what). `roll`: another song rolling in
+/// (Record look), and how far that is
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &View, roll: Option<(&mut Rolling, Step)>) -> Vec<(f32, f32, f32, f32, Hit)> {
     let _bubbly = crate::draw::bubbly_for(p.colors.accent);
     crate::finish::glass_canvas(w, h);
     crate::draw::blob_canvas(w, h);
@@ -115,52 +123,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
     let m = &v.d.m;
     let look = look();
     if look == "segments" { return segments(p, &mut pm, wf, s, v, &l); }
-    // (Record: the cover a sleeve, the disc out of its right side while the song plays)
     let rec = look == "record";
-    let cover_r = if rec { 6.0 } else { 14.0 };
-    if rec {
-        let k = crate::songline::out(crate::songline::Of::Dock);
-        if k > 0.01 { crate::island::record_disc(&mut pm, (pad + COVER + DISC_OUT * k - 49.0) * s, (pad + COVER / 2.0) * s, 49.0 * s, crate::songline::spun(crate::songline::Of::Dock), alpha(text, 0.22), accent, Some((pad + COVER - 4.0) * s)); }
-    }
-    // the cover
-    Painter::pill(&mut pm, pad * s, pad * s, COVER * s, COVER * s, cover_r * s, highest);
-    match v.art {
-        Some(a) => {
-            let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-            if let Some(mk) = &mut mask { crate::draw::pill_mask(mk, pad * s, pad * s, COVER * s, COVER * s, cover_r * s); }
-            let k = COVER * s / a.width().min(a.height()).max(1) as f32;
-            let (ox, oy) = (pad * s - (a.width() as f32 * k - COVER * s) / 2.0, pad * s - (a.height() as f32 * k - COVER * s) / 2.0);
-            pm.draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, ox, oy), mask.as_ref());
-        }
-        None => crate::cc::glyph_f(p, &mut pm, "music_note", pad + COVER / 2.0, pad + COVER / 2.0, 40.0, sub, s, true),
-    }
-    hits.push((pad, pad, COVER, COVER, Hit::Art));
-    // the title, the artist, the album (cut to fit), and the Media page under them
-    let tx = pad + COVER + 14.0 + if rec { DISC_OUT } else { 0.0 };
-    let room = wf - tx - pad;
-    // (the title on two lines before it's cut; the artist and album under it)
-    let title = if m.title.is_empty() { crate::i18n::tr("Nothing playing").to_string() } else { m.title.clone() };
-    let (l1, l2) = wrap2(&title, room * s, |t| p.width_k(t, 15.0 * s, 5));
-    let l1 = p.fit(&l1, 15.0 * s, 5, room * s);
-    p.text_k(&mut pm, &l1, tx * s, (pad + 12.0) * s, 15.0 * s, text, 5);
-    let down = match l2 {
-        Some(l2) => { let l2 = p.fit(&l2, 15.0 * s, 5, room * s); p.text_k(&mut pm, &l2, tx * s, (pad + 31.0) * s, 15.0 * s, text, 5); 17.0 }
-        None => 0.0,
-    };
-    for (line, at, px) in [(&m.artist, 34.0 + down, 13.0), (&m.album, 53.0 + down * 0.88, 12.0)] {
-        if line.is_empty() { continue; }
-        let t = p.fit(line, px * s, 0, room * s);
-        p.text_k(&mut pm, &t, tx * s, (pad + at) * s, px * s, sub, 0);
-    }
-    {
-        let label = crate::i18n::tr("Media page");
-        let lw = (p.width_k(&label, 12.0 * s, 0) / s + 40.0).min(room);
-        let (cx0, cy0) = (tx, pad + COVER - 28.0);
-        Painter::pill(&mut pm, cx0 * s, cy0 * s, lw * s, 28.0 * s, 14.0 * s, if v.hover == Some(Hit::Page) { highest } else { high });
-        crate::cc::glyph_f(p, &mut pm, "equalizer", cx0 + 16.0, cy0 + 14.0, 15.0, text, s, false);
-        let lt = p.fit(&label, 12.0 * s, 0, (lw - 36.0) * s);
-        p.text_k(&mut pm, &lt, (cx0 + 28.0) * s, (cy0 + 14.0) * s, 12.0 * s, text, 0);
-        hits.push((cx0, cy0, lw, 28.0, Hit::Page));
+    // the song's row: its cover, its words and the Media page
+    // (Record: the cover a sleeve, the disc out of its right side while the song plays)
+    let here = Row { s, wf, pad, rec, hover: v.hover };
+    let (out, turned) = if rec { (crate::songline::out(crate::songline::Of::Dock), crate::songline::record(crate::songline::Of::Dock)) } else { (0.0, 0.0) };
+    let (sd, sart) = v.song.unwrap_or((v.d, v.art));
+    match roll {
+        Some((k, step)) if rec => rolled(p, &mut pm, &here, k, &step, (sd, sart), (out, turned), (bx, by, bw, bh), &mut hits),
+        _ => row(p, &mut pm, &here, (sd, sart), None, (out, turned), (sd, 0.0, 1.0), &mut hits),
     }
     // the seek line (wavy with Wavy lines on), the times under its ends
     let (sx, smid, sw) = l.seek;
@@ -227,6 +198,233 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
         None => Painter::pill_plain(&mut pm, vx * s, (vmid - 2.0) * s, vw * s, 4.0 * s, 2.0 * s, alpha(highest, 0.6)),
     }
     hits
+}
+
+/// how a song's row is drawn: the px to its measure, the card's width, its margin, Record or not
+struct Row { s: f32, wf: f32, pad: f32, rec: bool, hover: Option<Hit> }
+type Song<'a> = (&'a DockPlay, Option<&'a Pixmap>);
+type Hits = Vec<(f32, f32, f32, f32, Hit)>;
+
+/// a song's row. `disc`: how far its record is out of the sleeve and how far that has turned.
+/// `words`: whose they are, how far down they stand (px) and how solid they are. `before`: another
+/// song's cover still under this one, and how solid this one is on it
+#[allow(clippy::too_many_arguments)]
+fn row(p: &mut Painter, pm: &mut PixmapMut, r: &Row, (_, art): Song, before: Option<(&Pixmap, f32)>, disc: (f32, f64), words: (&DockPlay, f32, f32), hits: &mut Hits) {
+    let (s, wf, pad, rec) = (r.s, r.wf, r.pad, r.rec);
+    let c = &p.colors;
+    let (text, sub, accent) = (c.text, c.dim, c.accent);
+    let high = c.m("surface_container_high", (26, 26, 26), 1.0);
+    let highest = c.m("surface_container_highest", (42, 42, 42), 1.0);
+    let cover_r = if rec { 6.0 } else { 14.0 };
+    if rec && disc.0 > 0.01 { crate::island::record_disc(pm, (pad + COVER + DISC_OUT * disc.0 - 49.0) * s, (pad + COVER / 2.0) * s, 49.0 * s, disc.1, alpha(text, 0.22), accent, Some((pad + COVER - 4.0) * s)); }
+    // the cover
+    Painter::pill(pm, pad * s, pad * s, COVER * s, COVER * s, cover_r * s, highest);
+    let solid = before.map_or(1.0, |b| b.1);
+    let mask = art.or(before.map(|b| b.0)).and_then(|_| tiny_skia::Mask::new(pm.width(), pm.height())).map(|mut mk| { crate::draw::pill_mask(&mut mk, pad * s, pad * s, COVER * s, COVER * s, cover_r * s); mk });
+    let lay_on = |pm: &mut PixmapMut, a: &Pixmap, opacity: f32| {
+        let k = COVER * s / a.width().min(a.height()).max(1) as f32;
+        let (ox, oy) = (pad * s - (a.width() as f32 * k - COVER * s) / 2.0, pad * s - (a.height() as f32 * k - COVER * s) / 2.0);
+        pm.draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, opacity, ..Default::default() }, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, ox, oy), mask.as_ref());
+    };
+    if let Some((b, _)) = before { lay_on(pm, b, 1.0); }
+    match art {
+        Some(a) => lay_on(pm, a, solid),
+        None => crate::cc::glyph_f(p, pm, "music_note", pad + COVER / 2.0, pad + COVER / 2.0, 40.0, sub, s, true),
+    }
+    hits.push((pad, pad, COVER, COVER, Hit::Art));
+    // the title, the artist, the album (cut to fit), and the Media page under them
+    let tx = pad + COVER + 14.0 + if rec { DISC_OUT } else { 0.0 };
+    let room = wf - tx - pad;
+    let (m, y0, a) = (&words.0.m, pad + words.1, words.2);
+    if a > 0.0 {
+        let faint = |c: Color| if a < 1.0 { alpha(c, a) } else { c };
+        // (the title on two lines before it's cut; the artist and album under it)
+        let title = if m.title.is_empty() { crate::i18n::tr("Nothing playing").to_string() } else { m.title.clone() };
+        let (l1, l2) = wrap2(&title, room * s, |t| p.width_k(t, 15.0 * s, 5));
+        let l1 = p.fit(&l1, 15.0 * s, 5, room * s);
+        p.text_k(pm, &l1, tx * s, (y0 + 12.0) * s, 15.0 * s, faint(text), 5);
+        let down = match l2 {
+            Some(l2) => { let l2 = p.fit(&l2, 15.0 * s, 5, room * s); p.text_k(pm, &l2, tx * s, (y0 + 31.0) * s, 15.0 * s, faint(text), 5); 17.0 }
+            None => 0.0,
+        };
+        for (line, at, px) in [(&m.artist, 34.0 + down, 13.0), (&m.album, 53.0 + down * 0.88, 12.0)] {
+            if line.is_empty() { continue; }
+            let t = p.fit(line, px * s, 0, room * s);
+            p.text_k(pm, &t, tx * s, (y0 + at) * s, px * s, faint(sub), 0);
+        }
+    }
+    let label = crate::i18n::tr("Media page");
+    let lw = (p.width_k(&label, 12.0 * s, 0) / s + 40.0).min(room);
+    let (cx0, cy0) = (tx, pad + COVER - 28.0);
+    Painter::pill(pm, cx0 * s, cy0 * s, lw * s, 28.0 * s, 14.0 * s, if r.hover == Some(Hit::Page) { highest } else { high });
+    crate::cc::glyph_f(p, pm, "equalizer", cx0 + 16.0, cy0 + 14.0, 15.0, text, s, false);
+    let lt = p.fit(&label, 12.0 * s, 0, (lw - 36.0) * s);
+    p.text_k(pm, &lt, (cx0 + 28.0) * s, (cy0 + 14.0) * s, 12.0 * s, text, 0);
+    hits.push((cx0, cy0, lw, 28.0, Hit::Page));
+}
+
+/// a song the card showed: what the player said of it, its cover and that cover's key
+struct Heard { d: DockPlay, key: String, art: Option<Pixmap> }
+impl Heard { fn song(&self) -> Song<'_> { (&self.d, self.art.as_ref()) } }
+
+/// Roll over (songroll.rs): the big record, the song now and the one before it, and the pictures
+/// it's put together from. Those are kept from picture to picture, and let go when it's done
+pub struct Rolling {
+    roll: Roll,
+    last: Option<Heard>,
+    from: Option<Heard>,
+    /// no title since (ms): between two songs, or nothing plays any more
+    gap: Option<f64>,
+    /// the card's ground, the song before's row, and the row as last drawn (without the big record)
+    bare: Vec<u8>, old: Vec<u8>, row: Vec<u8>,
+    /// the card's shape there, and what it was made for
+    mask: Option<([f32; 5], tiny_skia::Mask)>,
+}
+/// how long a song without a title is taken for the gap between two (ms)
+pub const GAP: f64 = 1200.0;
+/// the ms its times are in
+pub fn now() -> f64 { crate::draw::clock() * 1000.0 }
+/// whether another song rolls in: the Record look, with animations
+pub fn moves() -> bool {
+    #[cfg(test)]
+    if let Some(l) = LOOK_AT.with(|l| l.get()) { return l == "record"; }
+    look() == "record" && crate::draw::animations_on() && !crate::draw::reduced_motion() && !crate::draw::still()
+}
+
+impl Rolling {
+    pub fn new() -> Rolling {
+        Rolling { roll: Roll::new(W as f32, lay().pad + COVER / 2.0), last: None, from: None, gap: None, bare: Vec::new(), old: Vec::new(), row: Vec::new(), mask: None }
+    }
+    fn done(&mut self) { self.from = None; self.mask = None; (self.bare, self.old, self.row) = (Vec::new(), Vec::new(), Vec::new()); }
+    /// Next or Back pressed
+    pub fn press(&mut self, back: bool, now: f64) { if moves() { self.roll.speed = crate::draw::anim_speed(); self.roll.press(back, now); } }
+    /// the player says what plays (and its cover, with its key): another song than the card showed
+    /// rolls in. True: no title just now, so the card is to be drawn again after GAP
+    pub fn heard(&mut self, d: &DockPlay, art: Option<&(String, Pixmap)>, now: f64) -> bool {
+        if !moves() { self.last = None; self.gap = None; return false; }
+        if d.m.title.is_empty() { let first = self.last.is_some() && self.gap.is_none(); self.gap = self.gap.or(Some(now)); return first; }
+        self.gap = None;
+        self.roll.speed = crate::draw::anim_speed();
+        let key = art.map_or("", |a| a.0.as_str());
+        let new = self.last.as_ref().is_some_and(|o| songroll::another((&o.d.m.title, &o.d.m.artist), (&d.m.title, &d.m.artist), !self.roll.going()));
+        match &mut self.last {
+            // (each time the player is read: the same cover isn't copied again)
+            Some(o) if !new => { o.d = d.clone(); if o.key != key { o.key = key.to_string(); o.art = art.map(|a| a.1.clone()); } }
+            _ => {
+                let was = self.last.replace(Heard { d: d.clone(), key: key.to_string(), art: art.map(|a| a.1.clone()) });
+                if new { self.from = was; self.roll.song(now); }
+            }
+        }
+        false
+    }
+    /// before each picture: how far it is now. None: nothing rolls
+    pub fn step(&mut self, now: f64) -> Option<Step> {
+        if self.roll.going() && !moves() { self.roll = Roll::new(W as f32, self.roll.sleeve); }
+        (self.roll.speed, self.roll.sleeve) = (crate::draw::anim_speed(), lay().pad + COVER / 2.0);
+        self.roll.tick(now);
+        if !self.roll.going() { if self.from.is_some() || !self.row.is_empty() { self.done(); } return None; }
+        Some(self.roll.step(now))
+    }
+    /// the song to show in place of one with no title: the last one, for a moment
+    pub fn held(&self, now: f64) -> Option<Song<'_>> {
+        self.gap.filter(|at| self.roll.going() || now - at < GAP)?;
+        self.last.as_ref().map(|l| l.song())
+    }
+}
+
+/// the row while another song rolls in. `disc`: how far out the song's record is and how far it
+/// has turned; `card`: the card's box (px)
+#[allow(clippy::too_many_arguments)]
+fn rolled(p: &mut Painter, pm: &mut PixmapMut, r: &Row, k: &mut Rolling, step: &Step, now: Song, disc: (f32, f64), card: (f32, f32, f32, f32), hits: &mut Hits) {
+    let s = r.s;
+    let w = pm.width() as usize;
+    let mid = r.pad + COVER / 2.0;
+    let rows = (((mid + songroll::WHEEL) * s).ceil() as usize + 1).min(pm.height() as usize);
+    let band = rows * w * 4;
+    let keep = |to: &mut Vec<u8>, from: &[u8]| { to.clear(); to.extend_from_slice(from); };
+    let from = k.from.as_ref().map(|f| f.song());
+    if step.split || step.fade > 0.0 { keep(&mut k.bare, &pm.data_mut()[..band]); }
+    let mut aside = Vec::new();
+    // (spun from rest: the row as it was then, to fade)
+    if step.fade > 0.0 && k.row.len() != band {
+        // (its song told already, before a picture was drawn: the one it was)
+        let was = from.filter(|_| step.words < 1.0).unwrap_or(now);
+        row(p, pm, r, was, None, disc, (was.0, 0.0, 1.0), &mut aside);
+        keep(&mut k.row, &pm.data_mut()[..band]);
+        pm.data_mut()[..band].copy_from_slice(&k.bare);
+    }
+    // (one press: the song before is still there on its far side)
+    let split = step.split && from.is_some();
+    if let Some(f) = from.filter(|_| split) {
+        row(p, pm, r, f, None, disc, (f.0, 0.0, 1.0), &mut aside);
+        keep(&mut k.old, &pm.data_mut()[..band]);
+        pm.data_mut()[..band].copy_from_slice(&k.bare);
+    }
+    // (skipped on: the words before go up or down and are gone before the new ones come)
+    let way = if step.back { 14.0 } else { -14.0 };
+    let words = match from {
+        Some(f) if step.words < 0.5 => (f.0, way * out_of(step.words * 2.0), 1.0 - step.words * 2.0),
+        Some(_) if step.words < 1.0 => { let x = step.words * 2.0 - 1.0; (now.0, -way * (1.0 - out_of(x)), x) }
+        _ => (now.0, 0.0, 1.0),
+    };
+    // (and its cover comes in over the one before)
+    let before = from.and_then(|f| f.1).filter(|_| step.words < 0.85).map(|a| (a, step.words / 0.85));
+    row(p, pm, r, now, before, (disc.0 * step.out, disc.1 - step.unwind as f64 * 1.8), words, hits);
+    let all = pm.data_mut();
+    if split { songroll::put_old(&mut all[..band], &k.old, w, step.edge.unwrap_or(0.0) * s, step.back); }
+    if step.fade > 0.0 {
+        // (the words changing just then: only the cover and its record fade, or they'd be there twice)
+        let f = (step.fade * 256.0) as u32;
+        let cols = if step.words < 1.0 { ((r.pad + COVER + DISC_OUT + 8.0) * s) as usize } else { w }.min(w) * 4;
+        // (a second press while the first record was still on its way in: the song before's words are
+        // gone before the new one's come here too, both lay on each other for a tenth of a second)
+        let turn = ((r.pad + COVER + DISC_OUT + 8.0) * s) as usize * 4;
+        let (old, new) = if f > 128 { (f * 2 - 256, 0) } else { (0, 256 - f * 2) };
+        for ((d, o), b) in all[..band].chunks_exact_mut(w * 4).zip(k.row.chunks_exact(w * 4)).zip(k.bare.chunks_exact(w * 4)) {
+            for (i, ((d, o), b)) in d[..cols].iter_mut().zip(o).zip(b).enumerate() {
+                if d == o { continue; }
+                *d = if i < turn { (*d as u32 * (256 - f) + *o as u32 * f) >> 8 } else { (*b as u32 * (256 - old - new) + *o as u32 * old + *d as u32 * new) >> 8 } as u8;
+            }
+        }
+    } else { keep(&mut k.row, &all[..band]); }
+    let Some(edge) = step.edge else { return };
+    // the big record, inside the card's shape and its outline
+    let line = crate::draw::outline(p.colors.text, p.colors.accent).0.max(1.0) * s - s;
+    let shape = [card.0 + line, card.1 + line, card.2 - 2.0 * line, card.3 - 2.0 * line, (R - 1.0) * s - line];
+    if !k.mask.as_ref().is_some_and(|m| m.0 == shape && (m.1.width() as usize, m.1.height() as usize) == (w, rows)) {
+        k.mask = tiny_skia::Mask::new(w as u32, rows as u32).map(|mut m| { crate::draw::pill_mask(&mut m, shape[0], shape[1], shape[2], shape[3], shape[4]); (shape, m) });
+    }
+    let Some((_, mask)) = &k.mask else { return };
+    let rad = step.radius * s;
+    let side = (rad * 2.0).ceil() as u32 + 4;
+    let Some(mut big) = Pixmap::new(side, side) else { return };
+    let (ox, oy) = ((edge * s - rad).floor() - 2.0, (mid * s - rad).floor() - 2.0);
+    let (cx, cy) = (edge * s - ox, mid * s - oy);
+    crate::island::record_disc(&mut big.as_mut(), cx, cy, rad, step.turn as f64 * 1.8, alpha(p.colors.text, 0.22), p.colors.accent, None);
+    // (the song's cover round in its middle, upright, a line round it)
+    if let Some(a) = now.1.filter(|_| step.label > 0.0) {
+        let lr = rad * crate::draw::lerp_f(0.31, 0.64, step.label);
+        let come = out_of(step.words);
+        label(&mut big, a, cx, cy, lr, 2.0 * s * step.radius / songroll::WHEEL, 1.25 - 0.25 * come, step.label, 0.3 + 0.7 * come, p.colors.accent);
+    }
+    if let Some(mut top) = PixmapMut::from_bytes(&mut all[..band], w as u32, rows as u32) {
+        top.draw_pixmap(ox as i32, oy as i32, big.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), Some(mask));
+    }
+}
+/// eased out
+fn out_of(x: f32) -> f32 { 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(2) }
+
+/// a cover round on the record's label: `r` with its line (`line` wide), `zoom` how much closer it
+/// is, `a` how solid all of it is and `pic` the cover on it
+#[allow(clippy::too_many_arguments)]
+fn label(big: &mut Pixmap, art: &Pixmap, cx: f32, cy: f32, r: f32, line: f32, zoom: f32, a: f32, pic: f32, col: Color) {
+    let inner = (r - line).max(1.0);
+    let k = inner * 2.0 * zoom / art.width().min(art.height()).max(1) as f32;
+    let at = tiny_skia::Transform::from_row(k, 0.0, 0.0, k, cx - art.width() as f32 * k / 2.0, cy - art.height() as f32 * k / 2.0);
+    let Some(path) = tiny_skia::PathBuilder::from_circle(cx, cy, inner) else { return };
+    let paint = tiny_skia::Paint { shader: tiny_skia::Pattern::new(art.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Bilinear, a * pic, at), anti_alias: true, ..Default::default() };
+    big.as_mut().fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    crate::faces::ring(&mut big.as_mut(), cx, cy, r, line + 0.5, alpha(col, a));
 }
 
 /// the Segments look: the song, the seek line, the buttons and the volume a piece each, a hair
@@ -403,5 +601,162 @@ mod tests {
         assert_eq!(next_loop("None"), "Playlist");
         assert_eq!(next_loop("Playlist"), "Track");
         assert_eq!(next_loop("Track"), "None");
+    }
+
+    /// pictures of the card at rest into $CARD_OUT (the look and the style from the settings of $HOME)
+    #[test]
+    #[ignore]
+    fn cards_at_rest() {
+        let out = std::env::var("CARD_OUT").expect("CARD_OUT");
+        let art = std::env::var("CARD_ART").ok().and_then(|a| crate::widgets::art(&a, 160));
+        let d = |title: &str, playing: bool| DockPlay { inst: "x.1".into(), name: "x".into(), m: crate::widgets::Media { title: title.into(), artist: "The Afternoons".into(), album: "Kitchen Sun".into(), playing, pos: 61.0, len: 158.0, ..Default::default() }, vol: Some(0.8), shuffle: Some(false), looping: "None".into() };
+        for sc in [1u32, 2] {
+            for playing in [false, true] {
+                for (n, title) in ["Lemon Hour", "Paper Lanterns on the Canal at Night", ""].iter().enumerate() {
+                    for (hn, hover) in [None, Some(Hit::Page)].into_iter().enumerate() {
+                        crate::draw::CLOCK_AT.with(|c| c.set(Some(100.0)));
+                        crate::songline::set(crate::songline::Of::Dock, !playing);
+                        crate::draw::CLOCK_AT.with(|c| c.set(Some(200.0)));
+                        crate::songline::set(crate::songline::Of::Dock, playing);
+                        crate::draw::CLOCK_AT.with(|c| c.set(Some(213.37)));
+                        let mut p = Painter::new();
+                        let (w, h) = (W * sc, h() * sc);
+                        let mut c = vec![0u8; (w * h * 4) as usize];
+                        let dp = d(title, playing);
+                        let hits = paint(&mut p, &mut c, w, h, sc as f32, &View { d: &dp, pos: 61.0, art: art.as_ref().filter(|_| n < 2), hover, seek: None, vol: None, song: None }, None);
+                        c.extend(format!("{hits:?}").bytes());
+                        std::fs::write(format!("{out}/{sc}-{playing}-{n}-{hn}.bin"), &c).unwrap();
+                    }
+                }
+            }
+        }
+        crate::draw::CLOCK_AT.with(|c| c.set(None));
+    }
+
+    fn song(title: &str, artist: &str) -> DockPlay { DockPlay { inst: "x.1".into(), name: "x".into(), m: crate::widgets::Media { title: title.into(), artist: artist.into(), album: "Kitchen Sun".into(), playing: true, pos: 61.0, len: 158.0, ..Default::default() }, vol: Some(0.8), shuffle: Some(false), looping: "None".into() } }
+    fn cover(col: [u8; 3]) -> (String, Pixmap) { let mut p = Pixmap::new(160, 160).unwrap(); p.fill(Color::from_rgba8(col[0], col[1], col[2], 255)); (format!("{col:?}"), p) }
+    fn at(ms: f64) { crate::draw::CLOCK_AT.with(|c| c.set(Some(ms / 1000.0))); }
+    /// the card at `ms`, 1x, as draw_playpop does it
+    fn card(p: &mut Painter, k: &mut Rolling, d: &DockPlay, art: Option<&(String, Pixmap)>, ms: f64) -> (Vec<u8>, Option<Step>) {
+        at(ms);
+        let step = k.step(ms);
+        let mut c = vec![0u8; (W * h() * 4) as usize];
+        let held = k.held(ms).filter(|_| d.m.title.is_empty()).map(|(d, a)| (d.clone(), a.cloned()));
+        let v = View { d, pos: 61.0, art: art.map(|a| &a.1), hover: None, seek: None, vol: None, song: held.as_ref().map(|(d, a)| (d, a.as_ref())) };
+        paint(p, &mut c, W, h(), 1.0, &v, step.map(|t| (k, t)));
+        (c, step)
+    }
+
+    /// what the big record has passed is the new song, what it hasn't is the one before; nothing of
+    /// it is outside the card; and once it's gone the card is as if it had never been
+    #[test]
+    fn a_song_rolls_over_the_one_before() {
+        LOOK_AT.with(|l| l.set(Some("record")));
+        let speed = crate::draw::anim_speed() as f64;
+        if speed <= 0.0 { LOOK_AT.with(|l| l.set(None)); return; }
+        let mut p = Painter::new();
+        let (red, blue) = (cover([200, 0, 0]), cover([0, 0, 200]));
+        let (a, b) = (song("One", "Ann"), song("Two", "Bob"));
+        for back in [false, true] {
+            let mut k = Rolling::new();
+            k.heard(&a, Some(&red), 1000.0);
+            assert!(k.step(1000.0).is_none(), "the first song is simply there");
+            k.press(back, 1100.0);
+            k.heard(&b, Some(&blue), 1200.0);
+            // (told again, its artist and its cover late: still one roll)
+            k.heard(&b, Some(&blue), 1300.0);
+            let px = |c: &[u8], x: u32, y: u32| { let i = ((y * W + x) * 4) as usize; [c[i], c[i + 1], c[i + 2], c[i + 3]] };
+            let y = lay().pad as u32 + 4;
+            let (lx, rx) = (lay().pad as u32 + 8, (lay().pad + COVER) as u32 - 8);
+            let is_red = |c: [u8; 4]| c[0] > 100 && c[2] < 100;
+            let is_blue = |c: [u8; 4]| c[2] > 100 && c[0] < 100;
+            let mut split = false;
+            let mut t = 1200.0;
+            while t < 1200.0 + 1300.0 / speed {
+                let (c, st) = card(&mut p, &mut k, &b, Some(&blue), t);
+                for (x, y) in [(0, 0), (W - 1, 0), (0, h() - 1), (W - 1, h() - 1)] { assert_eq!(px(&c, x, y)[3], 0, "outside the card at {t}"); }
+                if let Some(e) = st.and_then(|s| s.edge) {
+                    // (each end of the cover that the record isn't on)
+                    for x in [lx, rx] {
+                        if (x as f32 - e).abs() < songroll::WHEEL + 3.0 { continue; }
+                        let new = if back { x as f32 > e } else { (x as f32) < e };
+                        assert!(if new { is_blue(px(&c, x, y)) } else { is_red(px(&c, x, y)) }, "{back} {t}: {x} beside {e}: {:?}", px(&c, x, y));
+                        split = true;
+                    }
+                }
+                t += 1000.0 / 60.0 / speed;
+            }
+            assert!(split);
+            let (c, st) = card(&mut p, &mut k, &b, Some(&blue), t);
+            assert!(st.is_none() && k.from.is_none() && k.row.is_empty() && k.bare.is_empty() && k.old.is_empty() && k.mask.is_none(), "nothing kept");
+            let (never, _) = card(&mut p, &mut Rolling::new(), &b, Some(&blue), t);
+            assert!(c == never, "as it was");
+        }
+        LOOK_AT.with(|l| l.set(None));
+        crate::draw::CLOCK_AT.with(|c| c.set(None));
+    }
+
+    /// no title between two songs: the last one stays on show, and the next rolls over it
+    #[test]
+    fn a_gap_between_songs_isnt_seen() {
+        LOOK_AT.with(|l| l.set(Some("record")));
+        let mut k = Rolling::new();
+        let none = song("", "");
+        assert!(!k.heard(&none, None, 0.0), "nothing before it");
+        k.heard(&song("One", "Ann"), None, 10.0);
+        assert!(k.heard(&none, None, 1000.0) && !k.heard(&none, None, 1100.0), "looked at again once");
+        assert_eq!(k.held(1500.0).unwrap().0.m.title, "One");
+        assert!(k.held(1000.0 + GAP).is_none(), "nothing plays any more");
+        k.heard(&song("Two", "Bob"), None, 1600.0);
+        assert!(k.roll.going() && k.held(1600.0).is_none());
+        assert_eq!(k.from.as_ref().unwrap().d.m.title, "One");
+        // (the artist a moment later: the same song)
+        k.heard(&song("Two", "Cid"), None, 1700.0);
+        assert_eq!(k.from.as_ref().unwrap().d.m.title, "One");
+        LOOK_AT.with(|l| l.set(Some("classic")));
+        assert!(k.step(1700.0).is_none() && k.from.is_none(), "another look: at once");
+        k.heard(&song("Three", "Cid"), None, 1800.0);
+        assert!(k.last.is_none(), "and nothing kept");
+        LOOK_AT.with(|l| l.set(None));
+    }
+
+    /// pictures of it into $CARD_OUT at 2x: $CARD_DO is "next", "back" or "spam"
+    #[test]
+    #[ignore]
+    fn roll_pictures() {
+        let out = std::env::var("CARD_OUT").expect("CARD_OUT");
+        let what = std::env::var("CARD_DO").unwrap_or_default();
+        let arts: Vec<(String, Pixmap)> = "abc".chars().map(|c| { let f = std::env::var("CARD_ART").unwrap().replace("cover-a", &format!("cover-{c}")); (f.clone(), crate::widgets::art(&f, 160).unwrap()) }).collect();
+        let songs = [song("Lemon Hour", "The Afternoons"), song("Paper Lanterns on the Canal", "Night Ferry"), song("Small Boats", "Harbour Kids")];
+        let mut p = Painter::new();
+        let mut k = Rolling::new();
+        at(0.0);
+        crate::songline::set(crate::songline::Of::Dock, std::env::var("CARD_PAUSED").is_err());
+        let mut n = 0usize;
+        k.heard(&songs[0], Some(&arts[0]), 5000.0);
+        let mut took: Vec<f32> = Vec::new();
+        let (sc, speed) = (2u32, crate::draw::anim_speed() as f64);
+        let end = if what == "spam" { 3600.0 } else { 1250.0 };
+        let mut next = 0.0;
+        let mut t = 0.0;
+        while t < end {
+            let ms = 5000.0 + t / speed;
+            at(ms);
+            // (nine presses 150 ms apart, the player heard of at every third)
+            if what == "spam" && t >= next && next < 9.0 * 150.0 { k.press(false, ms); next += 150.0; }
+            if what == "spam" && t % 450.0 == 200.0 && t < 1500.0 { n += 1; k.heard(&songs[n % 3], Some(&arts[n % 3]), ms); }
+            if what != "spam" && t == 0.0 { k.press(what == "back", ms); n = 1; k.heard(&songs[1], Some(&arts[1]), ms); }
+            let (w, h) = (W * sc, h() * sc);
+            let mut c = vec![0u8; (w * h * 4) as usize];
+            let t0 = std::time::Instant::now();
+            let step = k.step(ms);
+            let v = View { d: &songs[n % 3], pos: 61.0, art: Some(&arts[n % 3].1), hover: None, seek: None, vol: None, song: None };
+            paint(&mut p, &mut c, w, h, sc as f32, &v, step.map(|s| (&mut k, s)));
+            took.push(t0.elapsed().as_secs_f32() * 1000.0);
+            std::fs::write(format!("{out}/{sc}-{:04}.bin", t as u32), &c).unwrap();
+            t += 25.0;
+        }
+        took.sort_by(f32::total_cmp);
+        println!("\n{what}: a picture in {:.2} ms, the slowest {:.2}", took[took.len() / 2], took[took.len() - 1]);
     }
 }

@@ -601,6 +601,7 @@ impl Wm {
     }
 
     pub fn apply_config(&mut self, c: Config) {
+        let _slow = crate::slow::span("the settings put on");
         // (the mode last picked (Super+Alt+P, `bedrock msg mode`), kept for the next login; the
         // config's mode when it was changed in the file since)
         let conf = c.general.mode.as_deref().and_then(Mode::parse);
@@ -813,7 +814,7 @@ pub fn areas(space: &smithay::desktop::Space<WindowElement>, o: &Output) -> Opti
 impl<BackendData: Backend> AnvilState<BackendData> {
     /// the screens laid out: each where it was set to be, the rest to the right
     pub fn fixup_screens(&mut self) {
-        let set: std::collections::BTreeMap<String, (i32, i32)> = self.wm.config.output.iter().filter_map(|(n, c)| c.position.map(|[x, y]| (n.clone(), (x, y)))).collect();
+        let set: std::collections::BTreeMap<String, (i32, i32)> = self.wm.config.output.iter().filter_map(|(n, c)| c.position.map(|[x, y]| (n.clone(), crate::places::sane(x, y)))).collect();
         // (in the order they were first seen: one unplugged and back, or a monitor that slept, came last
         // and stood on the other side, left and right changed round)
         for o in self.space.outputs() {
@@ -1887,7 +1888,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 // (locked: the keys stay with the lock screen; the window gets them at unlock)
                 if !self.is_locked() && !self.wm.keys_stay {
                     self.menus_let_go(w.wl_surface().as_deref());
-                    keyboard.set_focus(self, Some(w.clone().into()), serial);
+                    let to: crate::focus::KeyboardFocusTarget = w.clone().into();
+                    if self.x_grab.as_ref().is_some_and(|g| g.2.as_ref() != Some(&to)) {
+                        self.x_keys_let_go(true);
+                    }
+                    keyboard.set_focus(self, Some(to), serial);
                 }
                 for e in self.all_windows() {
                     e.set_activate(win_id(&e) == id);
@@ -2056,6 +2061,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         }
         let Some(keyboard) = self.seat.get_keyboard() else { return };
+        self.x_keys_let_go(false);
         // (an input method's hold on it aside: a launcher opened from a text field got the keys late, and
         // the first letter typed in it was lost)
         if keyboard.is_grabbed() && !smithay::wayland::input_method::InputMethodSeat::input_method(&self.seat).keyboard_grabbed() {
@@ -2199,6 +2205,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             use std::os::unix::process::CommandExt;
             c.pre_exec(|| {
                 libc_setsid();
+                crate::files::as_before();
                 Ok(())
             });
         }
@@ -3291,6 +3298,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     }
 
     pub fn switch_workspace(&mut self, s: usize, to: usize) {
+        let _slow = crate::slow::span("a workspace switched");
         if s >= self.wm.screens.len() || to >= layout::WORKSPACES {
             return;
         }
@@ -3417,9 +3425,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     fn next_keyboard_layout(&mut self) {
         let keyboard = self.seat.get_keyboard().unwrap();
         keyboard.with_xkb_state(self, |mut ctx| {
-            let n = ctx.xkb().lock().unwrap().layouts().count() as u32;
+            let n = ctx.xkb().lock().unwrap_or_else(|e| e.into_inner()).layouts().count() as u32;
             if n > 1 {
-                let cur = ctx.xkb().lock().unwrap().active_layout().0;
+                let cur = ctx.xkb().lock().unwrap_or_else(|e| e.into_inner()).active_layout().0;
                 ctx.set_layout(smithay::input::keyboard::Layout((cur + 1) % n));
             }
         });
@@ -5151,7 +5159,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     pub fn ipc_keyboard(&mut self) -> Value {
         let keyboard = self.seat.get_keyboard().unwrap();
         let (names, cur) = keyboard.with_xkb_state(self, |ctx| {
-            let xkb = ctx.xkb().lock().unwrap();
+            let xkb = ctx.xkb().lock().unwrap_or_else(|e| e.into_inner());
             let names: Vec<String> = xkb.layouts().map(|l| xkb.layout_name(l).to_string()).collect();
             (names, xkb.active_layout().0)
         });
@@ -5380,7 +5388,7 @@ pub fn window_names(w: &WindowElement) -> (String, String) {
             st.data_map
                 .get::<XdgToplevelSurfaceData>()
                 .map(|d| {
-                    let g = d.lock().unwrap();
+                    let g = d.lock().unwrap_or_else(|e| e.into_inner());
                     (g.title.clone().unwrap_or_default(), g.app_id.clone().unwrap_or_default())
                 })
                 .unwrap_or_default()

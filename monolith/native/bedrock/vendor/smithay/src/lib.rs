@@ -1,3 +1,8 @@
+// Bedrock: every `.lock().unwrap()` in this tree is `.lock().unwrap_or_else(|e| e.into_inner())`.
+// A panic in Bedrock is caught now (one app closed, or one turn of the loop lost) and the session
+// goes on; but a std Mutex that was held just then stays "poisoned", and `.lock().unwrap()` on it
+// panics for ever after: the pointer's on every move of the mouse, the keyboard's on every key, the
+// panels' on every frame. Five panics in a row end the session, so one caught mistake still did.
 #![cfg_attr(docsrs, feature(doc_auto_cfg))]
 #![warn(missing_docs, missing_debug_implementations, rust_2018_idioms)]
 // Allow acronyms like EGL

@@ -186,6 +186,9 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     // input-related fields
     /// keys whose press was a shortcut: their release held back from the app too (by key code)
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
+    /// an X11 app's hold on the keyboard, while it's the one in force: whether the app still has it,
+    /// the hold's serial, and who gets the keys (see `x_keys_let_go`)
+    pub x_grab: Option<(Alive, smithay::utils::Serial, Option<KeyboardFocusTarget>)>,
     /// Super pressed alone, when: let go with nothing else between, it's a tap (Wm::super_tap)
     /// With it, the key that began it
     pub super_tap: Option<(std::time::Instant, u32)>,
@@ -261,7 +264,7 @@ impl<BackendData: Backend> ClientDndGrabHandler for AnvilState<BackendData> {
                     .get::<CursorImageSurfaceData>()
                     .unwrap()
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .hotspot;
                 Point::from((-hotspot.x, -hotspot.y))
             })
@@ -574,6 +577,9 @@ impl<BackendData: Backend> XdgActivationHandler for AnvilState<BackendData> {
     /// copy of it was started a moment ago (crate::started: an app that runs only once, given
     /// another file to open)
     fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        // (old ones let go: every token ever given stayed for the whole session, each with its
+        // app's name and a hold on a window's record, long after that window had closed)
+        self.xdg_activation_state.retain_tokens(|_, d| d.timestamp.elapsed() < Duration::from_secs(300));
         let yours = data.serial.as_ref().is_some_and(|(serial, seat)| {
             let keyboard = self.seat.get_keyboard().unwrap();
             Seat::from_resource(seat) == Some(self.seat.clone())
@@ -754,7 +760,9 @@ delegate_fractional_scale!(@<BackendData: Backend + 'static> AnvilState<BackendD
 
 impl<BackendData: Backend + 'static> SecurityContextHandler for AnvilState<BackendData> {
     fn context_created(&mut self, source: SecurityContextListenerSource, security_context: SecurityContext) {
-        self.handle
+        // (an app may hand over a file that can't be listened on: that ended the session)
+        let added = self
+            .handle
             .insert_source(source, move |client_stream, _, data| {
                 let client_state = ClientState {
                     security_context: Some(security_context.clone()),
@@ -766,14 +774,60 @@ impl<BackendData: Backend + 'static> SecurityContextHandler for AnvilState<Backe
                 {
                     warn!("Error adding wayland client: {}", err);
                 };
-            })
-            .expect("Failed to init wayland socket source");
+            });
+        if let Err(err) = added {
+            warn!("an app's own socket can't be listened on: {}", err.error);
+        }
     }
 }
 delegate_security_context!(@<BackendData: Backend + 'static> AnvilState<BackendData>);
 
+/// whether something is still there (an X11 app's hold on the keyboard)
+pub struct Alive(pub Box<dyn Fn() -> bool>);
+impl std::fmt::Debug for Alive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Alive({})", (self.0)())
+    }
+}
+
+impl<BackendData: Backend + 'static> AnvilState<BackendData> {
+    /// an X11 app's hold on the keyboard let go: one the app has ended itself, or (`any`) whichever.
+    /// An ended one stayed in force until the next key: a click on another window after an X11
+    /// menu had closed didn't give that window the keys (a second click did), and the first key
+    /// typed went back to the old app. `any`: you chose another window (Alt+Tab, a workspace), and
+    /// what you type goes there, not on to the X11 window that held the keys
+    pub(crate) fn x_keys_let_go(&mut self, any: bool) {
+        let Some((alive, serial, _)) = self.x_grab.as_ref() else { return };
+        let Some(keyboard) = self.seat.get_keyboard() else { return };
+        // (something else has the keys since, a menu say: that one isn't ours to end)
+        if !keyboard.has_grab(*serial) {
+            self.x_grab = None;
+            return;
+        }
+        if any || !(alive.0)() {
+            self.x_grab = None;
+            keyboard.unset_grab(self);
+        }
+    }
+}
+
 #[cfg(feature = "xwayland")]
 impl<BackendData: Backend + 'static> XWaylandKeyboardGrabHandler for AnvilState<BackendData> {
+    fn grab(&mut self, _surface: WlSurface, seat: Seat<Self>, grab: smithay::wayland::xwayland_keyboard_grab::XWaylandKeyboardGrab<Self>) {
+        use smithay::input::keyboard::KeyboardGrab as _;
+        // (locked: the keys are the lock screen's. An X11 app that took them then got what was typed,
+        // the password too, and the screen couldn't be unlocked while it held them)
+        if self.is_locked() {
+            return;
+        }
+        if let Some(keyboard) = seat.get_keyboard() {
+            let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+            let (object, to) = (grab.grab().clone(), grab.start_data().focus.clone());
+            self.x_grab = Some((Alive(Box::new(move || object.is_alive())), serial, to));
+            keyboard.set_grab(self, grab, serial);
+        }
+    }
+
     fn keyboard_focus_for_xsurface(&self, surface: &WlSurface) -> Option<KeyboardFocusTarget> {
         let elem = self
             .space
@@ -994,6 +1048,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             #[cfg(feature = "xwayland")]
             xdrag_given: Default::default(),
             suppressed_keys: Vec::new(),
+            x_grab: None,
             super_tap: None,
             super_codes: Vec::new(),
             super_tap_fire: false,
@@ -1264,7 +1319,13 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 self.x11_out_moved();
             }
             Tell::Ended => {
-                let Some(d) = self.xout_on.take() else { return };
+                let Some(d) = self.xout_on.take() else {
+                    // (never left lying over the X11 windows, whatever came before)
+                    if let Some(x) = self.xout.as_mut() {
+                        x.over(false);
+                    }
+                    return;
+                };
                 if d.offered {
                     d.off.store(true, std::sync::atomic::Ordering::Relaxed);
                     let pointer = self.pointer.clone();
@@ -1391,7 +1452,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         let mut held = false;
         let mut look = |states: &smithay::wayland::compositor::SurfaceData| {
             if let Some(c) = states.data_map.get::<CommitTimerBarrierStateUserData>() {
-                held |= c.lock().unwrap().next_deadline().is_some();
+                held |= c.lock().unwrap_or_else(|e| e.into_inner()).next_deadline().is_some();
             }
         };
         for w in self.space.elements() {
@@ -1451,7 +1512,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 if let Some(mut commit_timer_state) = states
                     .data_map
                     .get::<CommitTimerBarrierStateUserData>()
-                    .map(|commit_timer| commit_timer.lock().unwrap())
+                    .map(|commit_timer| commit_timer.lock().unwrap_or_else(|e| e.into_inner()))
                 {
                     commit_timer_state.signal_until(frame_target);
                     // (none when its app has just gone: its window is still in the list till the
@@ -1467,7 +1528,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 if let Some(mut commit_timer_state) = states
                     .data_map
                     .get::<CommitTimerBarrierStateUserData>()
-                    .map(|commit_timer| commit_timer.lock().unwrap())
+                    .map(|commit_timer| commit_timer.lock().unwrap_or_else(|e| e.into_inner()))
                 {
                     commit_timer_state.signal_until(frame_target);
                     // (none when its app has just gone: its window is still in the list till the
@@ -1484,7 +1545,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         if let Some(lock) = self.extras.lock_surfaces.get(&output.name()) {
             with_surfaces_surface_tree(lock.wl_surface(), |surface, states| {
                 if let Some(c) = states.data_map.get::<CommitTimerBarrierStateUserData>() {
-                    c.lock().unwrap().signal_until(frame_target);
+                    c.lock().unwrap_or_else(|e| e.into_inner()).signal_until(frame_target);
                     if let Some(client) = surface.client() { clients.insert(client.id(), client); }
                 }
             });
@@ -1495,7 +1556,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 if let Some(mut commit_timer_state) = states
                     .data_map
                     .get::<CommitTimerBarrierStateUserData>()
-                    .map(|commit_timer| commit_timer.lock().unwrap())
+                    .map(|commit_timer| commit_timer.lock().unwrap_or_else(|e| e.into_inner()))
                 {
                     commit_timer_state.signal_until(frame_target);
                     // (none when its app has just gone: its window is still in the list till the
@@ -1510,7 +1571,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 if let Some(mut commit_timer_state) = states
                     .data_map
                     .get::<CommitTimerBarrierStateUserData>()
-                    .map(|commit_timer| commit_timer.lock().unwrap())
+                    .map(|commit_timer| commit_timer.lock().unwrap_or_else(|e| e.into_inner()))
                 {
                     commit_timer_state.signal_until(frame_target);
                     // (none when its app has just gone: its window is still in the list till the

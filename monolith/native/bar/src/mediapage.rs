@@ -105,7 +105,16 @@ thread_local! {
     /// the page's backdrop as last made (what says which, the picture), and the cover as it's shown
     static BACK: std::cell::RefCell<Option<(String, Pixmap)>> = const { std::cell::RefCell::new(None) };
     static COVER: std::cell::RefCell<Option<(String, Pixmap)>> = const { std::cell::RefCell::new(None) };
+    /// the backdrop before this one, while this one comes in over it (since when, for how many seconds)
+    static BACK_WAS: std::cell::RefCell<Option<(Pixmap, std::time::Instant, f32)>> = const { std::cell::RefCell::new(None) };
+    /// the colour the page is on its way to (View.tone is where it is now): the backdrop's
+    static TONE_TO: std::cell::Cell<Option<[f32; 4]>> = const { std::cell::Cell::new(None) };
 }
+/// the colour the page's colours are gliding to: the backdrop is made in it once, and comes in
+/// over the one before (made in each colour on the way, it was made anew at every frame)
+pub fn tone_goal(c: Color) { TONE_TO.with(|t| t.set(Some([c.red(), c.green(), c.blue(), c.alpha()]))); }
+/// (the backdrop is still coming in: more frames)
+pub fn fading() -> bool { BACK_WAS.with(|w| w.borrow().is_some()) }
 /// the kept pictures let go (the menu closed)
 thread_local! {
     /// plain lyrics scrolled: how far, how far it can go, and for which song
@@ -140,7 +149,7 @@ pub fn plain_scroll(d: f32) -> bool {
     PLAIN_SCROLL.with(|c| { let mut st = c.borrow_mut(); let n = (st.0 + d).clamp(0.0, st.1); let moved = n != st.0; st.0 = n; moved })
 }
 
-pub fn forget() { BACK.with(|b| *b.borrow_mut() = None); COVER.with(|c| *c.borrow_mut() = None); LANGS.with(|c| c.set(false)); crate::lyrmask::forget(); }
+pub fn forget() { BACK.with(|b| *b.borrow_mut() = None); BACK_WAS.with(|b| *b.borrow_mut() = None); TONE_TO.with(|t| t.set(None)); COVER.with(|c| *c.borrow_mut() = None); LANGS.with(|c| c.set(false)); crate::lyrmask::forget(); }
 
 /// `src` laid over `dst` (both premultiplied, the same size)
 fn over(dst: &mut [u8], src: &[u8]) {
@@ -151,6 +160,18 @@ fn over(dst: &mut [u8], src: &[u8]) {
         if a == 255 { d.copy_from_slice(s); continue; }
         let inv = 255 - a;
         for c in 0..4 { d[c] = (s[c] as u32 + ((d[c] as u32 * inv + 128) * 257 >> 16)).min(255) as u8; }
+    }
+}
+
+/// `was` on its way to `now` (k: 0 the one, 1 the other), laid over `dst` (all premultiplied, the same size)
+fn over_mix(dst: &mut [u8], was: &[u8], now: &[u8], k: f32) {
+    if dst.len() != now.len() || was.len() != now.len() { return over(dst, now); }
+    let k = (k.clamp(0.0, 1.0) * 256.0) as u32;
+    for ((d, a), b) in dst.chunks_exact_mut(4).zip(was.chunks_exact(4)).zip(now.chunks_exact(4)) {
+        if a[3] == 0 && b[3] == 0 { continue; }
+        let m: [u32; 4] = std::array::from_fn(|c| (a[c] as u32 * (256 - k) + b[c] as u32 * k) >> 8);
+        let inv = 255 - m[3].min(255);
+        for c in 0..4 { d[c] = (m[c] + ((d[c] as u32 * inv + 128) * 257 >> 16)).min(255) as u8; }
     }
 }
 
@@ -364,8 +385,7 @@ fn all(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, f32),
     if k_track < 1.0 || k_words < 1.0 { mo.moving = true; }
     if idle && only.is_none() {
         staged(pm, k_in[0], (0.0, top * s, cw_px, (top + TOP_H + 8.0) * s), |pm| {
-            let lines = crate::netpage::balanced(p, "Play something in any app (a music player, a browser, a video) and it shows up here", 13.0 * s, (pw - 64.0) * s);
-            let total = 72.0 + 10.0 + 27.0 + 8.0 + lines.len() as f32 * 17.0;
+            let total = 72.0 + 10.0 + 27.0;
             let mut y = top + (TOP_H + 8.0 - total) / 2.0;
             let cx = x0 + pw / 2.0;
             if look.blobs {
@@ -379,8 +399,6 @@ fn all(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, f32),
             let t = "Nothing is playing";
             let tw = p.width_k(t, 20.0 * s, 5) / s;
             p.text_k(pm, t, (cx - tw / 2.0) * s, (y + 13.5) * s, 20.0 * s, text, 5);
-            y += 27.0 + 8.0;
-            for l in lines { let lw = p.width_k(&l, 13.0 * s, 0) / s; p.text_k(pm, &l, (cx - lw / 2.0) * s, (y + 8.5) * s, 13.0 * s, sub, 0); y += 17.0; }
         });
     }
     let cut = |p: &mut Painter, t: &str, px: f32, k: u8, room: f32| { let mut x = t.to_string(); if p.width_k(&x, px, k) <= room { return x; } while p.width_k(&format!("{x}…"), px, k) > room && x.chars().count() > 1 { x.pop(); } format!("{x}…") };
@@ -394,10 +412,32 @@ fn all(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, f32),
     let art_id = v.art.map(|a| (crate::draw::pic_key(a), a.width(), a.height()));
     let card = p.colors.card;
     let see = p.colors.see;
-    let key = format!("{art_id:?} {} {} {panel:?} {s} {top} {:?} {card:?} {see} {}", pm.width(), pm.height(), tone.to_color_u8(), look.square) + &crate::joined::stamp();
+    // (in the colour the page is going to, not the one it's passing through: made once a cover)
+    let glide_tone = tone;
+    let tone = TONE_TO.with(|t| t.get()).and_then(|c| Color::from_rgba(c[0], c[1], c[2], c[3])).unwrap_or(tone);
+    // (what it's made for, then what it shows: another cover or colour on the same page comes in
+    // over the one before; anything else changed, it's simply the new one)
+    let place = format!("{} {} {panel:?} {s} {top} {card:?} {see} {}", pm.width(), pm.height(), look.square) + &crate::joined::stamp();
+    let key = format!("{place}\u{1}{art_id:?} {:?}", tone.to_color_u8());
     BACK.with(|b| {
         let mut b = b.borrow_mut();
         if b.as_ref().is_none_or(|k| k.0 != key) {
+            let moves = crate::draw::animations_on() && !crate::draw::reduced_motion() && !crate::draw::still();
+            let was = b.take().filter(|o| moves && o.0.split_once('\u{1}').is_some_and(|x| x.0 == place)).map(|o| o.1);
+            // (one still coming in when the next song starts: from where that one had got to)
+            let was = was.map(|mut new| {
+                if let Some((old, t0, dur)) = BACK_WAS.with(|w| w.borrow_mut().take()) {
+                    let k = (t0.elapsed().as_secs_f32() / dur.max(0.001)).min(1.0);
+                    if k < 1.0 && old.data().len() == new.data().len() {
+                        let mut mixed = old.clone();
+                        mixed.data_mut().fill(0);
+                        over_mix(mixed.data_mut(), old.data(), new.data(), k * k * (3.0 - 2.0 * k));
+                        new = mixed;
+                    }
+                }
+                new
+            });
+            BACK_WAS.with(|w| *w.borrow_mut() = was.map(|o| (o, std::time::Instant::now(), crate::draw::ms(crate::draw::HUE_MS))));
             *b = Pixmap::new(pm.width(), pm.height()).map(|mut back| {
                 let mut bm = back.as_mut();
                 let mut mask = tiny_skia::Mask::new(bm.width(), bm.height());
@@ -439,8 +479,18 @@ fn all(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, f32),
                 (key.clone(), back)
             });
         }
-        if let Some((_, back)) = b.as_ref() { over(pm.data_mut(), back.data()); }
+        if let Some((_, back)) = b.as_ref() {
+            let k = BACK_WAS.with(|w| {
+                let mut w = w.borrow_mut();
+                let k = w.as_ref().map(|(_, t0, dur)| (t0.elapsed().as_secs_f32() / dur.max(0.001)).min(1.0)).filter(|k| *k < 1.0);
+                if k.is_none() { *w = None; }
+                if let (Some(k), Some((old, ..))) = (k, w.as_ref()) { over_mix(pm.data_mut(), old.data(), back.data(), k * k * (3.0 - 2.0 * k)); }
+                k
+            });
+            if k.is_none() { over(pm.data_mut(), back.data()); }
+        }
     });
+    let tone = glide_tone;
     // the record (or a square cover, square styles)
     staged(pm, k_in[0], ((tx - 30.0) * s, (ty - 30.0) * s, (tx + cs + 30.0) * s, (ty + cs + 36.0) * s), |pm| {
         let d = (cs * s).ceil();
@@ -460,7 +510,8 @@ fn all(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, f32),
                     if let Some(l) = last { a = (a + now.duration_since(l).as_secs_f32().min(0.25) * 45.0 * fast) % 360.0; }
                     TURN.with(|t| t.set((a, Some(now))));
                 } else { TURN.with(|t| t.set((a, None))); }
-                a
+                // (the song started over: wound back)
+                a - (crate::songline::wound(crate::songline::Of::Shell) * 360.0 % 360.0) as f32
             };
             let place = Transform::from_translate(at.0 as f32, at.1 as f32).pre_concat(Transform::from_rotate_at(turn, d / 2.0, d / 2.0));
             let quality = if turn == 0.0 { tiny_skia::FilterQuality::Nearest } else { tiny_skia::FilterQuality::Bilinear };

@@ -36,6 +36,13 @@ pub fn slow(what: &str, ms: f64) {
     if n < 300 { eprintln!("slow: {what} {ms:.0} ms"); } else if n == 300 { eprintln!("slow: (no more of these written this run)"); }
 }
 
+/// ms of processor time this thread has used: what a wait was spent on, work or waiting
+pub fn worked_ms() -> f64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t); }
+    t.tv_sec as f64 * 1000.0 + t.tv_nsec as f64 / 1e6
+}
+
 /// ms since the shell's first timing (the test session's log)
 pub fn since_start_ms() -> f64 { start().elapsed().as_secs_f64() * 1000.0 }
 

@@ -385,7 +385,7 @@ pub fn on_commit_buffer_handler<D: 'static>(surface: &WlSurface) {
                     .get::<RendererSurfaceStateUserData>()
                     .unwrap()
                     .lock()
-                    .unwrap();
+                    .unwrap_or_else(|e| e.into_inner());
                 data.update_buffer(states);
             },
             |_, _, _| true,
@@ -400,7 +400,7 @@ pub fn on_commit_buffer_handler<D: 'static>(surface: &WlSurface) {
                     if let Some(mut state) = data
                         .data_map
                         .get::<RendererSurfaceStateUserData>()
-                        .map(|s| s.lock().unwrap())
+                        .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()))
                     {
                         state.reset();
                     }
@@ -477,7 +477,7 @@ where
 {
     compositor::with_states(surface, |states| {
         let data = states.data_map.get::<RendererSurfaceStateUserData>()?;
-        Some(cb(&mut data.lock().unwrap()))
+        Some(cb(&mut data.lock().unwrap_or_else(|e| e.into_inner())))
     })
 }
 
@@ -497,7 +497,7 @@ where
 {
     if let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() {
         let context_id = renderer.context_id().erased();
-        let mut data_ref = data.lock().unwrap();
+        let mut data_ref = data.lock().unwrap_or_else(|e| e.into_inner());
         let data = &mut *data_ref;
 
         let last_commit = data.renderer_seen.get(&context_id);
@@ -561,7 +561,7 @@ where
             }
 
             if let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() {
-                let mut data_ref = data.lock().unwrap();
+                let mut data_ref = data.lock().unwrap_or_else(|e| e.into_inner());
                 let data = &mut *data_ref;
                 // Now, should we be drawn ?
                 if data.textures.contains_key(&renderer.context_id().erased()) {

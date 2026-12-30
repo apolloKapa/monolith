@@ -119,12 +119,13 @@ where
             }
             xdg_toplevel::Request::SetMaxSize { width, height } => {
                 with_toplevel_pending_state(data, |toplevel_data| {
-                    toplevel_data.max_size = (width, height).into();
+                    // Bedrock: less than nothing is no limit
+                    toplevel_data.max_size = (width.max(0), height.max(0)).into();
                 });
             }
             xdg_toplevel::Request::SetMinSize { width, height } => {
                 with_toplevel_pending_state(data, |toplevel_data| {
-                    toplevel_data.min_size = (width, height).into();
+                    toplevel_data.min_size = (width.max(0), height.max(0)).into();
                 });
             }
             xdg_toplevel::Request::SetMaximized => {
@@ -160,7 +161,7 @@ where
         data: &XdgShellSurfaceUserData,
     ) {
         data.alive_tracker.destroy_notify();
-        data.decoration.lock().unwrap().take();
+        data.decoration.lock().unwrap_or_else(|e| e.into_inner()).take();
 
         if let Some(index) = state
             .xdg_shell_state()
@@ -177,7 +178,7 @@ where
                     .get::<XdgToplevelSurfaceData>()
                     .unwrap()
                     .lock()
-                    .unwrap() = Default::default();
+                    .unwrap_or_else(|e| e.into_inner()) = Default::default();
 
                 let mut guard = states.cached_state.get::<SurfaceCachedState>();
                 *guard.pending() = Default::default();
@@ -199,7 +200,7 @@ where
             .get::<XdgToplevelSurfaceData>()
             .unwrap()
             .lock()
-            .unwrap())
+            .unwrap_or_else(|e| e.into_inner()))
     })
 }
 

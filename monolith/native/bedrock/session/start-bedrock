@@ -46,16 +46,34 @@ elif [ -t 0 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
         held=1
     fi
 fi
+# did it stop with an error? Its own (1, 101), stuck and ended by its own watchdog (70), ended by
+# the kernel or a library (132 to 139: a crash, the graphics driver's abort, out of memory).
+# Until 8.2.7 70 and 137 weren't among them: the login screen just came back, nothing said
+bad() {
+    case "$1" in 1 | 70 | 101 | 132 | 133 | 134 | 135 | 136 | 137 | 139) return 0 ;; esac
+    return 1
+}
+# its log from such a stop, kept: ~/.local/state/bedrock/stopped/DATE-codeN.log, the ten newest.
+# (bedrock.log is the next login's by then, and the one after that has it gone: nobody could
+# say afterwards why a desktop had ended a day ago)
+keep() {
+    bad "$1" && [ -f "$logs/bedrock.log" ] || return 0
+    mkdir -p "$logs/stopped" 2>/dev/null || return 0
+    kept="$logs/stopped/$(date '+%Y%m%d-%H%M%S')-code$1.log"
+    { echo "Bedrock stopped with code $1, $(date '+%F %T')"; tail -n 400 "$logs/bedrock.log"; } > "$kept" 2>/dev/null
+    ls -1t "$logs/stopped" 2>/dev/null | sed '1,10d' | while IFS= read -r old; do rm -f "$logs/stopped/$old"; done
+}
 tell() {
     [ "$1" = 0 ] || [ -z "$console" ] && return 0
     # (a login screen's session: only when it stopped with an error, not when it was told to end,
     # or the wait would hold up every logout and shutdown)
-    if [ -n "$held" ]; then case "$1" in 1 | 101 | 132 | 134 | 139) ;; *) return 0 ;; esac; fi
+    if [ -n "$held" ]; then bad "$1" || return 0; fi
     esc=$(printf '\033')
     {
         [ -z "$held" ] || printf '\033[2J\033[H\n'
         echo "Bedrock stopped (code $1). The end of its log, $logs/bedrock.log:"
         tail -n 15 "$logs/bedrock.log" 2>/dev/null | sed "s/${esc}\[[0-9;]*m//g"
+        [ -z "${kept:-}" ] || echo "Kept for a report: $kept"
         [ -z "$held" ] || printf '\nBack to the login screen in 20 seconds. Your other desktops are there too.\n'
     } >&3
     [ -n "$held" ] || return 0
@@ -81,9 +99,11 @@ leave() {
         [ -n "$relay" ] && [ -f "$XDG_RUNTIME_DIR/monolith-next" ] && exec sh "$relay" next bedrock
     else
         # (the first desktop of this login, from a login screen: nobody else says why it stopped)
+        keep "$1"
         [ -z "${MONOLITH_RELAY_FIRST:-}" ] || [ -n "${MONOLITH_RELAY_CONSOLE:-}" ] || tell "$1"
         exit "$1"
     fi
+    keep "$1"
     tell "$1"
     if [ "$1" = 1 ] && { [ -z "$console" ] || [ -n "$held" ]; }; then exit 2; fi
     exit "$1"
@@ -122,7 +142,9 @@ once() {
 # did it stop with an error (its own, a panic, a crash) within seconds of starting?
 at_once() {
     case "$code" in 1 | 101 | 132 | 134 | 139) ;; *) return 1 ;; esac
-    [ $(($(date +%s) - t0)) -lt 8 ]
+    # (20: "no screen takes a frame" comes after a hundred tries, which on a slow computer was past
+    # the 8 this was, so the login screen came back at every login with no second try)
+    [ $(($(date +%s) - t0)) -lt 20 ]
 }
 run_bedrock() {
     once "$@"

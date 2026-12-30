@@ -367,17 +367,27 @@ fn song_card(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, 
     let lines = crate::faces::wrap_pub(p, &crate::i18n::theirs(&name), 19.0 * s, room * s, 5);
     let two = lines.len() > 1;
     let mut ty = cy + if two { 24.0 } else { 38.0 };
-    for (i, t) in lines.iter().take(2).enumerate() {
+    // (no song: the words in the middle of what's beside the cover, level with its middle, and the
+    // buttons in the middle under them; with a song both start beside the record)
+    let (left, right) = (ix + cv, ix + iw);
+    let mid = (left + right) / 2.0;
+    if !has {
+        let px = fit_px_k(p, &name, 19.0, right - left - 24.0, s, 5);
+        centered(p, pm, &name, mid, cy + cv / 2.0, px, k.text, 5, s);
+    }
+    let aside = mo.to(id("hbnone", 0), if has { 0.0 } else { mid - (tx + 60.0) }, 320.0, OUT_CUBIC);
+    for (i, t) in lines.iter().take(if has { 2 } else { 0 }).enumerate() {
         let t = if i == 1 && lines.len() > 2 { format!("{t}…") } else { t.clone() };
         say(p, pm, &t, tx, ty, 19.0, 5, room, k.text, s);
         ty += 24.0;
     }
     let album = told(|t| t.album.clone());
-    let by = m.map_or_else(|| "Play something and it shows up here".to_string(), |m| [m.2.clone(), album].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · "));
-    for t in crate::faces::wrap_pub(p, &by, 12.0 * s, room * s, 0).iter().take(2) { say(p, pm, t, tx, ty, 12.0, 0, room, k.sub, s); ty += 16.0; }
+    let by = m.map_or_else(String::new, |m| [m.2.clone(), album].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · "));
+    // (no song: its name line alone says so)
+    if !by.is_empty() { for t in crate::faces::wrap_pub(p, &by, 12.0 * s, room * s, 0).iter().take(2) { say(p, pm, t, tx, ty, 12.0, 0, room, k.sub, s); ty += 16.0; } }
     let row = cy + cv - 28.0;
     for (n, (ic, bx, d, lead, hit)) in [("skip_previous", 18.0, 34.0, false, Hit::Prev), (if playing { "pause" } else { "play_arrow" }, 64.0, 44.0, true, Hit::Play), ("skip_next", 110.0, 34.0, false, Hit::Next), ("open_in_full", 152.0, 32.0, false, Hit::Expand)].into_iter().enumerate() {
-        button(p, pm, v, 10 + n, ic, tx - 4.0 + bx, row, d, lead, has || hit == Hit::Expand, hit, s, mo, k, hits);
+        button(p, pm, v, 10 + n, ic, tx - 4.0 + bx + aside, row, d, lead, has || hit == Hit::Expand, hit, s, mo, k, hits);
     }
     // where it is
     let (pos, len) = song();
@@ -771,7 +781,9 @@ fn this_pc(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s:
     // (the tanks: as tall as there's room for, what each holds under it)
     let top = y + 38.0;
     let (tw, th) = (74.0, dy - 10.0 - 32.0 - top);
-    for (i, (val, big, small)) in [(cpu, cpu.map_or("—".into(), pct), "CPU"), (mem, st.filter(|t| t.mem_used > 0).map_or("—".into(), |t| bytes(t.mem_used)), "RAM")].into_iter().enumerate() {
+    // (memory as a share too, as the processor beside it; how much that is goes under it, by its name (#122))
+    let ram = st.filter(|t| t.mem_used > 0).map_or("RAM".to_string(), |t| format!("RAM · {}", bytes(t.mem_used)));
+    for (i, (val, big, small)) in [(cpu, cpu.map_or("—".into(), pct), "CPU"), (mem, mem.filter(|_| st.is_some_and(|t| t.mem_used > 0)).map_or("—".into(), pct), ram.as_str())].into_iter().enumerate() {
         let bx = ix + 4.0 + i as f32 * (tw + 18.0);
         art::pillar(i, (bx, top, tw, th), val, k.accent, k.text, set().pillars);
         let mid = bx + tw * if set().pillars { 0.44 } else { 0.5 };
@@ -860,7 +872,8 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s:
     let (used, all) = st.map_or((0, 0), |t| (t.mem_used, t.mem_total));
     let free = mon.mem[2] as f32 / all.max(1) as f32;
     let swap = mon.mem[3].saturating_sub(mon.mem[4]);
-    gauge(p, pm, 2, cell(2), ("Memory", if used > 0 { bytes(used) } else { "—".into() }, if all > 0 { format!("{:.1} / {}", used as f64 / 1073741824.0, bytes(all)) } else { "—".into() }, mem), minute(v, 2),
+    // (its dial says a share, as the two beside it; the amount is at the right (#122))
+    gauge(p, pm, 2, cell(2), ("Memory", if used > 0 && all > 0 { pct(mem) } else if used > 0 { bytes(used) } else { "—".into() }, if all > 0 { format!("{:.1} / {}", used as f64 / 1073741824.0, bytes(all)) } else { "—".into() }, mem), minute(v, 2),
         Bars::Parts(vec![(mem, 1.0), ((1.0 - mem - free).max(0.0), 0.45)]), join(vec![crate::i18n::trf("cache {}", &[&bytes((mon.mem[1].saturating_sub(mon.mem[2])).min(all))]), if mon.mem[3] > 0 { crate::i18n::trf("swap {}", &[&bytes(swap)]) } else { String::new() }]), false, s, k);
     const HOT: f32 = 85.0;
     let warm = temp.is_some_and(|t| t >= HOT);
@@ -1035,8 +1048,10 @@ fn song_page(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, 
     let room = sx - 10.0 - tx;
     let over = |h: &M| m.hover == Some(h);
     if !has {
-        say(p, pm, "Nothing is playing", tx, y + 96.0, 20.0, 5, room, k.text, s);
-        for (i, t) in crate::netpage::balanced(p, "Play something in any app (a music player, a browser, a video) and it shows up here", 12.0 * s, room * s).iter().take(4).enumerate() { p.text_k(pm, t, tx * s, (y + 122.0 + i as f32 * 16.0) * s, 12.0 * s, k.sub, 0); }
+        // (these words alone, in the middle of the room between the record and the waves)
+        let t = crate::i18n::tr("Nothing is playing");
+        let px = fit_px_k(p, t, 20.0, room, s, 5);
+        centered(p, pm, t, tx + room / 2.0, y + top_h / 2.0, px, k.text, 5, s);
     } else {
         caps_px(p, pm, if playing { "Playing" } else { "Paused" }, tx, y + 32.0, room, 10.0, s, k.sub);
         let t = crate::i18n::theirs(&m.media.title);

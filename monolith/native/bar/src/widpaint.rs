@@ -1347,7 +1347,8 @@ fn scene_parts(e: &Edit, name: &str, lw: f32, lh: f32, gens: &mut std::collectio
     }
     let gap_box = |hz: bool, from: f32, to: f32, cross: f32| -> [f32; 4] {
         let (a, b) = (from.min(to), from.max(to));
-        if hz { [a - 4.0, cross - 14.0, b - a + 8.0, 28.0] } else { [cross - 50.0, a - 4.0, 100.0, b - a + 8.0] }
+        // (a short one's label is wider than it: its ends stayed behind as the widget went on)
+        if hz { let half = ((b - a) / 2.0 + 4.0).max(44.0); [(a + b) / 2.0 - half, cross - 14.0, half * 2.0, 28.0] } else { [cross - 50.0, a - 4.0, 100.0, b - a + 8.0] }
     };
     if e.guide_screen == name {
         for g in &e.guides { let r = [g[0] - 1.0, g[1] - 1.0, g[2].max(1.0) + 2.0, g[3].max(1.0) + 2.0]; out.push((key(&|h| bits(h, &r)), r)); }
@@ -2043,7 +2044,19 @@ mod tests {
             scene(&mut ui, e, "A", &ctx, w as f32, h as f32, &mut Vec::new());
             // (a pixel on a part's rim can be a shade off: the lines are cut there. A line left behind or missing is 76 and more)
             let bad = shown.chunks_exact(4).zip(fresh.data().chunks_exact(4)).position(|(a, b)| a.iter().zip(b).any(|(x, y)| (*x as i32 - *y as i32).abs() > 40));
-            assert!(bad.is_none(), "step {n} ({what}): pixel {},{} differs from the scene drawn anew", bad.unwrap() as u32 % w, bad.unwrap() as u32 / w);
+            // (all that differs, to find what it is by: how much, where, and an example)
+            if let Some(b) = bad {
+                let off: Vec<(u32, u32)> = shown.chunks_exact(4).zip(fresh.data().chunks_exact(4)).enumerate().filter(|(_, (a, b))| a.iter().zip(b.iter()).any(|(x, y)| (*x as i32 - *y as i32).abs() > 40)).map(|(i, _)| (i as u32 % w, i as u32 / w)).collect();
+                let (x0, x1) = (off.iter().map(|o| o.0).min().unwrap(), off.iter().map(|o| o.0).max().unwrap());
+                let (y0, y1) = (off.iter().map(|o| o.1).min().unwrap(), off.iter().map(|o| o.1).max().unwrap());
+                if let Some(to) = std::env::var_os("WIDPAINT_SEE").map(std::path::PathBuf::from) {
+                    let mut was = Pixmap::new(w, h).unwrap();
+                    was.data_mut().copy_from_slice(&shown);
+                    let _ = (was.save_png(to.join("shown.png")), fresh.save_png(to.join("anew.png")));
+                    eprintln!("told: {dirty:?}");
+                }
+                panic!("step {n} ({what}): {} pixels in {x0},{y0} to {x1},{y1} differ from the scene drawn anew ({},{}: {:?} shown, {:?} anew)", off.len(), b as u32 % w, b as u32 / w, &shown[b * 4..b * 4 + 4], &fresh.data()[b * 4..b * 4 + 4]);
+            }
             dirty.iter().map(|r| r[2] as i64 * r[3] as i64).sum::<i64>()
         };
         let at = |st: &Stage, x: f32, y: f32| crate::widedit::hit_at(&st.zones, x, y).copied();

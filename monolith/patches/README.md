@@ -27,8 +27,8 @@ checked against the new version and copied into its folder.
 ## niri-underscan.patch: HDMI scaling on niri
 
 The same for niri, which doesn't use aquamarine: niri sets the borders from the same file as a
-screen is turned on (Settings turns it off and on to apply a change). Made for niri 26.04. On
-Gentoo:
+screen is turned on (Settings turns it off and on to apply a change). Made for niri 26.04 and 26.12
+(the same file fits both; the folder's name below is your niri's version). On Gentoo:
 
     sudo mkdir -p /etc/portage/patches/gui-wm/niri-26.04
     sudo cp niri-underscan.patch /etc/portage/patches/gui-wm/niri-26.04/
@@ -54,7 +54,7 @@ niri has no minimising, and tells apps so: kitty and GTK apps leave their minimi
 their title bars. This patch has niri say it can minimise, and pass a window's minimise request on
 to the shell (an IPC event, `WindowMinimizeRequested`); Monolith's Desktop mode then minimises the
 window the way it does from the taskbar (out of sight, back from its taskbar button). Without
-Desktop mode the button does nothing. Made for niri 26.04; it goes beside the underscan patch, in
+Desktop mode the button does nothing. Made for niri 26.04 and 26.12; it goes beside the underscan patch, in
 the same folder. On Gentoo:
 
     sudo mkdir -p /etc/portage/patches/gui-wm/niri-26.04
@@ -68,7 +68,7 @@ then log out and in. Apps opened after that have the button.
 niri draws each window on one screen only: a window dragged towards the next screen was cut off
 at its own screen's edge, then jumped over whole once the pointer crossed. With this patch a
 window being dragged is also drawn on every other screen it reaches over, where it is in the
-layout of your screens, so it slides across (not in the overview). Made for niri 26.04; it goes in
+layout of your screens, so it slides across (not in the overview). Made for niri 26.04 and 26.12; it goes in
 the same folder as the others, and they all build together:
 
     sudo cp niri-move-across-monitors.patch /etc/portage/patches/gui-wm/niri-26.04/
@@ -85,7 +85,7 @@ been there a moment; a tiled window dragged away gets its size back. niri tells 
 nothing while a window is dragged: this patch has it say which edge zone the pointer is in (an IPC
 event, `WindowDragEdge`: as the drag starts, when the zone changes, and when the window is let
 go). niri doesn't move the window itself; the shell does (core/Desk.qml), so without Desktop mode
-nothing changes. Made for niri 26.04; it goes in the same folder as the others:
+nothing changes. Made for niri 26.04 and 26.12; it goes in the same folder as the others:
 
     sudo cp niri-drag-edges.patch /etc/portage/patches/gui-wm/niri-26.04/
     sudo emerge --oneshot gui-wm/niri

@@ -106,6 +106,9 @@ fn between(a: &Geo, b: &Geo, k: f32) -> Geo {
 }
 
 pub struct Gal {
+    /// with the grid's rows on surfaces of their own (wallrows.rs): what the menu's own picture was
+    /// drawn from (nothing of it moving), and whether the last one was such a one, with its panes
+    pub main_is: Option<(String, String)>, pub own_at: Option<(bool, Vec<[f32; 4]>)>,
     pub view: View,
     pub filter: Filter,
     /// Wallpaper Engine's button is there, as its tab is
@@ -178,7 +181,7 @@ pub struct Gal {
 
 impl Gal {
     pub fn new(view: View, desk: bool) -> Gal {
-        Gal { view, filter: Filter::All, engine: false, hue: None, search: None, typing: false, desk, shown: Rc::new(Vec::new()), made_of: None, stamp: 0, favs: Default::default(), past: Vec::new(),
+        Gal { main_is: None, own_at: None, view, filter: Filter::All, engine: false, hue: None, search: None, typing: false, desk, shown: Rc::new(Vec::new()), made_of: None, stamp: 0, favs: Default::default(), past: Vec::new(),
             at: Tween::at(0.0), skew: Tween::at(0.0), grab: None, film: Tween::at(0.0), films: Default::default(), mc: Motion::default(), mr: Motion::default(), ms: Motion::default(), press: None,
             reveal: (Instant::now(), 0.0), came: Default::default(), leave: None, pop: None, worn: Default::default(), strip: None, rail: Rail::default(), toast: None, refresh: None, sprites: Default::default(), switch: None, fresh: None, calm: false, room: usize::MAX / 4, places: Default::default(),
             moving: false, again: None, cols: 5, tint: None, veil: None, play_asked: None, desk_asked: None, panes: Vec::new(), look_at: None }

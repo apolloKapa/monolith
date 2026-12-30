@@ -24,7 +24,8 @@
 #   monolith clips                               your clips: watch, cut, share
 #   monolith point                               a label on everything on your desktop: press one, Settings opens there (for a key)
 #   monolith whiteboard [over]                   draw on the whole screen (over: on top of your apps)
-#   monolith clicker [toggle|start|stop]         Chisel, the autoclicker: its window; toggle: start or stop clicking (for a key)
+#   monolith chisel install | remove | open       Chisel, the autoclicker (an app of its own): installed, taken out, opened
+#   monolith chisel toggle | start | stop         Chisel: start or stop clicking (for a key)
 #   monolith phone [pair]                        your Android phone's screen in a window (scrcpy); pair: over Wi-Fi, once
 #   monolith widgets [lock]                      arrange the desktop's (or lock screen's) widgets
 #   monolith widgets make                         a widget of your own, put together from pieces
@@ -176,6 +177,16 @@ fetched_get() {
     rm -f "$f"
     return $r
 }
+# Chisel, the autoclicker: the program Monolith installed (where its menu entry says it is), then
+# the usual place, then one of your own; nothing when there is none
+chisel_program() {
+    f="${XDG_DATA_HOME:-$HOME/.local/share}/applications/chisel.desktop"
+    p=""
+    grep -qsF "# Made by Monolith (Chisel)." "$f" && p="$(sed -n 's/^# program: //p' "$f" | head -n 1)"
+    case "$p" in /*/chisel) [ -x "$p" ] && { printf '%s\n' "$p"; return 0; } ;; esac
+    [ -x "$HOME/.local/bin/chisel" ] && { printf '%s\n' "$HOME/.local/bin/chisel"; return 0; }
+    command -v chisel 2>/dev/null
+}
 # the pick the installer kept for a group (~/.config/monolith/app-picks)
 app_pick() { awk -v g="$1" '$1 == g { print $2; exit }' "${XDG_CONFIG_HOME:-$HOME/.config}/monolith/app-picks" 2>/dev/null; }
 native_up() { native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; }
@@ -200,7 +211,7 @@ native_ipc() {
         "widgets edit") "$(native_bin)" msg widgets "${3:-desktop}" ;;
         "status toggle") "$(native_bin)" msg autohide ;;
         "hub toggle") "$(native_bin)" msg page "${3:-search}" ;;
-        "tasks record") "$(native_bin)" msg record ;;
+        "tasks record") if [ "$3" = true ]; then "$(native_bin)" msg record region; else "$(native_bin)" msg record; fi ;;
         "tasks timer") "$(native_bin)" msg "timer ${3:-0}" ;;
         "welcome open") "$(native_bin)" msg welcome ;;
         "dock edit") "$(native_bin)" msg "dock edit" ;;
@@ -324,7 +335,7 @@ native_msg() {
         wellbeing|screentime) "$(native_bin)" msg wellbeing ;;
         clips) "$(native_bin)" msg clips ;;
         whiteboard|board) "$(native_bin)" msg whiteboard ;;
-        chisel|clicker|autoclicker) "$(native_bin)" msg clicker ;;
+        chisel|clicker|autoclicker) c="$(chisel_program)"; [ -n "$c" ] && exec "$c"; echo "Chisel isn't installed: monolith chisel install" >&2; return 1 ;;
         keyboard|osk) "$(native_bin)" msg keyboard ;;
         autohide) "$(native_bin)" msg autohide ;;
         autostart) "$(native_bin)" msg settings software ;;
@@ -1062,6 +1073,9 @@ case "$1" in
             if native_up; then if [ "$3" = back ]; then "$(native_bin)" msg alttab back; else "$(native_bin)" msg alttab; fi; fi
             exit
         fi
+        # (`monolith msg debug mem`: what the shell holds, into its log; the word debug was lost on
+        # the way, and a page called "mem" was looked for)
+        if [ "$2" = debug ]; then native_up && exec "$(native_bin)" msg debug "$3"; echo "Monolith isn't running" >&2; exit 1; fi
         name="$3"
         if native_up; then native_msg "$name"; exit; fi
         notify-send -a Monolith "Monolith isn't running" "monolith start starts it" 2>/dev/null
@@ -1300,10 +1314,56 @@ case "$1" in
     clips) "$(native_bin)" msg clips ;;
     point) "$(native_bin)" msg point ;;
     whiteboard|board) if [ "${2:-}" = over ]; then "$(native_bin)" msg whiteboard over; else "$(native_bin)" msg whiteboard; fi ;;
-    chisel|clicker|autoclicker) case "${2:-}" in
-        ""|toggle|start|stop|show|hide|install|remove) "$(native_bin)" msg clicker ${2:+"$2"} ;;
-        *) echo "monolith clicker, or monolith clicker toggle, start, stop, remove or install" >&2; exit 1 ;;
-        esac ;;
+    # Chisel, the autoclicker, an app of its own (Settings → Apps → Extras → Chisel): the release's
+    # build (else built here); or taken out again (what you set stays); or opened, or told to
+    # start and stop (a shortcut's `monolith clicker toggle` from before it was one still works)
+    chisel|clicker|autoclicker)
+        case "${2:-}" in
+            install | update) a="" ;;
+            remove | uninstall) a=--remove ;;
+            "" | open | show | toggle | start | stop | status)
+                c="$(chisel_program)"
+                [ -n "$c" ] || { echo "Chisel isn't installed: monolith chisel install" >&2; exit 1; }
+                case "${2:-}" in "" | open | show) exec "$c" ;; *) exec "$c" "$2" ;; esac ;;
+            # Chisel's own key, a shortcut only while Chisel is open (it asks here, on the desktops
+            # where Monolith keeps the keys): take KEY answers ok, taken or no; give KEY lets it go
+            key)
+                k="$here/shell/scripts/keys.py"
+                [ -f "$k" ] && [ -n "${4:-}" ] || { echo no; exit 0; }
+                case "${3:-}" in
+                    take)
+                        r="$(python3 "$k" add "$4" '{"type": "monolith", "sub": "clicker toggle"}' --alone 2>/dev/null)"
+                        case "$r" in
+                            *'"ok": true'*) ;;
+                            *"already used"*)
+                                # (its own, left from a Chisel that was killed: it has it already)
+                                python3 "$k" list 2>/dev/null | CK="$4" python3 -c 'import json, os, sys
+n = lambda t: "".join(str(t).split()).lower()
+it = [i for i in json.load(sys.stdin).get("items", []) if n(i.get("key")) == n(os.environ["CK"]) and not i.get("off")]
+sys.exit(0 if it and all("clicker toggle" in str(i.get("action", "")).replace(chr(34), "") for i in it) else 1)' 2>/dev/null && { echo ok; exit 0; }
+                                echo taken; exit 0 ;;
+                            *) echo no; exit 0 ;;
+                        esac ;;
+                    give) python3 "$k" remove "$4" >/dev/null 2>&1 ;;
+                    *) echo "monolith chisel key take KEY | give KEY" >&2; exit 1 ;;
+                esac
+                # (Bedrock: its own copy of the keys made again and read, or the key worked only
+                # after the next login)
+                if on_bedrock; then
+                    for b in "$here/install/modules/bedrock_keys.py" "$here/../install/modules/bedrock_keys.py"; do
+                        [ -f "$b" ] && { python3 "$b" >/dev/null 2>&1 && bedrock msg reload-config >/dev/null 2>&1; break; }
+                    done
+                fi
+                echo ok; exit 0 ;;
+            *) printf '%s\n' "monolith chisel install   Chisel installed or updated" "monolith chisel remove    Chisel taken out (what you set stays)" "monolith chisel open      Chisel's window" "monolith chisel toggle    start clicking, or stop (start, stop: just that)" >&2; exit 1 ;;
+        esac
+        for i in "$HOME/.local/share/monolith/install/chisel-get.sh" "$here/native/chisel/get.sh"; do
+            [ -f "$i" ] && exec sh "$i" $a
+        done
+        # (no copy here: the one on GitHub)
+        fetched_get chisel $a
+        exit $?
+        ;;
     # (the shell finds the phone and shows it, or opens the page that says what's missing: phone.rs)
     phone) case "${2:-}" in
         "") exec "$(native_bin)" msg phone ;;
@@ -1323,7 +1383,7 @@ case "$1" in
         esac ;;
     widgets) ipc widgets edit "${2:-desktop}" ;;
     timer) case "${2:-0}" in *[!0-9]*) echo "monolith timer: minutes as a whole number, like 25" >&2; exit 1 ;; esac; ipc tasks timer "${2:-0}" ;;
-    record-menu) ipc capture start video region false ;;
+    record-menu) ipc capture start video last false ;;
     # (`wallpaper set FILE`: handed over as it is, whatever is in its name; it answers itself, so
     # Strata's "Use as wallpaper" can say how it went. #81)
     wallpaper)

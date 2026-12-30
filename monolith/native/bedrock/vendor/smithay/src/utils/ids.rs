@@ -10,7 +10,7 @@ macro_rules! id_gen {
                 LazyLock::new(|| Mutex::new((HashSet::new(), 0)));
 
             pub(crate) fn next() -> usize {
-                let (id_set, counter) = &mut *ID_DATA.lock().unwrap();
+                let (id_set, counter) = &mut *ID_DATA.lock().unwrap_or_else(|e| e.into_inner());
 
                 if id_set.len() == usize::MAX {
                     panic!("Out of ids");
@@ -27,7 +27,7 @@ macro_rules! id_gen {
             }
 
             pub(crate) fn remove(id: usize) -> bool {
-                ID_DATA.lock().unwrap().0.remove(&id)
+                ID_DATA.lock().unwrap_or_else(|e| e.into_inner()).0.remove(&id)
             }
         }
     };

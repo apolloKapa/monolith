@@ -267,7 +267,7 @@ impl Dmabuf {
     /// so it should only be treated as a hint.
     #[cfg(feature = "backend_drm")]
     pub fn node(&self) -> Option<DrmNode> {
-        *self.0.node.lock().unwrap()
+        *self.0.node.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Sets or unsets any node set for this dmabuf (see [`Dmabuf::node`]).
@@ -275,7 +275,7 @@ impl Dmabuf {
     /// May alter behavior of other parts of smithay using this as a hint.
     #[cfg(feature = "backend_drm")]
     pub fn set_node(&self, node: impl Into<Option<DrmNode>>) {
-        *self.0.node.lock().unwrap() = node.into();
+        *self.0.node.lock().unwrap_or_else(|e| e.into_inner()) = node.into();
     }
 
     /// Create an [`calloop::EventSource`] and [`Blocker`] for this [`Dmabuf`].

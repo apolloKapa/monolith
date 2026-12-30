@@ -119,7 +119,7 @@ impl AtomicDrmDevice {
         })?;
 
         let mut old_state = dev.old_state.clone();
-        let mut mapping = dev.prop_mapping.write().unwrap();
+        let mut mapping = dev.prop_mapping.write().unwrap_or_else(|e| e.into_inner());
 
         // This helper function takes a snapshot of the current device properties.
         // (everything in the atomic api is set via properties.)
@@ -183,7 +183,7 @@ impl AtomicDrmDevice {
             })
         })?;
 
-        let mut prop_mapping = self.prop_mapping.write().unwrap();
+        let mut prop_mapping = self.prop_mapping.write().unwrap_or_else(|e| e.into_inner());
 
         // Make sure the mapping is up to date
         prop_mapping.connectors.clear();

@@ -442,7 +442,7 @@ fn zone_list(v: &Value, zi: usize) -> Vec<String> {
     if zi >= 20 {
         let (t, r) = crate::menu::desk_layout(v);
         return match zi { 20 => t, 21 => r, _ => {
-            let mut u: Vec<String> = crate::menu::DESK_ITEMS.iter().map(|d| d.0).filter(|k| !t.iter().chain(&r).any(|x| x == k) && (*k != "clicker" || !crate::clickwin::removed(v))).map(String::from).collect();
+            let mut u: Vec<String> = crate::menu::DESK_ITEMS.iter().map(|d| d.0).filter(|k| !t.iter().chain(&r).any(|x| x == k) && (*k != "clicker" || crate::chisel::installed())).map(String::from).collect();
             u.push("sep".into());
             u
         } };

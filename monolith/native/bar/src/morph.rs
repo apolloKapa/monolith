@@ -66,6 +66,10 @@ pub struct Morph {
     pub blur_r: Option<i32>,
     /// as a liquid (flow.rs): how the old menu stands and how it's drawn (None: the box glides)
     pub flow: Option<(crate::flow::End, crate::flow::Look)>,
+    /// the panes of glass of the old menu and the new one, its own first (Bedrock; empty: not glass)
+    pub glass: [Vec<crate::realglass::Pane>; 2],
+    /// the box's corners as drawn last
+    pub now_r: f32,
 }
 
 /// the box round the two menus, on a screen `sw` × `sh`
@@ -80,7 +84,7 @@ pub fn bbox(a: [f32; 4], b: [f32; 4], sw: f32, sh: f32) -> [i32; 4] {
 impl Morph {
     #[allow(clippy::too_many_arguments)]
     pub fn new(layer: LayerSurface, bbox: [i32; 4], from: [f32; 4], old: Pic, from_kind: u8, to_kind: u8, target: ObjectId, scale: i32, dur_ms: f32, serial: u64) -> Morph {
-        Morph { layer, pool: None, configured: false, drawn: false, bbox, from, old, new: None, skins: [None, None], to_kind, target, from_kind, t0: None, born: Instant::now(), dur: dur_ms.max(1.0), scale, serial, now: from, blur_r: None, flow: None }
+        Morph { layer, pool: None, configured: false, drawn: false, bbox, from, old, new: None, skins: [None, None], to_kind, target, from_kind, t0: None, born: Instant::now(), dur: dur_ms.max(1.0), scale, serial, now: from, blur_r: None, flow: None, glass: [Vec::new(), Vec::new()], now_r: 0.0 }
     }
 
     /// how far along it is (0..1, by the clock; 0 until the new picture is there)
@@ -106,18 +110,49 @@ impl Morph {
         let sf = s as f32;
         let (bx, _) = shape(self.from, to, t);
         self.now = bx;
+        let ro = self.glass[0].first().map_or(0.0, |p| p.r);
+        let rn = self.glass[1].first().map_or(ro, |p| p.r);
+        self.now_r = ro + (rn - ro) * t;
         let at = [(bx[0] - self.bbox[0] as f32) * sf, (bx[1] - self.bbox[1] as f32) * sf, bx[2] * sf, bx[3] * sf];
-        if self.skins[0].is_none() { self.skins[0] = Some(Skin::of(&self.old, sf)); }
-        if self.skins[1].is_none() { self.skins[1] = self.new.as_ref().map(|n| Skin::of(n, sf)); }
+        if self.skins[0].is_none() { self.skins[0] = Some(Skin::made(&self.old, sf, self.glass[0].first())); }
+        if self.skins[1].is_none() { self.skins[1] = self.new.as_ref().map(|n| Skin::made(n, sf, self.glass[1].first())); }
         let new = self.new.as_ref().zip(self.skins[1].as_ref());
         if let (Some((from, look)), Some(sk)) = (&self.flow, &self.skins[0]) {
             let new = new.map(|(pic, sk)| crate::flow::Side { pic, sk, end: &end });
-            self.now = crate::flow::draw(canvas, w as usize, h as usize, &crate::flow::Side { pic: &self.old, sk, end: from }, new.as_ref(), &end, t, sf, (self.bbox[0] as f32, self.bbox[1] as f32), look);
+            (self.now, self.now_r) = crate::flow::draw(canvas, w as usize, h as usize, &crate::flow::Side { pic: &self.old, sk, end: from }, new.as_ref(), &end, t, sf, (self.bbox[0] as f32, self.bbox[1] as f32), look);
         } else if let Some(sk) = &self.skins[0] { carry(canvas, w as usize, h as usize, (&self.old, sk), new, at, t); }
         let surf = self.layer.wl_surface();
         surf.set_buffer_scale(s);
         surf.damage_buffer(0, 0, w, h);
         buffer.attach_to(surf).is_ok()
+    }
+}
+
+impl Morph {
+    /// the glass of this frame, in the journey's surface: the box's own, as much as the menus it goes
+    /// from and to are glass, and what's glass in each as it fades
+    pub fn panes(&self) -> Vec<crate::realglass::Pane> {
+        let t = if self.new.is_some() { self.t() } else { 0.0 };
+        let ease = |a: f32, b: f32| { let k = ((t - a) / (b - a)).clamp(0.0, 1.0); k * k * (3.0 - 2.0 * k) };
+        let (ko, kn, ks) = if self.flow.is_some() { (1.0 - ease(0.0, 0.3), ease(0.3, 0.72), ease(0.0, 0.6)) } else { (1.0 - ease(0.0, 0.34), ease(0.22, 0.7), ease(0.0, 0.6)) };
+        let (x, y, w, h) = (self.now[0] - self.bbox[0] as f32, self.now[1] - self.bbox[1] as f32, self.now[2], self.now[3]);
+        let mut v = Vec::new();
+        let k = self.glass[0].first().map_or(0.0, |p| p.k * (1.0 - ks)) + self.glass[1].first().map_or(0.0, |p| p.k * ks);
+        if let Some(p) = self.glass[if t < 0.5 && !self.glass[0].is_empty() { 0 } else { 1 }].first().or(self.glass[0].first()) {
+            let r = self.now_r;
+            v.push(crate::realglass::Pane { x, y, w, h, r, k, rows: (0.0, 0.0), corner: if p.r > 0.5 { (p.corner.0 * r / p.r, p.corner.1) } else { p.corner }, ..*p });
+        }
+        for (g, k) in [(&self.glass[0], ko), (&self.glass[1], kn)] {
+            let Some(own) = g.first() else { continue };
+            let (dx, dy) = ((w - own.w) / 2.0 - own.x, (h - own.h) / 2.0 - own.y);
+            if k <= 0.0 { continue; }
+            for p in &g[1..] {
+                if p.x + dx < 0.0 || p.y + dy < 0.0 || p.x + dx + p.w > w || p.y + dy + p.h > h { continue; }
+                let rows = if p.rows.1 > p.rows.0 { (p.rows.0 + dy + y, p.rows.1 + dy + y) } else { p.rows };
+                v.push(crate::realglass::Pane { x: p.x + dx + x, y: p.y + dy + y, k: p.k * k, rows, ..*p });
+            }
+        }
+        v
     }
 }
 
@@ -136,6 +171,33 @@ pub fn shape(from: [f32; 4], to: [f32; 4], t: f32) -> ([f32; 4], f32) {
 pub struct Skin { pub base: u32, ring: usize, w: usize, h: usize, pub edge: Vec<bool> }
 
 impl Skin {
+    /// of a menu that's glass (`pane`: its own) or isn't
+    pub fn made(p: &Pic, s: f32, pane: Option<&crate::realglass::Pane>) -> Skin { match pane { Some(g) => Skin::glass(p, s, g), None => Skin::of(p, s) } }
+    /// a menu of glass Bedrock draws behind it: all but clear itself, so its colour can be none at
+    /// all and its edge doesn't show in how solid it is. (Its colour was taken for a button's, the
+    /// commonest thing that isn't clear, and all round it stayed that)
+    fn glass(p: &Pic, s: f32, g: &crate::realglass::Pane) -> Skin {
+        let (w, h) = (p.w, p.h);
+        let ring = ((EDGE * s) as usize).min(w / 2).min(h / 2);
+        let mut n: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        for d in [9.0f32, 12.0, 15.0] {
+            let d = (d * s) as usize;
+            if 2 * d + 2 >= w || 2 * d + 2 >= h { continue; }
+            for x in (d..w - d).step_by(3) { for y in [d, h - 1 - d] { *n.entry(p.at(x, y)).or_default() += 1; } }
+            for y in (d..h - d).step_by(3) { for x in [d, w - 1 - d] { *n.entry(p.at(x, y)).or_default() += 1; } }
+        }
+        let base = n.iter().max_by_key(|e| (*e.1, *e.0)).map_or(0, |e| *e.0);
+        let (gx, gy, hw, hh) = ((g.x + g.w / 2.0) * s, (g.y + g.h / 2.0) * s, g.w * s / 2.0, g.h * s / 2.0);
+        let r = (g.r * s).min(hw).min(hh);
+        let mut edge = vec![false; w * h];
+        for y in 0..h { for x in 0..w {
+            if y >= ring && y < h - ring && x >= ring && x < w - ring { continue; }
+            let (qx, qy) = ((x as f32 + 0.5 - gx).abs() - hw + r, (y as f32 + 0.5 - gy).abs() - hh + r);
+            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+            edge[y * w + x] = d > -5.0 * s;
+        } }
+        Skin { base, ring, w, h, edge }
+    }
     pub fn of(p: &Pic, s: f32) -> Skin {
         let (w, h) = (p.w, p.h);
         let ring = ((EDGE * s) as usize).min(w / 2).min(h / 2);

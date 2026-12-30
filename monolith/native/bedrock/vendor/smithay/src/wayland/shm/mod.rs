@@ -492,12 +492,12 @@ impl ShmBufferUserData {
     ) -> HookId {
         let hook: Hook<DestructionHook> = Hook::new(Arc::new(hook));
         let id = hook.id.clone();
-        self.destruction_hooks.lock().unwrap().push(hook);
+        self.destruction_hooks.lock().unwrap_or_else(|e| e.into_inner()).push(hook);
         id
     }
 
     pub(crate) fn remove_destruction_hook(&self, hook_id: HookId) {
-        let mut guard = self.destruction_hooks.lock().unwrap();
+        let mut guard = self.destruction_hooks.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(id) = guard.iter().position(|hook| hook.id != hook_id) {
             guard.remove(id);
         }

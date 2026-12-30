@@ -169,7 +169,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         let seat = self.get_seat(data);
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .set_grab(data, &seat, serial, grab, focus);
     }
 
@@ -179,13 +179,13 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         let seat = self.get_seat(data);
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .unset_grab(data, &seat, serial, time, true);
     }
 
     /// Check if this pointer is currently grabbed with this serial
     pub fn has_grab(&self, serial: Serial) -> bool {
-        let guard = self.inner.lock().unwrap();
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match guard.grab {
             GrabStatus::Active(s, _) => s == serial,
             _ => false,
@@ -194,13 +194,13 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
 
     /// Check if this pointer is currently being grabbed
     pub fn is_grabbed(&self) -> bool {
-        let guard = self.inner.lock().unwrap();
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         !matches!(guard.grab, GrabStatus::None)
     }
 
     /// Returns the start data for the grab, if any.
     pub fn grab_start_data(&self) -> Option<GrabStartData<D>> {
-        let guard = self.inner.lock().unwrap();
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match &guard.grab {
             GrabStatus::Active(_, g) => Some(g.start_data().clone()),
             _ => None,
@@ -209,7 +209,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
 
     /// Calls `f` with the active grab, if any.
     pub fn with_grab<T>(&self, f: impl FnOnce(Serial, &dyn PointerGrab<D>) -> T) -> Option<T> {
-        let guard = self.inner.lock().unwrap();
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let GrabStatus::Active(s, g) = &guard.grab {
             Some(f(*s, &**g))
         } else {
@@ -235,7 +235,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         focus: Option<(<D as SeatHandler>::PointerFocus, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.pending_focus.clone_from(&focus);
         let seat = self.get_seat(data);
         inner.with_grab(data, &seat, |data, handle, grab| {
@@ -255,7 +255,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         focus: Option<(<D as SeatHandler>::PointerFocus, Point<f64, Logical>)>,
         event: &RelativeMotionEvent,
     ) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.pending_focus.clone_from(&focus);
         let seat = self.get_seat(data);
         inner.with_grab(data, &seat, |data, handle, grab| {
@@ -269,7 +269,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
     /// objects matching with the currently focused surface.
     #[instrument(level = "trace", parent = &self.span, skip(self, data))]
     pub fn button(&self, data: &mut D, event: &ButtonEvent) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match event.state {
             ButtonState::Pressed => {
                 inner.pressed_buttons.push(event.button);
@@ -292,7 +292,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         let seat = self.get_seat(data);
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .with_grab(data, &seat, |data, handle, grab| {
                 grab.axis(data, handle, details);
             });
@@ -306,7 +306,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         let seat = self.get_seat(data);
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .with_grab(data, &seat, |data, handle, grab| {
                 grab.frame(data, handle);
             });
@@ -322,7 +322,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         let seat = self.get_seat(data);
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .with_grab(data, &seat, |data, handle, grab| {
                 grab.gesture_swipe_begin(data, handle, event);
             });
@@ -338,7 +338,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         let seat = self.get_seat(data);
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .with_grab(data, &seat, |data, handle, grab| {
                 grab.gesture_swipe_update(data, handle, event);
             });
@@ -354,7 +354,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         let seat = self.get_seat(data);
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .with_grab(data, &seat, |data, handle, grab| {
                 grab.gesture_swipe_end(data, handle, event);
             });
@@ -370,7 +370,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         let seat = self.get_seat(data);
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .with_grab(data, &seat, |data, handle, grab| {
                 grab.gesture_pinch_begin(data, handle, event);
             });
@@ -386,7 +386,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         let seat = self.get_seat(data);
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .with_grab(data, &seat, |data, handle, grab| {
                 grab.gesture_pinch_update(data, handle, event);
             });
@@ -402,7 +402,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         let seat = self.get_seat(data);
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .with_grab(data, &seat, |data, handle, grab| {
                 grab.gesture_pinch_end(data, handle, event);
             });
@@ -418,7 +418,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         let seat = self.get_seat(data);
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .with_grab(data, &seat, |data, handle, grab| {
                 grab.gesture_hold_begin(data, handle, event);
             });
@@ -434,7 +434,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
         let seat = self.get_seat(data);
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .with_grab(data, &seat, |data, handle, grab| {
                 grab.gesture_hold_end(data, handle, event);
             });
@@ -442,7 +442,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
 
     /// Access the current location of this pointer in the global space
     pub fn current_location(&self) -> Point<f64, Logical> {
-        self.inner.lock().unwrap().location
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).location
     }
 
     /// Update the current location of this pointer in the global space,
@@ -462,7 +462,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
     /// updated accordingly as if this function was never called.
     /// Clients will never be notified of a location hint.
     pub fn set_location(&self, location: Point<f64, Logical>) {
-        self.inner.lock().unwrap().location = location;
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).location = location;
     }
 
     /// Access the [`Serial`] of the last `pointer_enter` event, if that focus is still active.
@@ -470,7 +470,7 @@ impl<D: SeatHandler + 'static> PointerHandle<D> {
     /// In other words this will return `None` again, once a `pointer_leave` event occurred.
     #[cfg(feature = "wayland_frontend")]
     pub fn last_enter(&self) -> Option<Serial> {
-        *self.wl_pointer.last_enter.lock().unwrap()
+        *self.wl_pointer.last_enter.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn get_seat(&self, data: &mut D) -> Seat<D> {
@@ -491,7 +491,7 @@ where
 {
     /// Retrieve the current pointer focus
     pub fn current_focus(&self) -> Option<<D as SeatHandler>::PointerFocus> {
-        self.inner.lock().unwrap().focus.clone().map(|(focus, _)| focus)
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).focus.clone().map(|(focus, _)| focus)
     }
 }
 

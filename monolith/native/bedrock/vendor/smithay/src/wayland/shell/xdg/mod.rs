@@ -1355,7 +1355,7 @@ impl ShellClient {
             return Err(PingError::DeadSurface);
         }
         let user_data = self.kind.data::<self::handlers::XdgWmBaseUserData>().unwrap();
-        let mut guard = user_data.client_data.lock().unwrap();
+        let mut guard = user_data.client_data.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pending_ping) = guard.pending_ping {
             return Err(PingError::PingAlreadyPending(pending_ping));
         }
@@ -1389,7 +1389,7 @@ impl ShellClient {
             return Err(crate::utils::DeadResource);
         }
         let data = self.kind.data::<self::handlers::XdgWmBaseUserData>().unwrap();
-        let mut guard = data.client_data.lock().unwrap();
+        let mut guard = data.client_data.lock().unwrap_or_else(|e| e.into_inner());
         Ok(f(&mut guard.data))
     }
 }
@@ -1491,7 +1491,7 @@ impl ToplevelSurface {
     pub fn send_configure(&self) -> Serial {
         let shell_surface_data = self.shell_surface.data::<XdgShellSurfaceUserData>();
         let decoration =
-            shell_surface_data.and_then(|data| data.decoration.lock().unwrap().as_ref().cloned());
+            shell_surface_data.and_then(|data| data.decoration.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned());
         let (configure, decoration_mode_changed, bounds_changed, capabilities_changed) =
             compositor::with_states(&self.wl_surface, |states| {
                 let mut attributes = states
@@ -1499,7 +1499,7 @@ impl ToplevelSurface {
                     .get::<XdgToplevelSurfaceData>()
                     .unwrap()
                     .lock()
-                    .unwrap();
+                    .unwrap_or_else(|e| e.into_inner());
 
                 let pending = self
                     .get_pending_state(&mut attributes)
@@ -1575,7 +1575,7 @@ impl ToplevelSurface {
                 .get::<XdgToplevelSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .initial_configure_sent
         })
     }
@@ -1595,7 +1595,7 @@ impl ToplevelSurface {
                 .get::<XdgToplevelSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
             data.initial_configure_sent = false;
             data.initial_decoration_configure_sent = false;
         });
@@ -1620,7 +1620,7 @@ impl ToplevelSurface {
                 .get::<XdgToplevelSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
 
             // This can be None if rendering utils are not used by the user
             if let Some(has_buffer) = has_buffer {
@@ -1656,7 +1656,7 @@ impl ToplevelSurface {
                 .get::<XdgToplevelSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .configured
         });
         if !configured {
@@ -1705,7 +1705,7 @@ impl ToplevelSurface {
                 .get::<XdgToplevelSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
             if attributes.server_pending.is_none() {
                 attributes.server_pending = Some(attributes.current_server_state().clone());
             }
@@ -1726,7 +1726,7 @@ impl ToplevelSurface {
                 .get::<XdgToplevelSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
 
             !attributes.initial_configure_sent || attributes.has_pending_changes()
         })
@@ -1740,7 +1740,7 @@ impl ToplevelSurface {
                 .get::<XdgToplevelSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
 
             attributes.current.clone()
         })
@@ -1801,7 +1801,7 @@ impl PopupSurface {
                 .get::<XdgPopupSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .parent
                 .clone()
         })
@@ -1834,7 +1834,7 @@ impl PopupSurface {
                 .get::<XdgPopupSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
 
             let pending = attributes
                 .server_pending
@@ -1894,7 +1894,7 @@ impl PopupSurface {
                 .get::<XdgPopupSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
 
             if attributes.initial_configure_sent && self.version() < xdg_popup::EVT_REPOSITIONED_SINCE {
                 // Return error, initial configure already sent and client
@@ -1928,7 +1928,7 @@ impl PopupSurface {
                 .get::<XdgPopupSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .initial_configure_sent
         })
     }
@@ -1948,7 +1948,7 @@ impl PopupSurface {
                 .get::<XdgPopupSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
             data.initial_configure_sent = false;
         });
     }
@@ -1976,7 +1976,7 @@ impl PopupSurface {
                 .get::<XdgPopupSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
             if attributes.parent.is_none() {
                 attributes.popup_handle.clone()
             } else {
@@ -2011,7 +2011,7 @@ impl PopupSurface {
                 .get::<XdgPopupSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
             attributes.committed = true;
 
             // This can be None if rendering utils are not used by the user
@@ -2049,7 +2049,7 @@ impl PopupSurface {
                 .get::<XdgPopupSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .configured
         });
         if !configured {
@@ -2101,7 +2101,7 @@ impl PopupSurface {
                 .get::<XdgPopupSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
             if attributes.server_pending.is_none() {
                 attributes.server_pending = Some(*attributes.current_server_state());
             }
@@ -2122,7 +2122,7 @@ impl PopupSurface {
                 .get::<XdgPopupSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
 
             !attributes.initial_configure_sent || attributes.has_pending_changes()
         })

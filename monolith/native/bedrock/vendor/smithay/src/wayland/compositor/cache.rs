@@ -101,7 +101,7 @@ impl_downcast!(Cache);
 
 impl<T: Cacheable + 'static> Cache for Mutex<CachedState<T>> {
     fn commit(&self, commit_id: Option<Serial>, dh: &DisplayHandle) {
-        let mut guard = self.lock().unwrap();
+        let mut guard = self.lock().unwrap_or_else(|e| e.into_inner());
         let me = &mut *guard;
         let new_state = me.pending.commit(dh);
         if let Some(id) = commit_id {
@@ -118,7 +118,7 @@ impl<T: Cacheable + 'static> Cache for Mutex<CachedState<T>> {
     }
 
     fn apply_state(&self, commit_id: Serial, dh: &DisplayHandle) {
-        let mut me = self.lock().unwrap();
+        let mut me = self.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if me.cache.front().map(|&(s, _)| s > commit_id).unwrap_or(true) {
                 // if the cache is empty or the next state has a commit_id greater than the requested one
@@ -183,7 +183,7 @@ impl MultiCache {
 
     /// Access the [`CachedState`] associated with type `T`
     pub fn get<T: Cacheable + Send + 'static>(&self) -> MutexGuard<'_, CachedState<T>> {
-        self.find_or_insert::<T>().lock().unwrap()
+        self.find_or_insert::<T>().lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Check if the container currently contains values for type `T`

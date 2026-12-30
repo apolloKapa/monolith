@@ -209,7 +209,8 @@ pub fn look() -> Option<Arc<Look>> {
 
 fn hex(s: &str) -> Option<[f32; 4]> {
     let s = s.trim().trim_start_matches('#');
-    if s.len() < 6 {
+    // (letters of more than one byte: cut in the middle of one, the session ended)
+    if s.len() < 6 || !s.is_ascii() {
         return None;
     }
     let p = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok().map(|v| v as f32 / 255.0);
@@ -221,11 +222,41 @@ fn state_dir() -> std::path::PathBuf {
     crate::config::xdg_home("XDG_STATE_HOME", ".local/state").unwrap_or_default()
 }
 
+/// what fc-match says, waited for two seconds at most: it runs where the whole desktop waits for it,
+/// and one that hangs (fonts on a network drive, a font cache being made anew) froze every screen
+fn fc_match(pat: &str) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    // (one that hung isn't asked again for ten minutes: a font not found is looked for every half
+    // minute, which was two seconds of nothing moving each time)
+    static HUNG: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if HUNG.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed().as_secs() < 600) {
+        return None;
+    }
+    let mut ch = std::process::Command::new("fc-match").args(["-f", "%{file}", pat]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match ch.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(5)),
+            _ => {
+                let _ = ch.kill();
+                std::thread::spawn(move || ch.wait());
+                *HUNG.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+                return None;
+            }
+        }
+    }
+    // (a file's name: far under what the pipe holds, so it was never waiting to write)
+    let mut out = String::new();
+    ch.stdout.take()?.read_to_string(&mut out).ok()?;
+    Some(out.trim().to_string())
+}
+
 /// the font file for a family name (fc-match: the medium weight, else the family's regular)
 fn font_file(family: &str) -> Option<String> {
     for pat in [format!("{family}:weight=medium"), family.to_string(), "sans-serif:weight=medium".to_string()] {
-        let out = std::process::Command::new("fc-match").args(["-f", "%{file}", &pat]).output().ok()?;
-        let f = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let f = fc_match(&pat)?;
         if !f.is_empty() && std::path::Path::new(&f).exists() {
             return Some(f);
         }

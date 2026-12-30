@@ -570,10 +570,6 @@ If you install from a private fork, the update check goes through the GitHub CLI
 
 Monolith is free and stays free. If you like it, you can [leave a tip on Ko-fi](https://ko-fi.com/apollokappa). Thank you!
 
-## Contributors
-
-- [@tqe0](https://github.com/tqe0): automatic light mode by day and dark mode by night ([#74](https://github.com/apolloKapa/monolith/pull/74))
-
 ## License
 
 Copyright (C) 2026 apolloKapa

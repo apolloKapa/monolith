@@ -16,13 +16,13 @@ pub fn set_output_location(space: usize, o: &Output, new_loc: impl Into<Option<P
             .get::<OutputUserdata>()
             .unwrap()
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(space, loc),
         None => userdata
             .get::<OutputUserdata>()
             .unwrap()
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .remove(&space),
     };
 }
@@ -34,7 +34,7 @@ pub fn output_location(space: usize, o: &Output) -> Point<i32, Logical> {
         .get::<OutputUserdata>()
         .unwrap()
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .entry(space)
         .or_default()
 }

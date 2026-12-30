@@ -40,7 +40,7 @@ impl PopupSurface {
         rectangle: Arc<Mutex<Rectangle<i32, Logical>>>,
         parent: Option<PopupParent>,
     ) -> Self {
-        let location = Arc::new(Mutex::new(rectangle.lock().unwrap().loc));
+        let location = Arc::new(Mutex::new(rectangle.lock().unwrap_or_else(|e| e.into_inner()).loc));
         Self {
             surface_role,
             rectangle,
@@ -76,7 +76,7 @@ impl PopupSurface {
 
     /// Used to access the location of an input popup surface relative to the parent
     pub fn location(&self) -> Point<i32, Logical> {
-        *self.location.lock().unwrap()
+        *self.location.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Set location of the popup surface relative to the parent. The primary use for this function
@@ -86,13 +86,13 @@ impl PopupSurface {
     ///
     /// [`text_input_rectangle`]: Self::text_input_rectangle
     pub fn set_location(&self, location: Point<i32, Logical>) {
-        *self.location.lock().unwrap() = location;
+        *self.location.lock().unwrap_or_else(|e| e.into_inner()) = location;
     }
 
     /// The region compositor shouldn't obscure when placing the popup within the
     /// client.
     pub fn text_input_rectangle(&self) -> Rectangle<i32, Logical> {
-        *self.rectangle.lock().unwrap()
+        *self.rectangle.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Set relative location of text cursor.
@@ -101,8 +101,8 @@ impl PopupSurface {
     ///
     /// [`location`]: Self::location
     pub fn set_text_input_rectangle(&mut self, x: i32, y: i32, width: i32, height: i32) {
-        *self.rectangle.lock().unwrap() = Rectangle::new((x, y).into(), (width, height).into());
-        *self.location.lock().unwrap() = (x, y).into();
+        *self.rectangle.lock().unwrap_or_else(|e| e.into_inner()) = Rectangle::new((x, y).into(), (width.max(0), height.max(0)).into());
+        *self.location.lock().unwrap_or_else(|e| e.into_inner()) = (x, y).into();
         self.surface_role.text_input_rectangle(x, y, width, height);
     }
 }

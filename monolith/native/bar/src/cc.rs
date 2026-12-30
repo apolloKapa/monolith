@@ -695,7 +695,7 @@ fn paint_page(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
     });
     if !covered { glyph(p, pm, if has { "music_note" } else { "music_off" }, cvx + cv / 2.0, cvy + cv / 2.0, 48.0, faint, s); }
     let title = playing.map(|m| if m.1.is_empty() { "Unknown".to_string() } else { m.1.clone() }).unwrap_or_else(|| "Nothing playing".into());
-    let artist = playing.map(|m| m.2.clone()).unwrap_or_else(|| "Play something and it shows up here".into());
+    let artist = playing.map(|m| m.2.clone()).unwrap_or_default();
     let room = mw - 36.0;
     // (the words go with the sleeve: under its middle, then along the card's side)
     let t = p.fit(&title, 20.0 * s, 5, room * s);
@@ -793,7 +793,7 @@ fn tile_list(v: &View) -> [(&'static str, &'static str, String, bool); 9] {
         (if prof == "performance" { "bolt" } else if prof == "power-saver" { "energy_savings_leaf" } else { "balance" }, "Power mode", prof_name, prof == "performance"),
         ("keyboard", "Keyboard", if !v.layout.is_empty() { v.layout.to_string() } else if d.layout.is_empty() { "—".into() } else { d.layout.clone() }, false),
         (if v.recording.is_some() { "stop_circle" } else { "screen_record" }, if v.recording.is_some() { "Recording" } else { "Record" },
-            v.recording.map_or("A region".into(), |t| format!("{}:{:02} · stop", t / 60, t % 60)), v.recording.is_some()),
+            v.recording.map_or_else(|| if crate::capture::record_mode() == crate::capture::Mode::Region { "A region" } else { "Whole screen" }.into(), |t| format!("{}:{:02} · stop", t / 60, t % 60)), v.recording.is_some()),
     ]
 }
 
@@ -884,9 +884,10 @@ fn disc_motion(mo: &mut crate::draw::Motion, page_in: bool, progress: f32, song:
             d.angle = (d.angle + dt * 36.0 * d.speed * crate::draw::anim_speed().max(0.2)) % 360.0;
         }
         // (running down counts as turning: drawn till it stands)
-        TURNING.store((playing || d.speed > 0.0) && !calm && k >= 0.999, Relaxed);
+        let of = crate::songline::Of::Shell;
+        TURNING.store((playing || d.speed > 0.0 || crate::songline::winding(of)) && !calm && k >= 0.999, Relaxed);
         // (sliding out: a turn more, unwinding to where it's been turning)
-        (a, k, if calm { 0.0 } else { d.angle - 360.0 * (1.0 - k) })
+        (a, k, if calm { 0.0 } else { d.angle - 360.0 * (1.0 - k) - (crate::songline::wound(of) * 360.0 % 360.0) as f32 })
     })
 }
 
@@ -1187,7 +1188,6 @@ fn controls_fluid(p: &mut Painter, pm: &mut PixmapMut, v: &View, s: f32, y0: f32
         None => {
             glyph(p, pm, "music_off", mid_x, my + 52.0, 30.0, faint, s);
             centered(p, pm, "Nothing playing", mid_x, my + 88.0, 15.0, text, 5, s);
-            centered(p, pm, "Play something and it shows up here", mid_x, my + 110.0, 11.5, sub, 0, s);
         }
     }
     let has = playing.is_some();

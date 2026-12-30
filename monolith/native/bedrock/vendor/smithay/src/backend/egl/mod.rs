@@ -162,6 +162,13 @@ impl std::convert::From<SwapBuffersError> for GraphicsSwapBuffersError {
 #[error("`eglMakeCurrent` failed: {0}")]
 pub struct MakeCurrentError(#[from] EGLError);
 
+impl MakeCurrentError {
+    /// Bedrock: the context is lost (the card's memory full, a reset)
+    pub(crate) fn context_lost(&self) -> bool {
+        matches!(self.0, EGLError::ContextLost)
+    }
+}
+
 impl From<MakeCurrentError> for GraphicsSwapBuffersError {
     #[inline]
     fn from(err: MakeCurrentError) -> GraphicsSwapBuffersError {

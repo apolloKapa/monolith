@@ -76,13 +76,13 @@ where
                 );
                 data.known_surfaces
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .insert(xdg_surface.downgrade());
             }
             xdg_wm_base::Request::Pong { serial } => {
                 let serial = Serial::from(serial);
                 let valid = {
-                    let mut guard = data.client_data.lock().unwrap();
+                    let mut guard = data.client_data.lock().unwrap_or_else(|e| e.into_inner());
                     if guard.pending_ping == Some(serial) {
                         guard.pending_ping = None;
                         true
@@ -95,7 +95,7 @@ where
                 }
             }
             xdg_wm_base::Request::Destroy => {
-                if !data.known_surfaces.lock().unwrap().is_empty() {
+                if !data.known_surfaces.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
                     wm_base.post_error(
                         xdg_wm_base::Error::DefunctSurfaces,
                         "xdg_wm_base was destroyed before children",

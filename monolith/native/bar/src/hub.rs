@@ -128,7 +128,7 @@ pub fn act_on(player: &str, args: &[&str]) {
     if player.is_empty() { return; }
     let mut a = vec![format!("--player={player}")];
     a.extend(args.iter().map(|x| x.to_string()));
-    std::thread::spawn(move || { let _ = Command::new("playerctl").args(&a).status(); });
+    std::thread::spawn(move || tell_player(&a));
 }
 
 pub fn act(cmd: &'static str, args: Vec<String>) {
@@ -138,7 +138,33 @@ pub fn act(cmd: &'static str, args: Vec<String>) {
         if let Some(a) = crate::audio::from_wpctl(&args) { std::thread::spawn(move || crate::audio::act(a)); }
         return;
     }
+    if cmd == "playerctl" { std::thread::spawn(move || tell_player(&args)); return; }
     std::thread::spawn(move || { let _ = Command::new(cmd).args(&args).status(); });
+}
+
+/// playerctl told something, and waited for. A player that has nothing before this song (the first
+/// of a list, a radio) refuses "previous", and the back button did nothing: the song starts over then,
+/// as it does in the players themselves
+fn tell_player(args: &[String]) {
+    let run = |a: &[String]| Command::new("playerctl").args(a).stdin(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success());
+    if run(args) { return; }
+    if let Some(a) = start_over(args) { run(&a); }
+}
+/// what's asked instead of a "previous" that was refused
+fn start_over(args: &[String]) -> Option<Vec<String>> {
+    let (last, before) = args.split_last()?;
+    (last == "previous").then(|| before.iter().cloned().chain(["position".to_string(), "0".to_string()]).collect())
+}
+#[cfg(test)]
+mod back_tests {
+    #[test]
+    fn a_refused_previous_starts_the_song_over() {
+        let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::start_over(&v(&["--player=x", "previous"])), Some(v(&["--player=x", "position", "0"])));
+        assert_eq!(super::start_over(&v(&["previous"])), Some(v(&["position", "0"])));
+        assert_eq!(super::start_over(&v(&["next"])), None);
+        assert_eq!(super::start_over(&[]), None);
+    }
 }
 
 /// the power profile daemon's D-Bus service: power-profiles-daemon's (its new name and its old) or

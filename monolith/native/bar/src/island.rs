@@ -145,8 +145,8 @@ impl Spec {
             show: s("show", "always").to_string(),
             margin: if floats { n("margin", 8.0).clamp(0.0, 600.0) as u32 } else { 0 },
             zones, free,
-            gap: n("gap", 2.0) as f32,
-            section_gap: n("sectionGap", 14.0) as f32,
+            gap: n("gap", 2.0).clamp(-20.0, 200.0) as f32,
+            section_gap: n("sectionGap", 14.0).clamp(-20.0, 600.0) as f32,
             vis_always: b["vis"]["always"].as_bool() == Some(true),
             pills: b["pills"].as_bool() == Some(true),
             opacity: n("opacity", 1.0).clamp(0.0, 1.0) as f32,
@@ -192,7 +192,7 @@ impl Spec {
     /// a module's option ("ws.hideEmpty", "media.maxWidth"): bar.<that>
     pub fn opt(&self, k: &str) -> &serde_json::Value { k.split('.').fold(&self.opts, |at, part| &at[part]) }
     pub fn on(&self, k: &str, d: bool) -> bool { self.opt(k).as_bool().unwrap_or(d) }
-    pub fn num(&self, k: &str, d: f64) -> f32 { self.opt(k).as_f64().unwrap_or(d) as f32 }
+    pub fn num(&self, k: &str, d: f64) -> f32 { self.opt(k).as_f64().unwrap_or(d).clamp(-1e5, 1e5) as f32 }
     pub fn word(&self, k: &str, d: &str) -> String { self.opt(k).as_str().filter(|x| !x.is_empty()).unwrap_or(d).to_string() }
     /// the workspaces' style (bar.workspaces)
     /// the workspaces' style: the Christmas style's stockings unless one was picked
@@ -543,11 +543,15 @@ const WS_SWAP: f32 = 0.25;
 /// a step of its way drawn, `k` of the way there: one that took long is told in the log (a choppy
 /// switch can be read back from it)
 fn ws_step(bar: usize, k: f32) {
-    thread_local! { static LAST: std::cell::Cell<Option<(usize, f32, std::time::Instant)>> = const { std::cell::Cell::new(None) }; }
-    let now = std::time::Instant::now();
-    if let Some((b, was, t)) = LAST.with(|l| l.replace(Some((bar, k, now)))) {
+    thread_local! { static LAST: std::cell::Cell<Option<(usize, f32, std::time::Instant, f64)>> = const { std::cell::Cell::new(None) }; }
+    let (now, own) = (std::time::Instant::now(), crate::prof::worked_ms());
+    if let Some((b, was, t, had)) = LAST.with(|l| l.replace(Some((bar, k, now, own)))) {
         let ms = now.duration_since(t).as_secs_f64() * 1000.0;
-        if b == bar && was < k && (40.0..400.0).contains(&ms) { crate::prof::slow("a step of the workspace mark", ms); }
+        // (only what the shell itself was at work for: behind a fullscreen window the bar isn't drawn,
+        // and its next step comes when it's in sight again. Half of these in the log were that, and
+        // read as a choppy switch where there was none)
+        let own = own - had;
+        if b == bar && was < k && ms < 400.0 && own >= 30.0 { crate::prof::slow("a step of the workspace mark", own); }
     }
 }
 
@@ -860,6 +864,12 @@ pub fn own_round() -> Option<f32> { crate::settings::current()["bar"]["radius"].
 fn fill_r() -> f32 { if crate::draw::look().square { 0.0 } else { own_round().unwrap_or_else(|| island_radius() / 2.0) } }
 /// Theme.barRound: a floating bar's or the island's corners at height `h`
 pub fn bar_round(h: f32) -> f32 { let r = crate::draw::radius(); if crate::draw::look().square { 0.0 } else if let Some(o) = own_round() { (h / 2.0).min(o) } else { (h / 2.0).min(r + 8f32.min(r * 2.0 / 3.0)) } }
+/// how far in from each end the bar's far edge is still its round corner, not yet straight (logical):
+/// what comes out of it has its own curves on the straight part
+pub fn end_round(spec: &Spec) -> f32 {
+    let r = match spec.style.as_str() { "frame" => return 0.0, "fill" => if short(spec) { fill_round(spec) } else { 0.0 }, _ => bar_round(spec.height as f32) };
+    crate::draw::smooth_corner(r, spec.height as f32, crate::draw::look().smooth).0.ceil()
+}
 /// the room inside the bar: more as its corners get rounder (Theme.inset(islandRadius, islandPad))
 fn pad() -> f32 { crate::draw::inset(island_radius(), PAD) }
 /// the island's ears: the concave curve each side joining it to the screen's edge (logical; none in
@@ -1533,6 +1543,7 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                 _ => vec![(fit(p, &title, small), small, text)],
             };
             let tw = lines.iter().map(|l| p.width(&l.0, l.1)).fold(0.0f32, f32::max) / s;
+            pl_used(tw);
             let (c, _, btn) = play_parts(mh / s, tw, pl.there);
             let (c, btn) = (c * s, btn * s);
             let mut cx = x + 6.0 * s;
@@ -1759,6 +1770,7 @@ fn media_other(p: &mut Painter, mut pm: Option<&mut PixmapMut>, look: &str, x: f
         _ => vec![(fit(p, &title, tpx), tpx, text)],
     };
     let tw = lines.iter().map(|l| p.width(&l.0, l.1)).fold(0.0f32, f32::max) / s;
+    pl_used(tw);
     let frac = pl.frac.filter(|_| pl.there && tw > 0.0);
     let hov = |a: f32, b: f32| d.bar_id != usize::MAX && d.hover.is_some_and(|hx| hx >= a / s && hx <= b / s);
     // (a piece's own shade on the bar: the ink, faint; it follows the bar, solid or see-through)
@@ -1829,7 +1841,7 @@ fn media_other(p: &mut Painter, mut pm: Option<&mut PixmapMut>, look: &str, x: f
             let draw = move |pm: &mut PixmapMut, _: &[f32]| {
                 let k = crate::songline::out(crate::songline::Of::Dock);
                 if k <= 0.01 { return; }
-                record_disc(pm, edge + reach * k - rad, mid, rad, crate::songline::spun(crate::songline::Of::Dock), rim, label, Some(edge - r.min(2.0 * s)));
+                record_disc(pm, edge + reach * k - rad, mid, rad, crate::songline::record(crate::songline::Of::Dock), rim, label, Some(edge - r.min(2.0 * s)));
             };
             if crate::digitfade::recording() { crate::digitfade::note_vis(std::rc::Rc::new(draw), (edge - 3.0 * s, mid - rad - 2.0 * s, edge + reach + 2.0 * s, mid + rad + 2.0 * s)); } else { draw(pm, &[]); }
         }
@@ -1963,12 +1975,20 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     paint_with(p, canvas, w, h, s, spec, d, tray, levels, true)
 }
 
+/// the bar's fill: the theme's colour as it is (Bar background → Solid), or as see-through as the
+/// menus are. The Frame's sides, the dock and the menus joined to it have the same
+pub fn bar_fill(c: &crate::palette::Colors, spec: &Spec) -> Color {
+    let frame = c.frame();
+    let solid = spec.word("look", if spec.style == "frame" { "solid" } else { "glass" }) == "solid";
+    alpha(if solid { Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame) } else { frame }, spec.opacity)
+}
+/// the Frame lets what's behind it through (as last drawn)
+pub static FRAME_CLEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// the bar's background as its style draws it: its fill, its corner, how far its corners reach past
 /// the edge it hangs from (the island's), and whether it has one at all (modular: each zone's own)
 pub fn bg_look(p: &Painter, spec: &Spec, s: f32) -> (Color, f32, f32, bool) {
-    let frame = p.colors.frame();
-    let look_solid = spec.word("look", if spec.style == "frame" { "solid" } else { "glass" }) == "solid";
-    let fill = alpha(if look_solid { Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame) } else { frame }, spec.opacity);
+    let fill = bar_fill(&p.colors, spec);
     let r = bar_round(spec.height as f32) * s;
     match spec.style.as_str() {
         "modular" => (fill, r, 0.0, false),
@@ -2116,6 +2136,10 @@ mod glide_test {
     }
 }
 
+thread_local! { static OPENINGS: std::cell::RefCell<Vec<(f32, f32)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+/// where cards of its own glass hang from the bar drawn next (from and to in its picture, px)
+pub fn set_openings(o: Vec<(f32, f32)>) { OPENINGS.with(|c| *c.borrow_mut() = o); }
+
 /// the island's background: `wf` long from `x0`, `hf` tall, hanging from its edge of the canvas
 /// (its ears each end, inside `wf`). The bar's own, and the one it has while it grows or shrinks
 /// to a new length (main.rs, the bar's morph): the same picture, so nothing changes look on the way
@@ -2138,6 +2162,8 @@ pub fn island_bg(pm: &mut PixmapMut, spec: &Spec, x0: f32, wf: f32, hf: f32, s: 
         let gy = if spec.bottom { 0.0 } else { -2.0 * r };
         let ears = (e >= 1.0).then_some(crate::finish::Ears { e, edge: if spec.bottom { hf } else { 2.0 * r }.round(), up: !spec.bottom });
         crate::draw::capped(r.max(0.0), || { crate::finish::glass_eared(pm, x0, gy, wf, hf + 2.0 * r, r, 1.0, None, ears); });
+        let open = OPENINGS.with(|o| o.borrow().clone());
+        if !open.is_empty() { crate::finish::open_rim(pm, &open, (hf / 2.0).round(), if spec.bottom { 0.0 } else { hf }); }
         crate::finish::glass_canvas_back(was);
     }
     // (its corners on the edge two radii past it: a smooth corner's curve runs on further than one
@@ -2161,9 +2187,7 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     HOVER.with(|h| h.borrow_mut().begin());
     flip_begin(d, spec);
     // (Bar background: solid is the theme's colour as it is, see-through follows the menus)
-    let frame = p.colors.frame();
-    let look_solid = spec.word("look", if spec.style == "frame" { "solid" } else { "glass" }) == "solid";
-    let fill = alpha(if look_solid { Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame) } else { frame }, spec.opacity);
+    let fill = bar_fill(&p.colors, spec);
     // (its outline: the style's own round Solid and Modular's pills (none in Material), or the one picked)
     let (edge, ew, picked) = outline_of(p, spec, s);
     // (the corners as the shell's: Theme.barRound for the island, Solid and Modular's pills; a
@@ -2194,7 +2218,10 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
             // (its corners on the edge two radii past it, as the island's: a smooth corner runs on past one)
             if spec.bottom { rbox(&mut pm, 0.0, 0.0, wf, hf + 2.0 * r, r, fill); } else { rbox(&mut pm, 0.0, -2.0 * r, wf, hf + 2.0 * r, r, fill); }
         }
-        _ => Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 0.0, fill),
+        _ => {
+            if spec.style == "frame" && fill.alpha() < 0.995 { crate::finish::flat(&mut pm, &[crate::finish::Flat::Box(0.0, 0.0, wf, hf, 0.0)], spec.opacity); }
+            Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 0.0, fill)
+        }
     }
     // (an outline picked for a style that hangs from its edge: along the inside of its shape, not
     // along the screen's edges it meets; Fill and Frame reach the screen's sides too)
@@ -2226,13 +2253,18 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     let right: Vec<String> = z[5].iter().chain(z[6].iter()).cloned().collect();
     let mut measure = |mods: &[String]| zone(p, None, mods, 0.0, mid, s, mh, spec, d, tray, levels, &mut Vec::new());
     PL_CAP.with(|c| c.set(f32::INFINITY));
+    PL_USED.with(|c| c.set(0.0));
     let (mut lw, mut cw, mut rw, mut lmw, mut mrw) = (measure(&left), measure(&z[3]), measure(&right), measure(&z[2]), measure(&z[4]));
     let pad = pad() * s;
     // (more on it than its length holds: the player's song cut shorter, so the zones never
     // overlap (a long title put its buttons over the next module's, which then couldn't be clicked))
     let over = zones_over(bw - 2.0 * pad, spec.section_gap * s, [lw, lmw, cw, mrw, rw], spec.len_mode != "fit");
     if over > 0.5 {
-        PL_CAP.with(|c| c.set((spec.num("media.maxWidth", 200.0) - over / s).max(0.0)));
+        // (cut from the width its text has, not from the widest it may have: a short title was
+        // left as it was, "200 less the overlap" being more than it took, and the zones overlapped
+        // all the same: the workspaces ran into the player on a 1280 wide screen)
+        let has = PL_USED.with(|c| c.get()).min(spec.num("media.maxWidth", 200.0));
+        PL_CAP.with(|c| c.set((has - over / s).max(0.0)));
         (lw, cw, rw, lmw, mrw) = (measure(&left), measure(&z[3]), measure(&right), measure(&z[2]), measure(&z[4]));
     }
     let lx = bx + pad;
@@ -2276,7 +2308,13 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     hits
 }
 
-thread_local! { static PL_CAP: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::INFINITY) }; }
+thread_local! {
+    static PL_CAP: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::INFINITY) };
+    /// how wide the player's text was measured with no cap (logical; the widest, with more players than one)
+    static PL_USED: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+/// (a player's text measured: kept while nothing caps it)
+fn pl_used(tw: f32) { if PL_CAP.with(|c| c.get()).is_infinite() { PL_USED.with(|c| c.set(c.get().max(tw))); } }
 
 /// where left-of-middle and right-of-middle (`a` and `b` wide) go with nothing in the middle: the
 /// room from `from` to `to` left over is the same before, between and after them
@@ -2740,6 +2778,7 @@ pub fn paint_side(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     if spec.style == "frame" {
         // (Frame down a side: the frame's side, against the edge and the full height; its line
         // along the inside only, between the corners the top and bottom strips round off)
+        if fill.alpha() < 0.995 { crate::finish::flat(&mut pm, &[crate::finish::Flat::Box(0.0, 0.0, wf, hf, 0.0)], spec.opacity); }
         Painter::pill_plain(&mut pm, 0.0, 0.0, wf, hf, 0.0, fill);
         if edge.alpha() > 0.003 && ew > 0.0 {
             let (fw, fr) = spec.frame_wr();
@@ -2997,6 +3036,33 @@ mod apart_test {
         // (sizes: the cover never smaller than 16 or bigger than 34)
         assert_eq!(play_parts(8.0, 0.0, true).0, 16.0);
         assert_eq!(play_parts(60.0, 10.0, false), (34.0, 10.0, 0.0));
+    }
+
+    // (a short title on a bar a little too short: it gives way too. Only a title near the widest
+    // it may be was cut, so with "Song one" the zones overlapped by what was missing)
+    #[test]
+    fn a_short_song_gives_way_too() {
+        let right = ["updates", "gaming", "search", "nightlight", "awake", "shuffle", "network", "power"];
+        let bar = |text: &str| Spec::of(&serde_json::json!({"bar": {"style": "island", "lengthMode": "percent", "media": {"text": text}, "modules": {"left": ["search", "clock", "cc"], "center": ["media"], "right": right}}}));
+        let pl = Play { title: "Song one".into(), artist: "A".into(), playing: true, frac: Some(0.3), there: true, art: String::new() };
+        let d = Data { pl: Some(pl), ..Default::default() };
+        let over_at = |spec: &Spec, w: u32| {
+            let mut c = vec![0u8; (w * spec.height.max(30) * 4) as usize];
+            let mut hits = paint(&mut Painter::new(), &mut c, w, spec.height.max(30), 1.0, spec, &d, &[], &[]);
+            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            hits.windows(2).map(|x| x[0].1 - x[1].0).fold(0.0f32, f32::max)
+        };
+        // (wherever the bar holds the player with no text at all, it holds it with this title:
+        // cut as far as it takes)
+        let (with, none) = (bar("title"), bar("none"));
+        let mut tried = 0;
+        for w in (520..=1100).step_by(10) {
+            if over_at(&none, w) > 0.01 { continue; }
+            tried += 1;
+            let over = over_at(&with, w);
+            assert!(over <= 0.01, "{w} wide: zones overlap by {over}");
+        }
+        assert!(tried > 10, "no width tried");
     }
 
     // (#62: a long song on a bar too short for it all: the song cut shorter, nothing over the

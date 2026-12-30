@@ -75,11 +75,30 @@ pub struct XDrag {
     pub id: u64,
 }
 
+/// the bridge's thread woken. Its pipe never waits: full (65536 wakes nobody read, the X11 server
+/// stuck) it's woken already, and waiting there held up the whole desktop. False: the bridge is gone
+fn wake(w: &mut PipeWriter) -> bool {
+    match w.write(&[1]) {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+    }
+}
+/// (see `wake`)
+fn never_waits(w: &PipeWriter) {
+    unsafe {
+        let fl = libc::fcntl(w.as_raw_fd(), libc::F_GETFL);
+        if fl >= 0 {
+            libc::fcntl(w.as_raw_fd(), libc::F_SETFL, fl | libc::O_NONBLOCK);
+        }
+    }
+}
+
 impl XDrag {
     /// connected to this X11 display, on a thread of its own
     pub fn start(display: u32, tell: LoopSender<Tell>) -> Option<XDrag> {
         let (asks, rx) = std::sync::mpsc::channel();
         let (woken, wake) = std::io::pipe().ok()?;
+        never_waits(&wake);
         let id = DRAGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         std::thread::Builder::new()
             .name("x11-drag".into())
@@ -94,7 +113,7 @@ impl XDrag {
     }
 
     fn ask(&mut self, a: Ask) -> bool {
-        self.asks.send(a).is_ok() && self.wake.write_all(&[1]).is_ok()
+        self.asks.send(a).is_ok() && wake(&mut self.wake)
     }
 
     /// the pointer is over this X11 window (its place on the X11 screen given). False: the bridge

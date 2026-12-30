@@ -149,7 +149,7 @@ impl PendingTransaction {
     fn with_inner_state<T, F: FnOnce(&mut TransactionState) -> T>(&self, f: F) -> T {
         let mut next = self.inner.clone();
         loop {
-            let tmp = match *next.lock().unwrap() {
+            let tmp = match *next.lock().unwrap_or_else(|e| e.into_inner()) {
                 TransactionInner::Data(ref mut state) => return f(state),
                 TransactionInner::Fused(ref into) => into.clone(),
             };
@@ -181,7 +181,7 @@ impl PendingTransaction {
         let my_state;
         loop {
             let tmp = {
-                let mut guard = next.lock().unwrap();
+                let mut guard = next.lock().unwrap_or_else(|e| e.into_inner());
                 match *guard {
                     TransactionInner::Data(ref mut state) => {
                         my_state = std::mem::take(state);

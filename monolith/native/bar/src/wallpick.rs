@@ -530,6 +530,17 @@ pub struct State {
     /// each tab's grid: where it's scrolled to and going, the one picked with the keys
     pub scroll: [f32; 4],
     pub scroll_to: [f32; 4],
+    /// on its way there by the clock (each picture went a third of what was left: slower the fewer
+    /// of them there were); `jump`: a touchpad's move, there at once
+    glide: [crate::draw::Glide; 4], wh_glide: crate::draw::Glide, pub jump: bool,
+    /// the grid's rows are surfaces of their own now, and where they are (wallrows.rs)
+    pub apart: Option<Apart>,
+    /// how wide a place in the grid is
+    cell_w: f32,
+    /// cards just out of view still to be made (one a picture)
+    warm: bool,
+    /// counts the pictures of a hovered card's video
+    pub preview_n: u64,
     pub sel: [usize; 4],
     pub keyed: bool,
     pub hover: Option<Hit>,
@@ -586,6 +597,7 @@ pub struct State {
 impl State {
     pub fn new(list: Vec<PathBuf>, current: Option<&str>, favs: Vec<String>, tab: usize, view: View, desk: bool) -> State {
         let mut st = State { list, tab, gal: Gal::new(view, desk), left: [None; 4], now_on: current.map(String::from), pitch: 400.0, flow_wheel: 0.0, scroll: [0.0; 4], scroll_to: [0.0; 4], sel: [0; 4], keyed: false, hover: None, favs, thumbs: Default::default(), old: Default::default(), tiles: Default::default(), overlays: Default::default(), tab_k: crate::draw::Tween::at(1.0), tab_from: tab,
+            glide: Default::default(), wh_glide: Default::default(), jump: false, apart: None, cell_w: 0.0, warm: false, preview_n: 0,
             online: false, wh: WhSearch { query: String::new(), sort: "toplist".into(), cats: "100".into(), fit: true, screen: String::new() }, wh_typing: None, ws: false, ws_q: crate::wengine::Search { query: String::new(), sort: "trend".into(), days: 7, age: "Everyone".into(), res: String::new(), genres: Vec::new(), misc: Vec::new(), screen: String::new() }, ws_filters: false, type_gen: 0, ws_warn: false, wh_scroll: 0.0, wh_scroll_to: 0.0, wh_more: false,
             wh_seen: Default::default(), wh_tiles: Default::default(), wh_anim: false, skel: None, born: std::time::Instant::now(), preview_play: None, preview: None, side: 0, side_k: crate::draw::Tween::at(0.0), field_press: None, tune_drag: None, tune_val: None, menu: None };
         // (each tab on the wallpaper that's on, where it's in it)
@@ -683,8 +695,31 @@ impl State {
         self.sync();
         self.menu = None;
     }
-    pub fn moving(&self) -> bool { self.menu.as_ref().is_some_and(|m| m.k.moving()) || self.gal.moving || self.side_k.moving() || self.tab_k.moving() || (0..3).any(|t| (self.scroll[t] - self.scroll_to[t]).abs() > 0.5) || (self.wh_scroll - self.wh_scroll_to).abs() > 0.5 || (self.online && self.wh_anim) }
+    /// only the grid is shown, whole and in its place (not sliding in, not flying to another view)
+    pub fn rows_alone(&self) -> bool { !self.online && !self.staged() && self.gal.switch.is_none() && self.tab_k.now() >= 0.999 }
+    pub fn moving(&self) -> bool { self.menu.as_ref().is_some_and(|m| m.k.moving()) || self.gal.moving || self.side_k.moving() || self.tab_k.moving() || self.warm && self.apart.is_some() || (0..4).any(|t| self.glide[t].moving() || (self.scroll[t] - self.scroll_to[t]).abs() > 0.5) || self.wh_glide.moving() || (self.wh_scroll - self.wh_scroll_to).abs() > 0.5 || (self.online && self.wh_anim) }
 }
+
+/// a grid's place now (`at`) on its way to `to`: a notch glides, a touchpad's move and a grid put
+/// somewhere (another tab, one opened where it was left) are there at once
+fn glided(g: &mut crate::draw::Glide, at: f32, to: f32, jump: bool) -> f32 {
+    if g.to != to {
+        if (g.now() - at).abs() > 0.5 { g.go(at, false); }
+        g.go(to, !jump && at != to && crate::draw::animations_on());
+    }
+    g.now()
+}
+
+/// the grid's rows, to be put on surfaces of their own: the ones in view (whole, wherever they
+/// begin), where they start and how large they are, and the rows of the screen they show in (px)
+#[derive(Default, Clone)]
+pub struct Apart { pub rows: Vec<RowOut>, pub x: i32, pub w: i32, pub h: i32, pub room: (i32, i32) }
+/// one of them: which, where its top is on the screen, its cards
+#[derive(Clone)]
+pub struct RowOut { pub n: usize, pub y: i32, pub cells: Vec<Cell> }
+/// a card on it: its place in the grid and in the list, where it is on the row, and all it's drawn from in a number
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cell { pub n: usize, pub idx: usize, pub x: i32, pub w: i32, pub key: u64 }
 
 fn fade(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
@@ -837,6 +872,14 @@ fn blit(pm: &mut PixmapMut, pic: &Pixmap, x: i32, y: i32, op: f32, clip: (i32, i
         let d0 = ((dy * dw + c0) * 4) as usize;
         let n = ((c1 - c0) * 4) as usize;
         let (sr, dr) = (&src[s0..s0 + n], &mut dst[d0..d0 + n]);
+        for (sr, dr) in sr.chunks(64).zip(dr.chunks_mut(64)) {
+        // (sixteen at a time where they're all clear, or all solid: most of a card is one or the other)
+        if opk >= 256 {
+            let (mut all, mut any) = (255u8, 0u8);
+            for q in sr.chunks_exact(4) { all &= q[3]; any |= q[3]; }
+            if any == 0 { continue; }
+            if all == 255 { dr.copy_from_slice(sr); continue; }
+        }
         for (sp, dp) in sr.chunks_exact(4).zip(dr.chunks_exact_mut(4)) {
             let a = if opk >= 256 { sp[3] as u32 } else { sp[3] as u32 * opk >> 8 };
             if a == 0 { continue; }
@@ -844,6 +887,7 @@ fn blit(pm: &mut PixmapMut, pic: &Pixmap, x: i32, y: i32, op: f32, clip: (i32, i
             let inv = 255 - a;
             for c in 0..3 { let v = if opk >= 256 { sp[c] as u32 } else { sp[c] as u32 * opk >> 8 }; dp[c] = (v + (dp[c] as u32 * inv + 127) / 255).min(255) as u8; }
             dp[3] = (a + (dp[3] as u32 * inv + 127) / 255).min(255) as u8;
+        }
         }
     }
 }
@@ -882,6 +926,65 @@ fn panes_now() -> Option<std::rc::Rc<gal::Sparse>> { PANES.with(|c| c.borrow().l
 pub const PANE_R: f32 = 20.0;
 
 /// the picker, drawn; its parts to click (logical) and the thumbnails it wants (keys for the worker)
+/// what in the header and the filters is under the pointer
+fn chrome_hover(st: &State) -> Option<Hit> {
+    st.hover.filter(|h| matches!(h, Hit::Tab(_) | Hit::Wallhaven | Hit::Workshop | Hit::View(_) | Hit::Mode(_) | Hit::Close | Hit::Filter(_) | Hit::Hue(_) | Hit::Search | Hit::SearchOff | Hit::Refresh | Hit::Desk | Hit::LiveAdd | Hit::LiveOpen | Hit::LiveWe | Hit::LiveTune) || (st.online && matches!(h, Hit::Aim(_))))
+}
+/// all that the header, the filters and the views are drawn from
+fn chrome_key(st: &State, cx: &Ctx, look: &str, n: usize, hov: Option<Hit>, reading: &Option<(usize, usize)>) -> String {
+    format!("{look} {} {} {} {:?} {:?} {:?} {:?} {} {} {hov:?} {:?} {} {} {:?} {n} {} {} {reading:?}", st.online, st.ws, st.tab, st.gal.view, st.gal.filter, st.gal.hue, st.gal.search, st.gal.typing, st.gal.desk, st.gal.press, cx.dark, cx.aim, cx.screens, st.list.len(), st.side_on(1))
+}
+fn look_key(p: &Painter, t: &Tones, w: u32, h: u32, s: f32) -> String {
+    format!("{} {w}x{h} {s} {} {:?} {:?} {:?}", crate::finish::glass_stamp(), p.colors.text_hex, t.accent.to_color_u8(), t.frame.to_color_u8(), (crate::draw::corner_now(24.0 * s, w as f32, h as f32), t.ow))
+}
+
+/// The grid only scrolled, or something on its cards changed, since the menu's own picture was
+/// drawn (its rows apart, wallrows.rs): where they are now and what can be pressed, that picture
+/// left as it is. None: it has to be drawn
+pub fn paint_moved(p: &mut Painter, w: u32, h: u32, s: f32, st: &mut State, cx: &Ctx) -> Option<(Vec<(f32, f32, f32, f32, Hit)>, Vec<usize>)> {
+    st.apart.as_ref()?;
+    if st.online || st.staged() || st.menu.is_some() || st.side != 0 || gal::noted(st) || st.gal.turning() || st.gal.typing { return None; }
+    let t = tones(p);
+    let (wl, hl) = (w as f32 / s, h as f32 / s);
+    st.now_on = cx.current.map(String::from);
+    let n = st.sync().len();
+    if st.gal.switch.is_some() || st.gal.shown.is_empty() { return None; }
+    let look = look_key(p, &t, w, h, s);
+    let key = chrome_key(st, cx, &look, n, chrome_hover(st), &crate::wallinfo::progress());
+    let rail = format!("{look} {}", gal::rail_key(st, cx));
+    if st.gal.main_is.as_ref() != Some(&(key, rail)) { return None; }
+    let mut hits = CHROME.with(|c| c.borrow().as_ref().map(|c| c.2.clone()))?;
+    let over = RAIL.with(|r| r.borrow().as_ref().map(|r| r.2.clone()))?;
+    gal::begin(st);
+    let edge = crate::draw::pad_in(24.0, wl, hl, 12.0);
+    let bar = if hl < 560.0 { None } else { gal::packed(p, st, wl, edge, s) };
+    let one = bar.is_some() || gal::one_row(p, st, wl, edge, s);
+    let l = gal::lay(wl, hl, edge, one, bar, cx.screens.len());
+    let mut none = Pixmap::new(1, 1)?;
+    let (mut bhits, mut want) = (Vec::new(), Vec::new());
+    grid_view(p, &mut none.as_mut(), &t, st, cx, (l.x, l.y), l.w, l.h, s, &mut bhits, &mut want);
+    grid_hits(&mut hits, bhits, (l.x, l.y, l.w, l.h));
+    hits.extend(over);
+    Some((hits, want))
+}
+/// the grid's parts as parts of the menu: only what's in its room (a card scrolled half away
+/// answers for its part in view)
+fn grid_hits(hits: &mut Vec<(f32, f32, f32, f32, Hit)>, its: Vec<(f32, f32, f32, f32, Hit)>, (x0, y0, _, bh): (f32, f32, f32, f32)) {
+    for (bx, by, bw, h, hit) in its {
+        let (ty, tb) = (by.max(0.0), (by + h).min(bh));
+        if tb > ty { hits.push((bx + x0, ty + y0, bw, tb - ty, hit)); }
+    }
+}
+/// a row of the grid drawn on its own picture (`w`×`h` px)
+pub fn paint_row(p: &mut Painter, st: &mut State, cx: &Ctx, s: f32, row: &RowOut, canvas: &mut [u8], w: i32, h: i32) {
+    let _c = crate::prof::Span::new("wp_row");
+    let t = tones(p);
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w as u32, h as u32) else { return };
+    let hh = st.apart.as_ref().map_or(h, |a| a.h) as f32 / s;
+    for c in &row.cells { grid_card(p, &mut pm, &t, st, cx, (c.n, c.idx), c.x as f32 / s, 0.0, c.w as f32 / s, hh, s, None); }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, st: &mut State, cx: &Ctx) -> (Vec<(f32, f32, f32, f32, Hit)>, Vec<usize>) {
     let mut hits: Vec<(f32, f32, f32, f32, Hit)> = Vec::new();
     let mut want: Vec<usize> = Vec::new();
@@ -896,17 +999,17 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let bar = if hl < 560.0 { None } else { gal::packed(p, st, wl, edge, s) };
     let one = bar.is_some() || gal::one_row(p, st, wl, edge, s);
     let l = gal::lay(wl, hl, edge, one, bar, cx.screens.len());
-    let look = format!("{} {w}x{h} {s} {} {:?} {:?} {:?}", crate::finish::glass_stamp(), p.colors.text_hex, t.accent.to_color_u8(), t.frame.to_color_u8(), (crate::draw::corner_now(24.0 * s, w as f32, h as f32), t.ow));
+    let look = look_key(p, &t, w, h, s);
     let (chrome_kept, mut rail_at);
     let mut under_kept = false;
     // ── the panel, the header, the filters and the views: kept as drawn while nothing in them moves ──
     {
         let _a = crate::prof::Span::new("wp_chrome");
-        let hov = st.hover.filter(|h| matches!(h, Hit::Tab(_) | Hit::Wallhaven | Hit::Workshop | Hit::View(_) | Hit::Mode(_) | Hit::Close | Hit::Filter(_) | Hit::Hue(_) | Hit::Search | Hit::SearchOff | Hit::Refresh | Hit::Desk | Hit::LiveAdd | Hit::LiveOpen | Hit::LiveWe | Hit::LiveTune) || (st.online && matches!(h, Hit::Aim(_))));
+        let hov = chrome_hover(st);
         let reading = if st.online { None } else { crate::wallinfo::progress() };
         // (a ring turning, or being typed in: drawn each time)
         let turning = st.gal.turning() || st.gal.switch.is_some() || (st.gal.typing && crate::typed::moving());
-        let key = format!("{look} {} {} {} {:?} {:?} {:?} {:?} {} {} {hov:?} {:?} {} {} {:?} {n} {} {} {reading:?}", st.online, st.ws, st.tab, st.gal.view, st.gal.filter, st.gal.hue, st.gal.search, st.gal.typing, st.gal.desk, st.gal.press, cx.dark, cx.aim, cx.screens, st.list.len(), st.side_on(1));
+        let key = chrome_key(st, cx, &look, n, hov, &reading);
         let kept = if turning { None } else { CHROME.with(|c| c.borrow().as_ref().filter(|c| c.0 == key && c.1.len() == canvas.len()).map(|c| { if let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) { gal::copy_all(&mut pm, &c.1); } crate::finish::real_kept("wpc", &c.0); c.2.clone() })) };
         chrome_kept = kept.is_some();
         if let Some(k) = kept { hits = k; } else {
@@ -1042,11 +1145,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 gal::places_from(st, x0 + shift);
                 gal::fly(&mut pm, &t, st, &l, s, cx.dark);
             }
-            for (bx, by, bw, h, hit) in bhits {
-                // (only what's in the room: a card scrolled half away answers for its part in view)
-                let (ty, tb) = (by.max(0.0), (by + h).min(bh));
-                if tb > ty { hits.push((bx + x0 + shift, ty + y0, bw, tb - ty, hit)); }
-            }
+            grid_hits(&mut hits, bhits, (x0 + shift, y0, bw, bh));
         }
     }
     if let Some(o) = over {
@@ -1083,6 +1182,19 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     card_menu(p, &mut pm, &t, st, cx, wl, hl, s, &mut hits);
     st.gal.moving |= gal::chrome_moves(st) || gal::rail_moves(st);
     // (only what's new is sent: the whole screen was 15 MB a picture on a 1440p one)
+    // (the grid on rows of its own: this picture is the panes and what's on them, wherever they are)
+    let own = st.apart.is_some() && progress >= 0.999 && st.menu.is_none() && st.side == 0 && !gal::noted(st);
+    let at = PANES.with(|c| c.borrow().last().map(|c| c.at.clone())).unwrap_or_default();
+    let had = st.gal.own_at.replace((own, at));
+    let still = own && !(st.gal.turning() || st.gal.typing || gal::chrome_moves(st) || gal::rail_moves(st));
+    st.gal.main_is = still.then(|| (CHROME.with(|c| c.borrow().as_ref().map(|c| c.0.clone())).unwrap_or_default(), RAIL.with(|r| r.borrow().as_ref().map(|r| r.0.clone())).unwrap_or_default()));
+    if own {
+        let (_, now) = st.gal.own_at.as_ref().map_or((false, &[][..]), |o| (o.0, &o.1[..]));
+        let px = |b: &[f32; 4]| { let (x, y) = (((b[0] - 4.0) * s).floor() as i32, ((b[1] - 4.0) * s).floor() as i32); [x, y, ((b[0] + b[2] + 4.0) * s).ceil() as i32 - x, ((b[1] + b[3] + 4.0) * s).ceil() as i32 - y] };
+        st.gal.calm = false;
+        st.gal.fresh = had.filter(|o| o.0).map(|o| o.1.iter().filter(|b| !now.contains(b)).chain(now).map(px).chain(rail_at).collect());
+        return (hits, want);
+    }
     let was = std::mem::replace(&mut st.gal.calm, calm);
     st.gal.fresh = (calm && was).then(|| if under_kept { rail_at.into_iter().chain(gal::switch_parts(&l, wl, s)).collect() } else { rail_at.into_iter().chain(gal::moving_parts(&l, st, s)).collect() });
     if progress < 0.999 {
@@ -1245,6 +1357,97 @@ fn make_tiles(st: &mut State, t: &Tones, cx: &Ctx, seen: &[(usize, usize)], tab:
     st.tiles.extend(made);
 }
 
+/// all a card on a row of its own is drawn from, as a number: another one, and it's drawn again
+#[allow(clippy::too_many_arguments)]
+fn card_stamp(p: &mut Painter, st: &State, t: &Tones, c: &Cell, th: u32, size_key: usize, ring: bool, current: bool, hot: bool, fav: bool, live: bool, s: f32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let col = |c: Color| { let c = c.to_color_u8(); [c.red(), c.green(), c.blue(), c.alpha()] };
+    (c.idx, c.w, th, ring, current, hot, fav, live, s.to_bits(), st.tiles.get(&c.idx).map(|q| (q.0, q.1)), st.thumbs.get(&size_key).map(|q| q.is_some())).hash(&mut h);
+    (col(t.accent), col(t.container), col(t.frame), col(t.text), t.ow.to_bits(), col(t.oc)).hash(&mut h);
+    st.preview.as_ref().filter(|q| q.0 == c.idx).map(|_| st.preview_n).hash(&mut h);
+    // (its name in letters whose font is still being read: again once it's there)
+    (live && !st.overlays.contains_key(&c.idx) && p.waits_for(&name_of(&st.list[c.idx], false))).hash(&mut h);
+    h.finish()
+}
+
+/// what lies on a moving wallpaper's card, `ww`×`hh`, made if it isn't there yet
+fn overlay(p: &mut Painter, st: &mut State, idx: usize, ww: f32, hh: f32, s: f32, shade: &mut Option<Pixmap>) {
+    let r = (hh / 2.0).min(16.0);
+    let (tw_, th_) = ((ww * s).round() as u32, (hh * s).round() as u32);
+    let path = &st.list[idx];
+    // (a dark fall at the bottom with its name, LIVE or GIF in the corner: made once)
+    let ostamp = tw_ << 12 | th_.min(4095);
+    if st.overlays.get(&idx).is_none_or(|o| o.0 != ostamp) {
+        if let Some(mut op) = Pixmap::new(tw_.max(1), th_.max(1)) {
+            let (x, y) = (0.0, 0.0);
+            // (the fall is every card's: made with the first of them)
+            if shade.as_ref().is_none_or(|q| (q.width(), q.height()) != (op.width(), op.height())) {
+                let mut om = op.as_mut();
+                if let Some(path_) = round_rect(x * s, (y + hh * 0.58) * s, ww * s, hh * 0.42 * s, 0.0) {
+                    let mut paint = tiny_skia::Paint::default();
+                    paint.shader = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, (y + hh * 0.58) * s), tiny_skia::Point::from_xy(0.0, (y + hh) * s), vec![tiny_skia::GradientStop::new(0.0, Color::from_rgba8(0, 0, 0, 0)), tiny_skia::GradientStop::new(1.0, Color::from_rgba8(0, 0, 0, 153))], tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap_or(paint.shader);
+                    let mut cm = tiny_skia::Mask::new(tw_.max(1), th_.max(1));
+                    if let (Some(m), Some(rp)) = (&mut cm, round_rect(0.0, 0.0, tw_ as f32, th_ as f32, r * s)) { m.fill_path(&rp, tiny_skia::FillRule::Winding, true, Transform::identity()); }
+                    om.fill_path(&path_, &paint, tiny_skia::FillRule::Winding, Transform::identity(), cm.as_ref());
+                }
+                *shade = Some(op.clone());
+            } else if let Some(q) = &*shade { op.data_mut().copy_from_slice(q.data()); }
+            let mut om = op.as_mut();
+            let mut nm = crate::i18n::theirs(&name_of(path, false));
+            let room = (ww - 24.0) * s;
+            nm = p.fit(&nm, 11.0 * s, 5, room);
+            p.text_k(&mut om, &nm, (x + 12.0) * s, (y + hh - 12.0 - 7.0) * s, 11.0 * s, Color::WHITE, 5);
+            let word = if path.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("gif")) { "GIF" } else { "LIVE" };
+            let bwid = 7.0 + 5.0 + p.width_k(word, 10.0 * s, 5) / s + 18.0;
+            if let Some(bp) = round_rect((x + 10.0) * s, (y + 10.0) * s, bwid * s, 22.0 * s, 11.0 * s) { fill(&mut om, &bp, Color::from_rgba8(0, 0, 0, 140)); }
+            if let Some(dp) = round_rect((x + 19.0) * s, (y + 17.5) * s, 7.0 * s, 7.0 * s, 3.5 * s) { fill(&mut om, &dp, crate::draw::c(0xff, 0x5a, 0x6e, 255)); }
+            p.text_k(&mut om, word, (x + 31.0) * s, (y + 21.0) * s, 10.0 * s, Color::WHITE, 5);
+            if !p.waits_for(&name_of(path, false)) { st.overlays.insert(idx, (ostamp, op)); }
+        }
+    }
+}
+
+/// a card of the grid: its picture, its name and marks, its star. `n`: its place in the grid, and in the list
+#[allow(clippy::too_many_arguments)]
+fn grid_card(p: &mut Painter, lm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, (n, idx): (usize, usize), x: f32, y: f32, ww: f32, hh: f32, s: f32, shades: Option<&mut Option<Pixmap>>) {
+    let tab = st.tab;
+    let path = &st.list[idx];
+    let current = cx.current == Some(path.to_string_lossy().as_ref());
+    let keyed = st.keyed && st.sel[tab] == n;
+    let live = moving(path);
+    let size_key = grid_key(tab, idx, st.cell_w, s);
+    let mut own = None;
+    let shade: &mut Option<Pixmap> = shades.unwrap_or(&mut own);
+    // (a look, not a copy: copying every card's picture each frame was most of a frame)
+    let has_pic = st.thumbs.get(&size_key).is_some_and(|x| x.is_some());
+    let hot = matches!(st.hover, Some(Hit::Card(i)) | Some(Hit::Star(i)) if i == idx);
+    let r = (hh / 2.0).min(16.0);
+    // (drawn once at its size, then copied: scaling every card again each frame was slow)
+    let (tw_, th_) = ((ww * s).round() as u32, (hh * s).round() as u32);
+    let ring = current || keyed;
+    if let Some((_, _, tp)) = st.tiles.get(&idx) { blit(lm, tp, (x * s).round() as i32, (y * s).round() as i32, 1.0, (0, i32::MAX)); }
+    // (hovered: its video playing in the card)
+    if let Some((_, pv)) = st.preview.as_ref().filter(|p| p.0 == idx) { card(lm, t, Some(pv), (x * s).round(), (y * s).round(), tw_ as f32, th_ as f32, r * s, ring); }
+    let shown = has_pic || st.preview.as_ref().is_some_and(|p| p.0 == idx);
+    // (a picture that couldn't be read says so: the card was blank with nothing said (#121))
+    if !live && !shown && st.thumbs.get(&size_key).is_some_and(|x| x.is_none()) {
+        crate::cc::glyph_f(p, lm, "broken_image", x + ww / 2.0, y + hh / 2.0 - 8.0, 30.0, t.faint, s, false);
+        let msg = "Can't show this picture";
+        let mw = p.width_k(msg, 10.5 * s, 0) / s;
+        if mw < ww - 12.0 { p.text_k(lm, msg, (x + (ww - mw) / 2.0) * s, (y + hh / 2.0 + 22.0) * s, 10.5 * s, t.faint, 0); }
+    }
+    if live {
+        if !shown { crate::cc::glyph_f(p, lm, "movie", x + ww / 2.0, y + hh / 2.0, 40.0, t.faint, s, false); }
+        overlay(p, st, idx, ww, hh, s, shade);
+        if let Some((_, op)) = st.overlays.get(&idx) { blit(lm, op, (x * s).round() as i32, (y * s).round() as i32, 1.0, (0, i32::MAX)); }
+    }
+    if current { bubble(p, lm, t, x + ww - 10.0 - 13.0, y + 10.0 + 13.0, 26.0, s); }
+    let fav = st.is_fav(idx);
+    let (sx, sy) = (x + if tab == 0 { 5.0 } else { 6.0 }, y + if live { 34.0 } else if tab == 0 { 5.0 } else { 6.0 });
+    star(p, lm, t, sx, sy, fav, hot, s);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, at: (f32, f32), w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, want: &mut Vec<usize>) {
     let (items, tab, ox) = (st.sync(), st.tab, at.0);
@@ -1257,6 +1460,7 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
     big_size((((w / cols as f32) * s).max(BIG.0 as f32) as u32, ((w / cols as f32) * ratio * s).max(BIG.1 as f32) as u32));
     let cw = w / cols as f32;
     let ch = cw * ratio;
+    st.cell_w = cw;
     let rows = items.len().div_ceil(cols);
     let last_ok = items.len().max(1) - 1;
     let max = (rows as f32 * ch - gh).max(0.0);
@@ -1267,9 +1471,7 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
         if r * ch < st.scroll_to[tab] { st.scroll_to[tab] = r * ch; }
         if (r + 1.0) * ch > st.scroll_to[tab] + gh { st.scroll_to[tab] = (r + 1.0) * ch - gh; }
     }
-    // (eased towards where it's going, a little more each frame)
-    let d = st.scroll_to[tab] - st.scroll[tab];
-    st.scroll[tab] += if d.abs() < 0.5 || !crate::draw::animations_on() { d } else { d * 0.3 };
+    st.scroll[tab] = glided(&mut st.glide[tab], st.scroll[tab], st.scroll_to[tab], st.jump);
     let sc = st.scroll[tab];
     let first = ((sc / ch).floor().max(0.0) as usize) * cols;
     let last = ((((sc + gh) / ch).ceil() as usize + 1) * cols).min(items.len());
@@ -1286,10 +1488,24 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
         let from = Some(st.sel[tab]).filter(|n| st.keyed && (first..last).contains(n)).unwrap_or(first);
         let mut asks = Vec::new();
         let mut shade: Option<Pixmap> = None;
+        let apart = st.apart.is_some();
+        if let Some(a) = &mut st.apart { *a = Apart { rows: Vec::new(), x: (ox * s).floor() as i32, w: (w * s).ceil() as i32, h: ((ch - 2.0 * margin) * s).round() as i32, room: (((top + at.1) * s).round() as i32, ((top + at.1 + gh) * s).round() as i32) }; }
         // (the cards not made yet, on several cores: one after another they were a stop of 40 ms as
         // the grid came. The ones flying in too: they're needed the moment they land)
         let seen: Vec<(usize, usize)> = items.iter().copied().enumerate().take(last).skip(first.saturating_sub(cols)).collect();
-        make_tiles(st, t, cx, &seen, tab, (cw, ((cw - 2.0 * margin) * s).round() as u32, ((ch - 2.0 * margin) * s).round() as u32), s, ((ch - 2.0 * margin) / 2.0).min(16.0));
+        // (the rows out of view, on their own: a card of them at a time, so the next one is ready when it
+        // comes. All five at once were a stop of two or three pictures)
+        let out = |n: usize| { let y = (n / cols) as f32 * ch - sc; apart && (y + ch - margin <= 0.0 || y + margin >= gh) };
+        let (tw_, th_) = (((cw - 2.0 * margin) * s).round() as u32, ((ch - 2.0 * margin) * s).round() as u32);
+        let not_yet = |st: &State, idx: usize| st.thumbs.get(&grid_key(tab, idx, cw, s)).is_some_and(|x| x.is_some())
+            && (st.tiles.get(&idx).is_none_or(|q| q.1 & 2 == 0 || q.1 >> 3 != tw_) || moving(&st.list[idx]) && st.overlays.get(&idx).is_none_or(|o| o.0 != tw_ << 12 | th_.min(4095)));
+        let mut wait = seen.iter().filter(|q| out(q.0) && not_yet(st, q.1)).copied();
+        let next = wait.next();
+        let more = wait.next().is_some();
+        st.warm = more;
+        let ready: Vec<(usize, usize)> = seen.iter().filter(|q| !out(q.0) || Some(**q) == next).copied().collect();
+        if let Some((_, idx)) = next.filter(|q| moving(&st.list[q.1])) { overlay(p, st, idx, cw - 2.0 * margin, ch - 2.0 * margin, s, &mut shade); }
+        make_tiles(st, t, cx, &ready, tab, (cw, ((cw - 2.0 * margin) * s).round() as u32, ((ch - 2.0 * margin) * s).round() as u32), s, ((ch - 2.0 * margin) / 2.0).min(16.0));
         for (n, idx) in seen {
             keep.push(idx);
             let (gx, gy) = (ox + (n % cols) as f32 * cw, top + (n / cols) as f32 * ch - sc);
@@ -1302,69 +1518,24 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
             if !st.thumbs.contains_key(&size_key) || st.old.contains(&size_key) { asks.push((n, size_key)); }
             let (rw, rc) = if cx.current == Some(path.to_string_lossy().as_ref()) || (st.keyed && st.sel[tab] == n) { (3.0, t.accent) } else if t.ow > 0.0 { (t.ow, t.oc) } else { (0.0, crate::draw::c(0, 0, 0, 0)) };
             gal::ringed(st, idx, rw, rc);
-            let path = &st.list[idx];
             // (on its way here from the row: drawn by that)
             if st.gal.switch.as_ref().is_some_and(|w| w.has(idx)) {
                 gal::place(st, idx, x, y + at.1, ww, hh);
                 hits.push((gx - ox, gy, cw, ch, Hit::Card(idx)));
                 continue;
             }
-            // (a look, not a copy: copying every card's picture each frame was most of a frame)
-            let has_pic = st.thumbs.get(&size_key).is_some_and(|x| x.is_some());
             let hot = matches!(st.hover, Some(Hit::Card(i)) | Some(Hit::Star(i)) if i == idx);
-            let r = (hh / 2.0).min(16.0);
-            // (drawn once at its size, then copied: scaling every card again each frame was slow)
-            let (tw_, th_) = ((ww * s).round() as u32, (hh * s).round() as u32);
-            let ring = current || keyed;
-            if let Some((_, _, tp)) = st.tiles.get(&idx) { blit(lm, tp, (x * s).round() as i32, (y * s).round() as i32, 1.0, (0, i32::MAX)); }
-            // (hovered: its video playing in the card)
-            if let Some((_, pv)) = st.preview.as_ref().filter(|p| p.0 == idx) { card(lm, t, Some(pv), (x * s).round(), (y * s).round(), tw_ as f32, th_ as f32, r * s, ring); }
-            let shown = has_pic || st.preview.as_ref().is_some_and(|p| p.0 == idx);
-            // (a picture that couldn't be read says so: the card was blank with nothing said (#121))
-            if !live && !shown && st.thumbs.get(&size_key).is_some_and(|x| x.is_none()) {
-                crate::cc::glyph_f(p, lm, "broken_image", x + ww / 2.0, y + hh / 2.0 - 8.0, 30.0, t.faint, s, false);
-                let msg = "Can't show this picture";
-                let mw = p.width_k(msg, 10.5 * s, 0) / s;
-                if mw < ww - 12.0 { p.text_k(lm, msg, (x + (ww - mw) / 2.0) * s, (y + hh / 2.0 + 22.0) * s, 10.5 * s, t.faint, 0); }
-            }
-            if live {
-                if !shown { crate::cc::glyph_f(p, lm, "movie", x + ww / 2.0, y + hh / 2.0, 40.0, t.faint, s, false); }
-                // (a dark fall at the bottom with its name, LIVE or GIF in the corner: made once)
-                let ostamp = tw_ << 12 | th_.min(4095);
-                if st.overlays.get(&idx).is_none_or(|o| o.0 != ostamp) {
-                    if let Some(mut op) = Pixmap::new(tw_.max(1), th_.max(1)) {
-                        let (x, y) = (0.0, 0.0);
-                        // (the fall is every card's: made with the first of them)
-                        if shade.as_ref().is_none_or(|q| (q.width(), q.height()) != (op.width(), op.height())) {
-                            let mut om = op.as_mut();
-                            if let Some(path_) = round_rect(x * s, (y + hh * 0.58) * s, ww * s, hh * 0.42 * s, 0.0) {
-                                let mut paint = tiny_skia::Paint::default();
-                                paint.shader = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, (y + hh * 0.58) * s), tiny_skia::Point::from_xy(0.0, (y + hh) * s), vec![tiny_skia::GradientStop::new(0.0, Color::from_rgba8(0, 0, 0, 0)), tiny_skia::GradientStop::new(1.0, Color::from_rgba8(0, 0, 0, 153))], tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap_or(paint.shader);
-                                let mut cm = tiny_skia::Mask::new(tw_.max(1), th_.max(1));
-                                if let (Some(m), Some(rp)) = (&mut cm, round_rect(0.0, 0.0, tw_ as f32, th_ as f32, r * s)) { m.fill_path(&rp, tiny_skia::FillRule::Winding, true, Transform::identity()); }
-                                om.fill_path(&path_, &paint, tiny_skia::FillRule::Winding, Transform::identity(), cm.as_ref());
-                            }
-                            shade = Some(op.clone());
-                        } else if let Some(q) = &shade { op.data_mut().copy_from_slice(q.data()); }
-                        let mut om = op.as_mut();
-                        let mut nm = crate::i18n::theirs(&name_of(path, false));
-                        let room = (ww - 24.0) * s;
-                        nm = p.fit(&nm, 11.0 * s, 5, room);
-                        p.text_k(&mut om, &nm, (x + 12.0) * s, (y + hh - 12.0 - 7.0) * s, 11.0 * s, Color::WHITE, 5);
-                        let word = if path.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("gif")) { "GIF" } else { "LIVE" };
-                        let bwid = 7.0 + 5.0 + p.width_k(word, 10.0 * s, 5) / s + 18.0;
-                        if let Some(bp) = round_rect((x + 10.0) * s, (y + 10.0) * s, bwid * s, 22.0 * s, 11.0 * s) { fill(&mut om, &bp, Color::from_rgba8(0, 0, 0, 140)); }
-                        if let Some(dp) = round_rect((x + 19.0) * s, (y + 17.5) * s, 7.0 * s, 7.0 * s, 3.5 * s) { fill(&mut om, &dp, crate::draw::c(0xff, 0x5a, 0x6e, 255)); }
-                        p.text_k(&mut om, word, (x + 31.0) * s, (y + 21.0) * s, 10.0 * s, Color::WHITE, 5);
-                        if !p.waits_for(&name_of(path, false)) { st.overlays.insert(idx, (ostamp, op)); }
-                    }
-                }
-                if let Some((_, op)) = st.overlays.get(&idx) { blit(lm, op, (x * s).round() as i32, (y * s).round() as i32, 1.0, (0, i32::MAX)); }
-            }
-            if current { bubble(p, lm, t, x + ww - 10.0 - 13.0, y + 10.0 + 13.0, 26.0, s); }
             let fav = st.is_fav(idx);
+            if apart {
+                let own = Cell { n, idx, x: ((n % cols) as f32 * cw * s + margin * s).round() as i32, w: tw_ as i32, key: 0 };
+                let key = card_stamp(p, st, t, &own, th_, size_key, current || keyed, current, hot, fav, live, s);
+                let row = n / cols;
+                if let Some(a) = &mut st.apart {
+                    if a.rows.last().is_none_or(|r| r.n != row) { a.rows.push(RowOut { n: row, y: ((y + at.1) * s).round() as i32, cells: Vec::new() }); }
+                    if let Some(r) = a.rows.last_mut() { r.cells.push(Cell { key, ..own }); }
+                }
+            } else { grid_card(p, lm, t, st, cx, (n, idx), x, y, ww, hh, s, Some(&mut shade)); }
             let (sx, sy) = (x + if tab == 0 { 5.0 } else { 6.0 }, y + if live { 34.0 } else if tab == 0 { 5.0 } else { 6.0 });
-            star(p, lm, t, sx, sy, fav, hot, s);
             gal::place(st, idx, x, y + at.1, ww, hh);
             hits.push((gx - ox, gy, cw, ch, Hit::Card(idx)));
             if fav || hot { hits.push((sx - ox, sy, 30.0, 30.0, Hit::Star(idx))); }
@@ -1687,8 +1858,7 @@ fn wh_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
         let foot = if d.phase == "more" { 60.0 } else { 10.0 };
         let max = (rows as f32 * chh + foot - gh).max(0.0);
         st.wh_scroll_to = st.wh_scroll_to.clamp(0.0, max);
-        let dd = st.wh_scroll_to - st.wh_scroll;
-        st.wh_scroll += if dd.abs() < 0.5 || !crate::draw::animations_on() { dd } else { dd * 0.3 };
+        st.wh_scroll = glided(&mut st.wh_glide, st.wh_scroll, st.wh_scroll_to, st.jump);
         let sc = st.wh_scroll;
         st.wh_more = d.phase == "done" && !d.stale && d.page < d.last && sc + gh > rows as f32 * chh - chh * 1.5;
         let first = ((sc / chh).floor().max(0.0) as usize) * 4;
@@ -1983,8 +2153,7 @@ fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
         let foot = if d.phase == "more" { 60.0 } else { 10.0 };
         let max = (rows as f32 * chh + foot - gh).max(0.0);
         st.wh_scroll_to = st.wh_scroll_to.clamp(0.0, max);
-        let dd = st.wh_scroll_to - st.wh_scroll;
-        st.wh_scroll += if dd.abs() < 0.5 || !crate::draw::animations_on() { dd } else { dd * 0.3 };
+        st.wh_scroll = glided(&mut st.wh_glide, st.wh_scroll, st.wh_scroll_to, st.jump);
         let sc = st.wh_scroll;
         st.wh_more = d.phase == "done" && !d.stale && d.page < d.last && sc + gh > rows as f32 * chh - chh * 1.5;
         let first = ((sc / chh).floor().max(0.0) as usize) * 4;

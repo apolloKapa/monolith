@@ -21,7 +21,7 @@ impl server_rs::GlobalHandler<()> for ServerData<server_rs::ObjectId> {
         _: server_rs::GlobalId,
         object_id: server_rs::ObjectId,
     ) -> Arc<dyn server_rs::ObjectData<()>> {
-        *(self.0.lock().unwrap()) = Some(object_id);
+        *(self.0.lock().unwrap_or_else(|e| e.into_inner())) = Some(object_id);
         Arc::new(DoNothingData)
     }
 }
@@ -35,7 +35,7 @@ impl server_sys::GlobalHandler<()> for ServerData<server_sys::ObjectId> {
         _: server_sys::GlobalId,
         object_id: server_sys::ObjectId,
     ) -> Arc<dyn server_sys::ObjectData<()>> {
-        *(self.0.lock().unwrap()) = Some(object_id);
+        *(self.0.lock().unwrap_or_else(|e| e.into_inner())) = Some(object_id);
         Arc::new(DoNothingData)
     }
 }
@@ -88,7 +88,7 @@ expand_test!(protocol_error, {
     server.dispatch_all_clients(&mut ()).unwrap();
 
     // get the object_id for the global
-    let oid = object_id.lock().unwrap().clone().unwrap();
+    let oid = object_id.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
 
     // post the error
     server.handle().post_error(oid, 42, CString::new("I don't like you.".as_bytes()).unwrap());

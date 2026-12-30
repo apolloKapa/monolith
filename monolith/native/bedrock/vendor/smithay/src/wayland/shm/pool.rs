@@ -105,6 +105,18 @@ pub enum ResizeError {
     MremapFailed,
 }
 
+/// Bedrock: a panic in what reads a pool (it's caught further up, and the session goes on) left
+/// the guard set: from then on every app's every picture was "a recursive access", a panic each,
+/// and the session ended after all. Let go here when the reading panics
+struct Unset;
+impl Drop for Unset {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            SIGBUS_GUARD.with(|guard| guard.set((ptr::null_mut(), false)));
+        }
+    }
+}
+
 impl InnerPool {
     #[instrument(level = "trace", skip_all, name = "wayland_shm")]
     pub fn new(fd: OwnedFd, size: NonZeroUsize) -> Result<InnerPool, OwnedFd> {
@@ -122,7 +134,8 @@ impl InnerPool {
     }
 
     pub fn resize(&self, newsize: NonZeroUsize) -> Result<(), ResizeError> {
-        let mut guard = self.map.write().unwrap();
+        // (Bedrock: a lock left poisoned by a panic that was caught is still good to use)
+        let mut guard = self.map.write().unwrap_or_else(|e| e.into_inner());
         let oldsize = guard.size();
 
         if oldsize > usize::from(newsize) {
@@ -137,7 +150,7 @@ impl InnerPool {
     }
 
     pub fn size(&self) -> usize {
-        self.map.read().unwrap().size
+        self.map.read().unwrap_or_else(|e| e.into_inner()).size
     }
 
     #[instrument(level = "trace", skip_all, name = "wayland_shm")]
@@ -145,7 +158,7 @@ impl InnerPool {
         // Place the sigbus handler
         unsafe { place_sigbus_handler() };
 
-        let pool_guard = self.map.read().unwrap();
+        let pool_guard = self.map.read().unwrap_or_else(|e| e.into_inner());
 
         trace!(fd = ?self.fd, "Buffer access on shm pool");
 
@@ -160,6 +173,7 @@ impl InnerPool {
         });
 
         pool_guard.state.store(READ, Ordering::Relaxed);
+        let _unset = Unset;
         let t = f(pool_guard.ptr as *const _, pool_guard.size);
 
         // Cleanup Post-access
@@ -182,7 +196,7 @@ impl InnerPool {
 
         // This is actually a write access.
         #[allow(clippy::readonly_write_lock)]
-        let pool_guard = self.map.write().unwrap();
+        let pool_guard = self.map.write().unwrap_or_else(|e| e.into_inner());
 
         trace!(fd = ?self.fd, "Mutable buffer access on shm pool");
 
@@ -197,6 +211,7 @@ impl InnerPool {
         });
 
         pool_guard.state.store(READ, Ordering::Relaxed);
+        let _unset = Unset;
         let t = f(pool_guard.ptr, pool_guard.size);
 
         // Cleanup Post-access
@@ -460,7 +475,7 @@ pub fn rest_unread_selftest() -> Result<(), String> {
         }
     })
     .map_err(|_| "write")?;
-    let mine = |pool: &Pool| pool.inner.as_ref().unwrap().map.read().unwrap().state.load(Ordering::Relaxed);
+    let mine = |pool: &Pool| pool.inner.as_ref().unwrap().map.read().unwrap_or_else(|e| e.into_inner()).state.load(Ordering::Relaxed);
     let want = |pool: &Pool, s: u8, what: &str| if mine(pool) == s { Ok(()) } else { Err(format!("{what}: state {}", mine(pool))) };
     // (other pools may be on the list too: only this one's state is looked at)
     rest_unread();
@@ -485,7 +500,7 @@ pub fn rest_unread_selftest() -> Result<(), String> {
     if !pool.with_data(|p, len| len == size * 2 && same(p, size)).map_err(|_| "read")? {
         return Err("what the grown pool held is gone".into());
     }
-    let state = pool.inner.as_ref().unwrap().map.read().unwrap().state.clone();
+    let state = pool.inner.as_ref().unwrap().map.read().unwrap_or_else(|e| e.into_inner()).state.clone();
     drop(pool);
     // (dropped on its own thread: off the list soon after)
     for _ in 0..400 {

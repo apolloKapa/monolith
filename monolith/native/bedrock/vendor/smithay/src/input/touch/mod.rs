@@ -235,19 +235,19 @@ impl<D: SeatHandler + 'static> TouchHandle<D> {
     #[instrument(level = "debug", parent = &self.span, skip(self, data, grab))]
     pub fn set_grab<G: TouchGrab<D> + 'static>(&self, data: &mut D, grab: G, serial: Serial) {
         let seat = self.get_seat(data);
-        self.inner.lock().unwrap().set_grab(data, &seat, serial, grab);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).set_grab(data, &seat, serial, grab);
     }
 
     /// Remove any current grab on this touch, resetting it to the default behavior
     #[instrument(level = "debug", parent = &self.span, skip(self, data))]
     pub fn unset_grab(&self, data: &mut D) {
         let seat = self.get_seat(data);
-        self.inner.lock().unwrap().unset_grab(data, &seat);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).unset_grab(data, &seat);
     }
 
     /// Check if this touch is currently grabbed with this serial
     pub fn has_grab(&self, serial: Serial) -> bool {
-        let guard = self.inner.lock().unwrap();
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match guard.grab {
             GrabStatus::Active(s, _) => s == serial,
             _ => false,
@@ -256,13 +256,13 @@ impl<D: SeatHandler + 'static> TouchHandle<D> {
 
     /// Check if this touch is currently being grabbed
     pub fn is_grabbed(&self) -> bool {
-        let guard = self.inner.lock().unwrap();
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         !matches!(guard.grab, GrabStatus::None)
     }
 
     /// Returns the start data for the grab, if any.
     pub fn grab_start_data(&self) -> Option<GrabStartData<D>> {
-        let guard = self.inner.lock().unwrap();
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match &guard.grab {
             GrabStatus::Active(_, g) => Some(g.start_data().clone()),
             _ => None,
@@ -271,7 +271,7 @@ impl<D: SeatHandler + 'static> TouchHandle<D> {
 
     /// Calls `f` with the active grab, if any.
     pub fn with_grab<T>(&self, f: impl FnOnce(Serial, &dyn TouchGrab<D>) -> T) -> Option<T> {
-        let guard = self.inner.lock().unwrap();
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let GrabStatus::Active(s, g) = &guard.grab {
             Some(f(*s, &**g))
         } else {
@@ -293,7 +293,7 @@ impl<D: SeatHandler + 'static> TouchHandle<D> {
         focus: Option<(<D as SeatHandler>::TouchFocus, Point<f64, Logical>)>,
         event: &DownEvent,
     ) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let seat = self.get_seat(data);
         let seq = inner.seq_counter.next_serial();
         inner.with_grab(data, &seat, |data, handle, grab| {
@@ -303,7 +303,7 @@ impl<D: SeatHandler + 'static> TouchHandle<D> {
 
     /// Notify that a touch point disappeared
     pub fn up(&self, data: &mut D, event: &UpEvent) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let seat = self.get_seat(data);
         let seq = inner.seq_counter.next_serial();
         inner.with_grab(data, &seat, |data, handle, grab| {
@@ -329,7 +329,7 @@ impl<D: SeatHandler + 'static> TouchHandle<D> {
         focus: Option<(<D as SeatHandler>::TouchFocus, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let seat = self.get_seat(data);
         let seq = inner.seq_counter.next_serial();
         inner.with_grab(data, &seat, |data, handle, grab| {
@@ -341,7 +341,7 @@ impl<D: SeatHandler + 'static> TouchHandle<D> {
     ///
     /// This needs to be called after one or move calls to [`TouchHandle::down`] or [`TouchHandle::motion`]
     pub fn frame(&self, data: &mut D) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let seat = self.get_seat(data);
         let seq = inner.seq_counter.next_serial();
         inner.with_grab(data, &seat, |data, handle, grab| {
@@ -355,7 +355,7 @@ impl<D: SeatHandler + 'static> TouchHandle<D> {
     /// This will remove all current focus targets, and no further events will be sent
     /// until a new touch point appears.
     pub fn cancel(&self, data: &mut D) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let seat = self.get_seat(data);
         let seq = inner.seq_counter.next_serial();
         inner.with_grab(data, &seat, |data, handle, grab| {
@@ -365,7 +365,7 @@ impl<D: SeatHandler + 'static> TouchHandle<D> {
 
     /// Notify that a touch point has changed its shape.
     pub fn shape(&self, data: &mut D, event: &ShapeEvent) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let seat = self.get_seat(data);
         let seq = inner.seq_counter.next_serial();
         inner.with_grab(data, &seat, |data, handle, grab| {
@@ -375,7 +375,7 @@ impl<D: SeatHandler + 'static> TouchHandle<D> {
 
     /// Notify that a touch point has changed its orientation.
     pub fn orientation(&self, data: &mut D, event: &OrientationEvent) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let seat = self.get_seat(data);
         let seq = inner.seq_counter.next_serial();
         inner.with_grab(data, &seat, |data, handle, grab| {

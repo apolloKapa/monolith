@@ -1925,11 +1925,12 @@ impl App {
             let clashes = found.into_iter().map(|(from, there)| {
                 let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 // (two coming with one name, from different folders: each its own number)
-                let mut both = util::unique(&dest, &name);
+                let folder = util::is_folder(&from);
+                let mut both = util::unique_of(&dest, name.as_ref(), folder);
                 let mut n = 1;
                 while !given.insert(both.clone()) {
                     n += 1;
-                    both = Some(dest.join(util::numbered(name.as_ref(), n))).filter(|p| std::fs::symlink_metadata(p).is_err()).unwrap_or(both);
+                    both = Some(dest.join(util::numbered_of(name.as_ref(), n, folder))).filter(|p| std::fs::symlink_metadata(p).is_err()).unwrap_or(both);
                 }
                 let both_name = both.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 Clash { from: dir::entry_of(&from), there: dir::entry_of(&there), path: from, choice: Conflict::KeepBoth, both_name }

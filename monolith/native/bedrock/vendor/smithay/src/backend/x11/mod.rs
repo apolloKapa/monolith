@@ -310,7 +310,7 @@ pub struct X11Handle {
 impl X11Handle {
     /// Returns the default screen number of the X server.
     pub fn screen(&self) -> usize {
-        self.inner.lock().unwrap().screen_number
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).screen_number
     }
 
     /// Returns the underlying connection to the X server.
@@ -320,7 +320,7 @@ impl X11Handle {
 
     /// Returns the format of the window.
     pub fn format(&self) -> DrmFourcc {
-        self.inner.lock().unwrap().window_format
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).window_format
     }
 
     /// Returns the DRM node the X server uses for direct rendering.
@@ -346,7 +346,7 @@ impl X11Handle {
         // We cannot fallback on the egl_init method, because there is no way for us to authenticate a primary node.
         // dri3 does not work for closed-source drivers, but *may* give us a authenticated fd as a fallback.
         // As a result we try to use egl for a cleaner, better supported approach at first and only if that fails use dri3.
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         egl_init(&inner).or_else(|err| {
             warn!(
@@ -367,14 +367,14 @@ impl X11Handle {
         allocator: A,
         modifiers: impl Iterator<Item = DrmModifier>,
     ) -> Result<X11Surface, X11Error> {
-        let has_resize = { window.0.resize.lock().unwrap().is_some() };
+        let has_resize = { window.0.resize.lock().unwrap_or_else(|e| e.into_inner()).is_some() };
 
         if has_resize {
             return Err(X11Error::SurfaceExists);
         }
 
         let inner = self.inner.clone();
-        let inner_guard = inner.lock().unwrap();
+        let inner_guard = inner.lock().unwrap_or_else(|e| e.into_inner());
 
         // Fail if the window is not managed by this backend or is destroyed
         if !inner_guard.windows.contains_key(&window.id()) {
@@ -401,7 +401,7 @@ impl X11Handle {
         let (sender, recv) = mpsc::channel();
 
         {
-            let mut resize = window.0.resize.lock().unwrap();
+            let mut resize = window.0.resize.lock().unwrap_or_else(|e| e.into_inner());
             *resize = Some(sender);
         }
 
@@ -468,7 +468,7 @@ impl<'a> WindowBuilder<'a> {
         let _guard = handle.span.enter();
         let connection = handle.connection();
 
-        let inner = &mut *handle.inner.lock().unwrap();
+        let inner = &mut *handle.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         let window = Arc::new(WindowInner::new(
             Arc::downgrade(&connection),
@@ -634,7 +634,7 @@ pub(crate) struct X11Inner {
 
 impl X11Inner {
     fn window_ref_from_id(inner: &Arc<Mutex<X11Inner>>, id: &u32) -> Option<Weak<WindowInner>> {
-        let mut inner = inner.lock().unwrap();
+        let mut inner = inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.windows.retain(|_, weak| weak.strong_count() != 0);
         inner.windows.get(id).cloned()
     }
@@ -645,7 +645,7 @@ impl X11Inner {
         F: FnMut(X11Event, &mut ()),
     {
         {
-            let mut inner = inner.lock().unwrap();
+            let mut inner = inner.lock().unwrap_or_else(|e| e.into_inner());
             if !inner.windows.is_empty() && !inner.devices {
                 callback(
                     Input {
@@ -800,7 +800,7 @@ impl X11Inner {
 
                 if let Some(window) = X11Inner::window_ref_from_id(inner, &key_press.event) {
                     // Do not hold the lock.
-                    let count = { inner.lock().unwrap().key_counter.fetch_add(1, Ordering::SeqCst) + 1 };
+                    let count = { inner.lock().unwrap_or_else(|e| e.into_inner()).key_counter.fetch_add(1, Ordering::SeqCst) + 1 };
 
                     callback(
                         Input {
@@ -823,7 +823,7 @@ impl X11Inner {
             x11::Event::XinputKeyRelease(key_release) => {
                 if let Some(window) = X11Inner::window_ref_from_id(inner, &key_release.event) {
                     let count = {
-                        let key_counter = inner.lock().unwrap().key_counter.clone();
+                        let key_counter = inner.lock().unwrap_or_else(|e| e.into_inner()).key_counter.clone();
 
                         // atomic u32 has no checked_sub, so load and store to do the same.
                         let mut count = key_counter.load(Ordering::SeqCst);
@@ -859,7 +859,7 @@ impl X11Inner {
                     let x = fixed_point_to_float(motion_notify.event_x);
                     let y = fixed_point_to_float(motion_notify.event_y);
 
-                    let window_size = { *window.size.lock().unwrap() };
+                    let window_size = { *window.size.lock().unwrap_or_else(|e| e.into_inner()) };
 
                     callback(
                         Input {
@@ -883,7 +883,7 @@ impl X11Inner {
                 if let Some(window) =
                     X11Inner::window_ref_from_id(inner, &configure_notify.window).and_then(|w| w.upgrade())
                 {
-                    let previous_size = { *window.size.lock().unwrap() };
+                    let previous_size = { *window.size.lock().unwrap_or_else(|e| e.into_inner()) };
 
                     // Did the size of the window change?
                     let configure_notify_size: Size<u16, Logical> =
@@ -894,7 +894,7 @@ impl X11Inner {
                         // requests a resize or does something which causes a resize
                         // inside the callback.
                         {
-                            let mut resize_guard = window.size.lock().unwrap();
+                            let mut resize_guard = window.size.lock().unwrap_or_else(|e| e.into_inner());
                             *resize_guard = configure_notify_size;
                         }
 
@@ -906,7 +906,7 @@ impl X11Inner {
                             &mut (),
                         );
 
-                        if let Some(resize_sender) = window.resize.lock().unwrap().as_ref() {
+                        if let Some(resize_sender) = window.resize.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                             let _ = resize_sender.send(configure_notify_size);
                         }
                     }

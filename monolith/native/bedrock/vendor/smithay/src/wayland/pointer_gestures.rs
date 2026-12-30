@@ -135,21 +135,21 @@ pub(crate) struct WpPointerGesturePointerHandle {
 
 impl WpPointerGesturePointerHandle {
     fn new_swipe_gesture(&self, gesture: ZwpPointerGestureSwipeV1) {
-        self.known_swipe_gestures.lock().unwrap().push(gesture);
+        self.known_swipe_gestures.lock().unwrap_or_else(|e| e.into_inner()).push(gesture);
     }
 
     fn new_pinch_gesture(&self, gesture: ZwpPointerGesturePinchV1) {
-        self.known_pinch_gestures.lock().unwrap().push(gesture);
+        self.known_pinch_gestures.lock().unwrap_or_else(|e| e.into_inner()).push(gesture);
     }
 
     fn new_hold_gesture(&self, gesture: ZwpPointerGestureHoldV1) {
-        self.known_hold_gestures.lock().unwrap().push(gesture);
+        self.known_hold_gestures.lock().unwrap_or_else(|e| e.into_inner()).push(gesture);
     }
 
     pub(super) fn leave<D: SeatHandler + 'static>(&self, surface: &WlSurface, serial: Serial, time: u32) {
         self.for_each_focused_swipe_gesture(surface, |gesture| {
             let data = gesture.data::<PointerGestureUserData<D>>().unwrap();
-            let ongoing = data.in_progress_on.lock().unwrap().take();
+            let ongoing = data.in_progress_on.lock().unwrap_or_else(|e| e.into_inner()).take();
             if ongoing.is_some() {
                 // Cancel the ongoing gesture.
                 gesture.end(serial.into(), time, 1);
@@ -157,7 +157,7 @@ impl WpPointerGesturePointerHandle {
         });
         self.for_each_focused_pinch_gesture(surface, |gesture| {
             let data = gesture.data::<PointerGestureUserData<D>>().unwrap();
-            let ongoing = data.in_progress_on.lock().unwrap().take();
+            let ongoing = data.in_progress_on.lock().unwrap_or_else(|e| e.into_inner()).take();
             if ongoing.is_some() {
                 // Cancel the ongoing gesture.
                 gesture.end(serial.into(), time, 1);
@@ -165,7 +165,7 @@ impl WpPointerGesturePointerHandle {
         });
         self.for_each_focused_hold_gesture(surface, |gesture| {
             let data = gesture.data::<PointerGestureUserData<D>>().unwrap();
-            let ongoing = data.in_progress_on.lock().unwrap().take();
+            let ongoing = data.in_progress_on.lock().unwrap_or_else(|e| e.into_inner()).take();
             if ongoing.is_some() {
                 // Cancel the ongoing gesture.
                 gesture.end(serial.into(), time, 1);
@@ -180,7 +180,7 @@ impl WpPointerGesturePointerHandle {
     ) {
         self.for_each_focused_swipe_gesture(surface, |gesture| {
             let data = gesture.data::<PointerGestureUserData<D>>().unwrap();
-            let ongoing = data.in_progress_on.lock().unwrap().replace(surface.clone());
+            let ongoing = data.in_progress_on.lock().unwrap_or_else(|e| e.into_inner()).replace(surface.clone());
             if ongoing.is_some() {
                 // Cancel an ongoing gesture for a different surface.
                 gesture.end(event.serial.into(), event.time, 1);
@@ -196,7 +196,7 @@ impl WpPointerGesturePointerHandle {
     ) {
         self.for_each_focused_swipe_gesture(surface, |gesture| {
             let data = gesture.data::<PointerGestureUserData<D>>().unwrap();
-            let mut ongoing = data.in_progress_on.lock().unwrap();
+            let mut ongoing = data.in_progress_on.lock().unwrap_or_else(|e| e.into_inner());
             // Check that the ongoing gesture is for this surface.
             if ongoing.as_ref() == Some(surface) {
                 let client_scale = data.client_scale.load(Ordering::Acquire);
@@ -216,7 +216,7 @@ impl WpPointerGesturePointerHandle {
     ) {
         self.for_each_focused_swipe_gesture(surface, |gesture| {
             let data = gesture.data::<PointerGestureUserData<D>>().unwrap();
-            let ongoing = data.in_progress_on.lock().unwrap().take();
+            let ongoing = data.in_progress_on.lock().unwrap_or_else(|e| e.into_inner()).take();
             // Check if the gesture was ongoing.
             if ongoing.is_some() {
                 let cancelled = if ongoing.as_ref() == Some(surface) {
@@ -237,7 +237,7 @@ impl WpPointerGesturePointerHandle {
     ) {
         self.for_each_focused_pinch_gesture(surface, |gesture| {
             let data = gesture.data::<PointerGestureUserData<D>>().unwrap();
-            let ongoing = data.in_progress_on.lock().unwrap().replace(surface.clone());
+            let ongoing = data.in_progress_on.lock().unwrap_or_else(|e| e.into_inner()).replace(surface.clone());
             if ongoing.is_some() {
                 // Cancel an ongoing gesture for a different surface.
                 gesture.end(event.serial.into(), event.time, 1);
@@ -253,7 +253,7 @@ impl WpPointerGesturePointerHandle {
     ) {
         self.for_each_focused_pinch_gesture(surface, |gesture| {
             let data = gesture.data::<PointerGestureUserData<D>>().unwrap();
-            let mut ongoing = data.in_progress_on.lock().unwrap();
+            let mut ongoing = data.in_progress_on.lock().unwrap_or_else(|e| e.into_inner());
             // Check that the ongoing gesture is for this surface.
             if ongoing.as_ref() == Some(surface) {
                 let client_scale = data.client_scale.load(Ordering::Acquire);
@@ -273,7 +273,7 @@ impl WpPointerGesturePointerHandle {
     ) {
         self.for_each_focused_pinch_gesture(surface, |gesture| {
             let data = gesture.data::<PointerGestureUserData<D>>().unwrap();
-            let ongoing = data.in_progress_on.lock().unwrap().take();
+            let ongoing = data.in_progress_on.lock().unwrap_or_else(|e| e.into_inner()).take();
             // Check if the gesture was ongoing.
             if ongoing.is_some() {
                 let cancelled = if ongoing.as_ref() == Some(surface) {
@@ -294,7 +294,7 @@ impl WpPointerGesturePointerHandle {
     ) {
         self.for_each_focused_hold_gesture(surface, |gesture| {
             let data = gesture.data::<PointerGestureUserData<D>>().unwrap();
-            let ongoing = data.in_progress_on.lock().unwrap().replace(surface.clone());
+            let ongoing = data.in_progress_on.lock().unwrap_or_else(|e| e.into_inner()).replace(surface.clone());
             if ongoing.is_some() {
                 // Cancel an ongoing gesture for a different surface.
                 gesture.end(event.serial.into(), event.time, 1);
@@ -310,7 +310,7 @@ impl WpPointerGesturePointerHandle {
     ) {
         self.for_each_focused_hold_gesture(surface, |gesture| {
             let data = gesture.data::<PointerGestureUserData<D>>().unwrap();
-            let ongoing = data.in_progress_on.lock().unwrap().take();
+            let ongoing = data.in_progress_on.lock().unwrap_or_else(|e| e.into_inner()).take();
             // Check if the gesture was ongoing.
             if ongoing.is_some() {
                 let cancelled = if ongoing.as_ref() == Some(surface) {
@@ -329,7 +329,7 @@ impl WpPointerGesturePointerHandle {
         surface: &WlSurface,
         mut f: impl FnMut(ZwpPointerGestureSwipeV1),
     ) {
-        let inner = self.known_swipe_gestures.lock().unwrap();
+        let inner = self.known_swipe_gestures.lock().unwrap_or_else(|e| e.into_inner());
         for ptr in &*inner {
             if ptr.id().same_client_as(&surface.id()) {
                 f(ptr.clone())
@@ -342,7 +342,7 @@ impl WpPointerGesturePointerHandle {
         surface: &WlSurface,
         mut f: impl FnMut(ZwpPointerGesturePinchV1),
     ) {
-        let inner = self.known_pinch_gestures.lock().unwrap();
+        let inner = self.known_pinch_gestures.lock().unwrap_or_else(|e| e.into_inner());
         for ptr in &*inner {
             if ptr.id().same_client_as(&surface.id()) {
                 f(ptr.clone())
@@ -351,7 +351,7 @@ impl WpPointerGesturePointerHandle {
     }
 
     fn for_each_focused_hold_gesture(&self, surface: &WlSurface, mut f: impl FnMut(ZwpPointerGestureHoldV1)) {
-        let inner = self.known_hold_gestures.lock().unwrap();
+        let inner = self.known_hold_gestures.lock().unwrap_or_else(|e| e.into_inner());
         for ptr in &*inner {
             if ptr.id().same_client_as(&surface.id()) {
                 f(ptr.clone())
@@ -507,7 +507,7 @@ where
                 .wp_pointer_gestures
                 .known_swipe_gestures
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .retain(|p| p.id() != object.id());
         }
     }
@@ -545,7 +545,7 @@ where
                 .wp_pointer_gestures
                 .known_pinch_gestures
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .retain(|p| p.id() != object.id());
         }
     }
@@ -583,7 +583,7 @@ where
                 .wp_pointer_gestures
                 .known_hold_gestures
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .retain(|p| p.id() != object.id());
         }
     }

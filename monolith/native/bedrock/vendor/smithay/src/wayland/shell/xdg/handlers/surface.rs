@@ -66,7 +66,7 @@ where
             xdg_surface::Request::Destroy => {
                 data.known_surfaces
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .swap_remove(&xdg_surface.downgrade());
 
                 if !data.wl_surface.alive() {
@@ -112,7 +112,7 @@ where
                         .get::<Mutex<XdgToplevelSurfaceRoleAttributes>>()
                         .unwrap()
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .current
                         .capabilities;
                     current_capabilties.replace(default_capabilities.capabilities.iter().copied());
@@ -158,7 +158,7 @@ where
                     .unwrap()
                     .inner
                     .lock()
-                    .unwrap();
+                    .unwrap_or_else(|e| e.into_inner());
 
                 let parent_surface = parent.map(|parent| {
                     let parent_data = parent.data::<XdgSurfaceUserData>().unwrap();
@@ -178,7 +178,7 @@ where
                         return;
                     }
                     up = compositor::with_states(&p, |states| {
-                        states.data_map.get::<XdgPopupSurfaceData>().and_then(|d| d.lock().unwrap().parent.clone())
+                        states.data_map.get::<XdgPopupSurfaceData>().and_then(|d| d.lock().unwrap_or_else(|e| e.into_inner()).parent.clone())
                     });
                 }
 
@@ -207,7 +207,7 @@ where
                         .get::<XdgPopupSurfaceData>()
                         .unwrap()
                         .lock()
-                        .unwrap() = attributes;
+                        .unwrap_or_else(|e| e.into_inner()) = attributes;
                     inserted
                 });
 
@@ -266,9 +266,17 @@ where
                     );
                 }
 
+                // Bedrock: a window of no size, or less, isn't one: the size of what it draws stays
+                if width <= 0 || height <= 0 {
+                    return;
+                }
+
                 compositor::with_states(surface, |states| {
                     states.cached_state.get::<SurfaceCachedState>().pending().geometry =
-                        Some(Rectangle::new((x, y).into(), (width, height).into()));
+                        Some(Rectangle::new(
+                            (x.clamp(-100_000, 100_000), y.clamp(-100_000, 100_000)).into(),
+                            (width.min(100_000), height.min(100_000)).into(),
+                        ));
                 });
             }
             xdg_surface::Request::AckConfigure { serial } => {
@@ -305,7 +313,7 @@ where
                             .get::<XdgToplevelSurfaceData>()
                             .unwrap()
                             .lock()
-                            .unwrap()
+                            .unwrap_or_else(|e| e.into_inner())
                             .ack_configure(serial))
                     } else if states.role == Some(XDG_POPUP_ROLE) {
                         Ok(states
@@ -313,7 +321,7 @@ where
                             .get::<XdgPopupSurfaceData>()
                             .unwrap()
                             .lock()
-                            .unwrap()
+                            .unwrap_or_else(|e| e.into_inner())
                             .ack_configure(serial))
                     } else {
                         Err(())

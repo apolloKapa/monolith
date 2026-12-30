@@ -4226,23 +4226,38 @@ where
     let bo_format = bo.format().code;
     let bo_stride = bo.stride();
 
-    let mut copy_to_bo = |src, src_stride, src_height| {
+    let mut copy_to_bo = |src: &[u8], src_stride: i32, src_height: i32| {
+        // Bedrock: the app's WHOLE picture is copied here, and only the part shown was measured
+        // against the pointer's plane. One taller than the plane (shown through a viewport that
+        // cuts it), or with rows longer than the plane's, wrote past its end: a panic in every
+        // frame, or memory written over. Such a pointer is drawn the usual way instead
+        if src_stride <= 0 || src_height <= 0 || src_height > cursor_size.h || src_stride > bo_stride as i32 {
+            return false;
+        }
         if src_stride == bo_stride as i32 {
+            if src.len() > bo_stride as usize * cursor_size.h as usize {
+                return false;
+            }
             bo.write(src).is_ok()
         } else {
+            let mut whole = true;
             let res = bo.map_mut(0, 0, cursor_size.w as u32, cursor_size.h as u32, |mbo| {
                 let dst = mbo.buffer_mut();
                 for row in 0..src_height {
                     let src_row_start = (row * src_stride) as usize;
                     let src_row_end = src_row_start + src_stride as usize;
-                    let src_row = &src[src_row_start..src_row_end];
                     let dst_row_start = (row * bo_stride as i32) as usize;
                     let dst_row_end = dst_row_start + src_stride as usize;
-                    let dst_row = &mut dst[dst_row_start..dst_row_end];
-                    dst_row.copy_from_slice(src_row);
+                    match (src.get(src_row_start..src_row_end), dst.get_mut(dst_row_start..dst_row_end)) {
+                        (Some(src_row), Some(dst_row)) => dst_row.copy_from_slice(src_row),
+                        _ => {
+                            whole = false;
+                            break;
+                        }
+                    }
                 }
             });
-            res.is_ok()
+            res.is_ok() && whole
         }
     };
 

@@ -241,7 +241,7 @@ where
             Request::GetToplevelDecoration { id, toplevel } => {
                 let data = toplevel.data::<XdgShellSurfaceUserData>().unwrap();
 
-                let mut decoration_guard = data.decoration.lock().unwrap();
+                let mut decoration_guard = data.decoration.lock().unwrap_or_else(|e| e.into_inner());
 
                 if decoration_guard.is_some() {
                     resource.post_error(
@@ -299,7 +299,7 @@ where
 
             Request::Destroy => {
                 if let Some(data) = data.xdg_toplevel().data::<XdgShellSurfaceUserData>() {
-                    data.decoration.lock().unwrap().take();
+                    data.decoration.lock().unwrap_or_else(|e| e.into_inner()).take();
                 }
             }
 

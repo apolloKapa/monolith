@@ -119,7 +119,7 @@ impl InnerHandle {
     }
 
     pub fn object_info(&self, id: InnerObjectId) -> Result<ObjectInfo, InvalidId> {
-        self.state.lock().unwrap().object_info(id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).object_info(id)
     }
 
     pub fn insert_client(
@@ -127,23 +127,23 @@ impl InnerHandle {
         stream: UnixStream,
         data: Arc<dyn ClientData>,
     ) -> std::io::Result<InnerClientId> {
-        self.state.lock().unwrap().insert_client(stream, data)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).insert_client(stream, data)
     }
 
     pub fn get_client(&self, id: InnerObjectId) -> Result<ClientId, InvalidId> {
-        self.state.lock().unwrap().get_client(id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).get_client(id)
     }
 
     pub fn get_client_data(&self, id: InnerClientId) -> Result<Arc<dyn ClientData>, InvalidId> {
-        self.state.lock().unwrap().get_client_data(id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).get_client_data(id)
     }
 
     pub fn get_client_credentials(&self, id: InnerClientId) -> Result<Credentials, InvalidId> {
-        self.state.lock().unwrap().get_client_credentials(id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).get_client_credentials(id)
     }
 
     pub fn with_all_clients(&self, mut f: impl FnMut(ClientId)) {
-        self.state.lock().unwrap().with_all_clients(&mut f)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).with_all_clients(&mut f)
     }
 
     pub fn with_all_objects_for(
@@ -151,7 +151,7 @@ impl InnerHandle {
         client_id: InnerClientId,
         mut f: impl FnMut(ObjectId),
     ) -> Result<(), InvalidId> {
-        self.state.lock().unwrap().with_all_objects_for(client_id, &mut f)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).with_all_objects_for(client_id, &mut f)
     }
 
     pub fn object_for_protocol_id(
@@ -160,7 +160,7 @@ impl InnerHandle {
         interface: &'static Interface,
         protocol_id: u32,
     ) -> Result<ObjectId, InvalidId> {
-        self.state.lock().unwrap().object_for_protocol_id(client_id, interface, protocol_id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).object_for_protocol_id(client_id, interface, protocol_id)
     }
 
     pub fn create_object<D: 'static>(
@@ -170,7 +170,7 @@ impl InnerHandle {
         version: u32,
         data: Arc<dyn ObjectData<D>>,
     ) -> Result<ObjectId, InvalidId> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
             .expect("Wrong type parameter passed to Handle::create_object().");
@@ -179,7 +179,7 @@ impl InnerHandle {
     }
 
     pub fn destroy_object<D: 'static>(&self, id: &ObjectId) -> Result<(), InvalidId> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
             .expect("Wrong type parameter passed to Handle::destroy_object().");
@@ -199,14 +199,14 @@ impl InnerHandle {
     }
 
     pub fn send_event(&self, msg: Message<ObjectId, RawFd>) -> Result<(), InvalidId> {
-        self.state.lock().unwrap().send_event(msg)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).send_event(msg)
     }
 
     pub fn get_object_data<D: 'static>(
         &self,
         id: InnerObjectId,
     ) -> Result<Arc<dyn ObjectData<D>>, InvalidId> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
             .expect("Wrong type parameter passed to Handle::get_object_data().");
@@ -217,7 +217,7 @@ impl InnerHandle {
         &self,
         id: InnerObjectId,
     ) -> Result<Arc<dyn std::any::Any + Send + Sync>, InvalidId> {
-        self.state.lock().unwrap().get_object_data_any(id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).get_object_data_any(id)
     }
 
     pub fn set_object_data<D: 'static>(
@@ -225,7 +225,7 @@ impl InnerHandle {
         id: InnerObjectId,
         data: Arc<dyn ObjectData<D>>,
     ) -> Result<(), InvalidId> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
             .expect("Wrong type parameter passed to Handle::set_object_data().");
@@ -233,11 +233,11 @@ impl InnerHandle {
     }
 
     pub fn post_error(&self, object_id: InnerObjectId, error_code: u32, message: CString) {
-        self.state.lock().unwrap().post_error(object_id, error_code, message)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).post_error(object_id, error_code, message)
     }
 
     pub fn kill_client(&self, client_id: InnerClientId, reason: DisconnectReason) {
-        self.state.lock().unwrap().kill_client(client_id, reason)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).kill_client(client_id, reason)
     }
 
     pub fn create_global<D: 'static>(
@@ -246,7 +246,7 @@ impl InnerHandle {
         version: u32,
         handler: Arc<dyn GlobalHandler<D>>,
     ) -> InnerGlobalId {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
             .expect("Wrong type parameter passed to Handle::create_global().");
@@ -254,7 +254,7 @@ impl InnerHandle {
     }
 
     pub fn disable_global<D: 'static>(&self, id: InnerGlobalId) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
             .expect("Wrong type parameter passed to Handle::disable_global().");
@@ -263,7 +263,7 @@ impl InnerHandle {
     }
 
     pub fn remove_global<D: 'static>(&self, id: InnerGlobalId) {
-        let mut state_lock = self.state.lock().unwrap();
+        let mut state_lock = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let state = (&mut *state_lock as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
             .expect("Wrong type parameter passed to Handle::remove_global().");
@@ -275,19 +275,19 @@ impl InnerHandle {
     }
 
     pub fn global_info(&self, id: InnerGlobalId) -> Result<GlobalInfo, InvalidId> {
-        self.state.lock().unwrap().global_info(id)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).global_info(id)
     }
 
     #[cfg_attr(not(feature = "libwayland_server_1_22"), allow(dead_code))]
     pub fn global_name(&self, global: InnerGlobalId, client: InnerClientId) -> Option<u32> {
-        self.state.lock().unwrap().global_name(global, client)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).global_name(global, client)
     }
 
     pub fn get_global_handler<D: 'static>(
         &self,
         id: InnerGlobalId,
     ) -> Result<Arc<dyn GlobalHandler<D>>, InvalidId> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let state = (&mut *state as &mut dyn ErasedState)
             .downcast_mut::<State<D>>()
             .expect("Wrong type parameter passed to Handle::get_global_handler().");
@@ -295,17 +295,17 @@ impl InnerHandle {
     }
 
     pub fn flush(&mut self, client: Option<ClientId>) -> std::io::Result<()> {
-        self.state.lock().unwrap().flush(client)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).flush(client)
     }
 
     #[allow(dead_code)]
     pub fn set_default_max_buffer_size(&self, max_buffer_size: usize) {
-        self.state.lock().unwrap().set_default_max_buffer_size(max_buffer_size)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).set_default_max_buffer_size(max_buffer_size)
     }
 
     #[allow(dead_code)]
     pub fn set_client_max_buffer_size(&self, client: InnerClientId, max_buffer_size: usize) {
-        self.state.lock().unwrap().set_client_max_buffer_size(client, max_buffer_size)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).set_client_max_buffer_size(client, max_buffer_size)
     }
 }
 

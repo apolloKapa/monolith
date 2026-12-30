@@ -70,7 +70,7 @@ impl TabletSeatHandle {
         D: TabletSeatHandler + 'static,
         D: CompositorHandler,
     {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         // Notify new instance about available tablets
         for (desc, tablet) in inner.tablets.iter_mut() {
@@ -96,7 +96,7 @@ impl TabletSeatHandle {
         D: Dispatch<ZwpTabletV2, TabletUserData>,
         D: 'static,
     {
-        let inner = &mut *self.inner.lock().unwrap();
+        let inner = &mut *self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         let tablets = &mut inner.tablets;
         let instances = &inner.instances;
@@ -121,12 +121,12 @@ impl TabletSeatHandle {
 
     /// Get a handle to a tablet
     pub fn get_tablet(&self, tablet_desc: &TabletDescriptor) -> Option<TabletHandle> {
-        self.inner.lock().unwrap().tablets.get(tablet_desc).cloned()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tablets.get(tablet_desc).cloned()
     }
 
     /// Count all tablet devices
     pub fn count_tablets(&self) -> usize {
-        self.inner.lock().unwrap().tablets.len()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tablets.len()
     }
 
     /// Remove tablet device
@@ -134,12 +134,12 @@ impl TabletSeatHandle {
     /// Called when tablet is no longer available
     /// For example on [input::Event::DeviceRemoved](crate::backend::input::InputEvent::DeviceRemoved) event.
     pub fn remove_tablet(&self, tablet_desc: &TabletDescriptor) {
-        self.inner.lock().unwrap().tablets.remove(tablet_desc);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tablets.remove(tablet_desc);
     }
 
     /// Remove all tablet devices
     pub fn clear_tablets(&self) {
-        self.inner.lock().unwrap().tablets.clear();
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tablets.clear();
     }
 
     /// Add a new tool to a seat.
@@ -159,7 +159,7 @@ impl TabletSeatHandle {
         D: TabletSeatHandler + 'static,
         D: CompositorHandler,
     {
-        let inner = &mut *self.inner.lock().unwrap();
+        let inner = &mut *self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         let tools = &mut inner.tools;
         let instances = &inner.instances;
@@ -184,12 +184,12 @@ impl TabletSeatHandle {
 
     /// Get a handle to a tablet tool
     pub fn get_tool(&self, tool_desc: &TabletToolDescriptor) -> Option<TabletToolHandle> {
-        self.inner.lock().unwrap().tools.get(tool_desc).cloned()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tools.get(tool_desc).cloned()
     }
 
     /// Count all tablet tool devices
     pub fn count_tools(&self) -> usize {
-        self.inner.lock().unwrap().tools.len()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tools.len()
     }
 
     /// Remove tablet tool device
@@ -198,12 +198,12 @@ impl TabletSeatHandle {
     ///
     /// One possible policy would be to remove a tool when all tablets the tool was used on are removed.
     pub fn remove_tool(&self, tool_desc: &TabletToolDescriptor) {
-        self.inner.lock().unwrap().tools.remove(tool_desc);
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tools.remove(tool_desc);
     }
 
     /// Remove all tablet tool devices
     pub fn clear_tools(&self) {
-        self.inner.lock().unwrap().tools.clear();
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tools.clear();
     }
 }
 
@@ -233,7 +233,7 @@ where
         data.handle
             .inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .instances
             .retain(|i| i.id() != seat.id());
     }

@@ -82,7 +82,7 @@ impl PopupManager {
                         .get::<XdgPopupSurfaceData>()
                         .unwrap()
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .committed
                 });
 
@@ -225,7 +225,7 @@ pub fn find_popup_root_surface(popup: &PopupKind) -> Result<WlSurface, DeadResou
                 .get::<XdgPopupSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .parent
                 .as_ref()
                 .cloned()
@@ -253,7 +253,7 @@ pub fn get_popup_toplevel_coords(popup: &PopupKind) -> Point<i32, Logical> {
                 .get::<Mutex<XdgPopupSurfaceRoleAttributes>>()
                 .unwrap()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .current
                 .geometry
                 .loc
@@ -264,7 +264,7 @@ pub fn get_popup_toplevel_coords(popup: &PopupKind) -> Point<i32, Logical> {
                 .get::<Mutex<XdgPopupSurfaceRoleAttributes>>()
                 .unwrap()
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .parent
                 .as_ref()
                 .cloned()
@@ -288,7 +288,7 @@ impl PopupTree {
     fn iter_popups(&self) -> impl Iterator<Item = (PopupKind, Point<i32, Logical>)> {
         self.0
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|node| node.surface.alive())
             .flat_map(|n| n.iter_popups_relative_to((0, 0)).map(|(p, l)| (p.clone(), l)))
@@ -297,7 +297,7 @@ impl PopupTree {
     }
 
     fn insert(&self, popup: PopupKind) {
-        let children = &mut *self.0.lock().unwrap();
+        let children = &mut *self.0.lock().unwrap_or_else(|e| e.into_inner());
         for child in children.iter_mut() {
             if child.insert(popup.clone()) {
                 return;
@@ -307,7 +307,7 @@ impl PopupTree {
     }
 
     fn dismiss_popup(&self, popup: &PopupKind) {
-        let mut children = self.0.lock().unwrap();
+        let mut children = self.0.lock().unwrap_or_else(|e| e.into_inner());
 
         let mut i = 0;
         while i < children.len() {
@@ -323,7 +323,7 @@ impl PopupTree {
     }
 
     fn cleanup(&mut self) {
-        let mut children = self.0.lock().unwrap();
+        let mut children = self.0.lock().unwrap_or_else(|e| e.into_inner());
         for child in children.iter_mut() {
             child.cleanup();
         }
@@ -332,7 +332,7 @@ impl PopupTree {
 
     #[inline]
     fn alive(&self) -> bool {
-        !self.0.lock().unwrap().is_empty()
+        !self.0.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 }
 

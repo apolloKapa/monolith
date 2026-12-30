@@ -66,10 +66,29 @@ pub struct XOut {
     takes: bool,
 }
 
+/// the bridge's thread woken. Its pipe never waits: full (65536 wakes nobody read, the X11 server
+/// stuck) it's woken already, and waiting there held up the whole desktop. False: the bridge is gone
+fn wake(w: &mut PipeWriter) -> bool {
+    match w.write(&[1]) {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+    }
+}
+/// (see `wake`)
+fn never_waits(w: &PipeWriter) {
+    unsafe {
+        let fl = libc::fcntl(w.as_raw_fd(), libc::F_GETFL);
+        if fl >= 0 {
+            libc::fcntl(w.as_raw_fd(), libc::F_SETFL, fl | libc::O_NONBLOCK);
+        }
+    }
+}
+
 impl XOut {
     pub fn start(display: u32, tell: LoopSender<Tell>) -> Option<XOut> {
         let (asks, rx) = std::sync::mpsc::channel();
         let (woken, wake) = std::io::pipe().ok()?;
+        never_waits(&wake);
         std::thread::Builder::new()
             .name("x11-out".into())
             .spawn(move || {
@@ -84,7 +103,7 @@ impl XOut {
 
     fn ask(&mut self, a: Ask) {
         if self.asks.send(a).is_ok() {
-            let _ = self.wake.write_all(&[1]);
+            wake(&mut self.wake);
         }
     }
 
@@ -343,6 +362,10 @@ impl Bridge<'_> {
                 } else if m.type_ == self.atoms.XdndDrop {
                     self.dropped = true;
                     self.let_go.get_or_insert_with(Instant::now);
+                    // (out of the way at once: it lay over every X11 window, taking their clicks, until
+                    // the Wayland app said it was through: a quarter of a minute when it never did.
+                    // What's still to be read and said needs no window that shows)
+                    self.show(false)?;
                 }
                 // (XdndLeave: over an X11 window again, or given up. What it drags is the same
                 // when it comes back)
@@ -411,16 +434,66 @@ impl Bridge<'_> {
         let Some(f) = self.next_fetch()? else { return Ok(()) };
         let data = f.pieces.unwrap_or(p.value);
         // (on a thread of its own: an app that reads slowly, or not at all, holds up only itself)
-        std::thread::Builder::new().name("x11-give".into()).spawn(move || {
-            let _ = std::fs::File::from(f.to).write_all(&data);
-        })?;
+        std::thread::Builder::new().name("x11-give".into()).spawn(move || give(f.to, &data))?;
         Ok(())
+    }
+}
+
+/// what was dropped, written to the app that took it as fast as it reads. One that reads nothing
+/// for a minute is given up on: its thread, and what it held, stayed for as long as the session
+/// (one more with every drop)
+fn give(to: OwnedFd, data: &[u8]) {
+    let mut file = std::fs::File::from(to);
+    let fd = file.as_raw_fd();
+    unsafe {
+        let fl = libc::fcntl(fd, libc::F_GETFL);
+        if fl >= 0 {
+            libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+        }
+    }
+    let mut at = 0;
+    while at < data.len() {
+        let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+        match unsafe { libc::poll(&mut p, 1, 60_000) } {
+            0 => return,
+            r if r < 0 => {
+                if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                    return;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        match file.write(&data[at..]) {
+            Ok(0) => return,
+            Ok(n) => at += n,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+            Err(_) => return,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drop_is_written_whole_and_an_app_that_never_reads_is_not_waited_for_for_ever() {
+        use std::io::Read;
+        let (mut r, w) = std::io::pipe().unwrap();
+        // (more than a pipe holds at once: it's written as the other end reads)
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        let t = std::thread::spawn(move || give(OwnedFd::from(w), &sent));
+        let mut got = Vec::new();
+        r.read_to_end(&mut got).unwrap();
+        t.join().unwrap();
+        assert_eq!(got, data);
+        // (the reader gone: it ends at once, no panic)
+        let (r, w) = std::io::pipe().unwrap();
+        drop(r);
+        give(OwnedFd::from(w), &data);
+    }
 
     #[test]
     fn kinds_are_named_as_wayland_names_them() {

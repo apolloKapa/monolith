@@ -224,8 +224,12 @@ where
         // window still growing to fullscreen goes over the bar already: at its end the bar isn't
         // there one frame and gone the next)
         let growing = output.user_data().get::<FullscreenSurface>().and_then(|f| f.get());
-        let over = layer_elements(renderer, output, &[Layer::Overlay], Some(crate::behind::Level::UnderPanels));
+        // (behind their glass that window is too: it went missing from it while it slid by with its
+        // workspace, the bare wallpaper in its place)
+        let under = if growing.is_some() { crate::behind::Level::UnderOverlay } else { crate::behind::Level::UnderPanels };
+        let over = layer_elements(renderer, output, &[Layer::Overlay], Some(under));
         output_render_elements.extend(over);
+        if growing.is_some() { crate::behind::cut(output, under, output_render_elements.len()); }
         if let (Some(output_geo), Some(g)) = (space.output_geometry(output), growing.as_ref()) {
             output_render_elements.extend(window_elements(renderer, space, output, output_geo, &|e| e != g && e.over_full()));
             output_render_elements.extend(window_elements(renderer, space, output, output_geo, &|e| e == g));
@@ -622,7 +626,7 @@ where
                 return Vec::new();
             }
             let far = crate::titlebar::look().as_ref().map_or(24.0, |l| l.behind);
-            let flat = |r: &Rectangle<i32, Logical>| Pane { x: r.loc.x as f32, y: r.loc.y as f32, w: r.size.w as f32, h: r.size.h as f32, r: 0.0, k: 1.0, rows: None, lens: false, corner: (0.0, 0.0), ears: None, all: false };
+            let flat = |r: &Rectangle<i32, Logical>| Pane { x: r.loc.x as f32, y: r.loc.y as f32, w: r.size.w as f32, h: r.size.h as f32, r: 0.0, k: 1.0, rows: None, lens: false, corner: (0.0, 0.0), ears: None, cut: 0, all: false };
             (parts.iter().map(flat).collect(), Look { frost: far / 2.0, vivid: 1.0, tint: [0.0; 3], mix: 0.0, dark: true, limit: 0.0 })
         }
     };
@@ -650,7 +654,7 @@ where
                 continue;
             }
             // (a blur can't fade: only under a pane that's nearly all there)
-            if p.k < 0.6 {
+            if p.k < 0.6 || p.cut > 0 {
                 continue;
             }
             let Some(geo) = crate::behind::shown(b, p, scale, screen).and_then(|g| match within {

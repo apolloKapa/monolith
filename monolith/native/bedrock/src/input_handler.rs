@@ -282,6 +282,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         }
                         return FilterResult::Forward;
                     }
+                    // (another console (Ctrl+Alt+F3) is the way out when that game hangs: it works over
+                    // a game that asked for every key too, as it does over the lock screen. Without it
+                    // a hung fullscreen game left nothing that still answered: "the PC froze")
+                    if inhibited {
+                        if let Some(KeyAction::VtSwitch(vt)) = process_keyboard_shortcut(*modifiers, keysym) {
+                            suppressed_keys.push(code);
+                            return FilterResult::Intercept(KeyAction::VtSwitch(vt));
+                        }
+                    }
                     let shot = inhibited.then(|| data.bind_for(modifiers, raw)).flatten().filter(|a| crate::wm::always_bound(a));
                     if let Some(a) = shot {
                         suppressed_keys.push(handle.raw_code());
@@ -344,7 +353,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.suppressed_keys = suppressed_keys;
         // (the language changed by the keys themselves (xkb's own Alt+Shift option): the bar told,
         // as when it's changed by a command (#11: it kept showing the old one))
-        let layout = keyboard.with_xkb_state(self, |ctx| ctx.xkb().lock().unwrap().active_layout().0);
+        let layout = keyboard.with_xkb_state(self, |ctx| ctx.xkb().lock().unwrap_or_else(|e| e.into_inner()).active_layout().0);
         if layout != self.wm.kb_layout {
             self.wm.kb_layout = layout;
             self.wm.ipc_dirty = true;
@@ -524,6 +533,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
             return;
         }
+        self.x_keys_let_go(false);
         let keyboard = self.seat.get_keyboard().unwrap();
         let touch = self.seat.get_touch();
         let input_method = self.seat.input_method();
@@ -1159,6 +1169,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 #[cfg(feature = "udev")]
 impl AnvilState<UdevData> {
     pub fn process_input_event<B: InputBackend>(&mut self, dh: &DisplayHandle, event: InputEvent<B>) {
+        let _slow = crate::slow::span("a key or the pointer");
         // (the screens turned off (Super+Shift+P, or idle): a key pressed or the mouse, touchpad,
         // pen or a finger used turns them on again (a key let go doesn't: the one that turned
         // them off is let go after)

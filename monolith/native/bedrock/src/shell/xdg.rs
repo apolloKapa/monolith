@@ -44,6 +44,15 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let _slow = crate::slow::span("a window opened");
+        // (the test build only: the file named by BEDROCK_PANIC_TEST makes the next new window a
+        // panic, to see that only its app is closed)
+        #[cfg(feature = "cardtest")]
+        if let Some(f) = std::env::var_os("BEDROCK_PANIC_TEST") {
+            if std::fs::remove_file(&f).is_ok() {
+                panic!("test: a panic while an app's new window is handled");
+            }
+        }
         // Do not send a configure here, the initial configure
         // of a xdg_surface has to be sent during the commit if
         // the surface is not already configured
@@ -151,8 +160,8 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
                 with_states(surface.wl_surface(), move |states| {
                     states
                         .data_map
-                        .get::<RefCell<SurfaceData>>()
-                        .unwrap()
+                        // (a window asked to be resized before its first picture: it has none yet)
+                        .get_or_insert(|| RefCell::new(SurfaceData::default()))
                         .borrow_mut()
                         .resize_state = ResizeState::Resizing(ResizeData {
                         edges: edges.into(),
@@ -206,8 +215,7 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
         with_states(surface.wl_surface(), move |states| {
             states
                 .data_map
-                .get::<RefCell<SurfaceData>>()
-                .unwrap()
+                .get_or_insert(|| RefCell::new(SurfaceData::default()))
                 .borrow_mut()
                 .resize_state = ResizeState::Resizing(ResizeData {
                 edges: edges.into(),

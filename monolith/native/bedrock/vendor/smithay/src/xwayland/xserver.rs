@@ -229,14 +229,14 @@ impl XWayland {
     /// Returns the X11 display used by the instance, suitable for setting the
     /// `DISPLAY` environment variable.
     pub fn display_number(&self) -> u32 {
-        self.inner.lock().unwrap().display_lock.display_number()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).display_lock.display_number()
     }
 
     /// Returns a file descriptor which can be polled for readiness. When the fd
     /// is readable, the XWayland server's readiness can be checked with
     /// [take_socket](Self::take_socket).
     pub fn poll_fd(&self) -> BorrowedFd<'_> {
-        let guard = self.inner.lock().unwrap();
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         // SAFETY: we never mutate display_fd, and it lives as long as the instance.
         unsafe { BorrowedFd::borrow_raw(guard.display_fd.as_raw_fd()) }
@@ -255,7 +255,7 @@ impl XWayland {
     /// This is a low-level method. Using the instance as an event source is the
     /// recommended way to interact with it.
     pub fn take_socket(&mut self) -> std::io::Result<Option<UnixStream>> {
-        self.inner.lock().unwrap().take_socket()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).take_socket()
     }
 }
 
@@ -282,7 +282,7 @@ impl calloop::EventSource for XWayland {
     where
         F: FnMut(Self::Event, &mut Self::Metadata) -> Self::Ret,
     {
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         self.source.process_events(readiness, token, |_, _| {
             let x11_socket = match guard.take_socket() {
@@ -377,7 +377,7 @@ impl ClientData for XWaylandClientData {
             error!("Xwayland disconnected: {}", err);
         }
 
-        let mut child = self.child.lock().unwrap().take().unwrap();
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap();
         thread::spawn(move || {
             if let Ok(status) = child.wait() {
                 if !status.success() {

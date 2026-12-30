@@ -896,7 +896,7 @@ pub fn buffer_type(buffer: &wl_buffer::WlBuffer) -> Option<BufferType> {
     #[cfg(all(feature = "backend_egl", feature = "use_system_lib"))]
     if BUFFER_READER
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .and_then(|x| x.upgrade())
         .and_then(|x| x.egl_buffer_dimensions(buffer))
@@ -938,7 +938,7 @@ pub fn buffer_has_alpha(buffer: &wl_buffer::WlBuffer) -> Option<bool> {
     #[cfg(all(feature = "backend_egl", feature = "use_system_lib"))]
     if let Some(format) = BUFFER_READER
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .and_then(|x| x.upgrade())
         .and_then(|x| x.egl_buffer_contents(buffer).ok())
@@ -976,7 +976,7 @@ pub fn buffer_dimensions(buffer: &wl_buffer::WlBuffer) -> Option<Size<i32, Buffe
             #[cfg(all(feature = "backend_egl", feature = "use_system_lib"))]
             if let Some(dim) = BUFFER_READER
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
                 .and_then(|x| x.upgrade())
                 .and_then(|x| x.egl_buffer_dimensions(buffer))
@@ -1004,7 +1004,7 @@ pub fn buffer_y_inverted(buffer: &wl_buffer::WlBuffer) -> Option<bool> {
     #[cfg(all(feature = "backend_egl", feature = "use_system_lib"))]
     if let Some(Ok(egl_buffer)) = BUFFER_READER
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .and_then(|x| x.upgrade())
         .map(|x| x.egl_buffer_contents(buffer))
