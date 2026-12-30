@@ -424,6 +424,20 @@ impl<BackendData: Backend> SeatHandler for AnvilState<BackendData> {
                     let still = state.seat.get_keyboard().and_then(|k| k.current_focus()).is_some_and(|f| matches!(&f, KeyboardFocusTarget::Window(w) if *w == e.0));
                     if still {
                         state.wm_focused_by_click(&e);
+                        // (each window keeps its own keyboard language, as on niri: the one it
+                        // was left in comes back with the keys; a new window takes the current)
+                        let id = crate::wm::win_id(&e);
+                        if let Some(keyboard) = state.seat.get_keyboard() {
+                            let cur = keyboard.with_xkb_state(state, |ctx| ctx.xkb().lock().unwrap().active_layout().0);
+                            let want = *state.wm.kb_layout_per_window.entry(id).or_insert(cur);
+                            if want != cur {
+                                keyboard.with_xkb_state(state, |mut ctx| {
+                                    ctx.set_layout(smithay::input::keyboard::Layout(want));
+                                });
+                                state.wm.kb_layout = want;
+                                state.wm.ipc_dirty = true;
+                            }
+                        }
                     }
                 });
             }
