@@ -479,9 +479,14 @@ pub struct Who<'a> {
     pub hover: Option<u8>,
     /// the button held: which, how far open its name is (0..1), how full (0..1)
     pub hold: Option<(u8, f32, f32)>,
+    /// the keyboard language in use ("English (US)", "Persian"): shown on the box, so a password
+    /// typed in the wrong one is seen before Enter, not after
+    pub layout: &'a str,
 }
-/// its layer: the column and a margin round it (logical)
-pub const WHO_PAD: f32 = 6.0;
+/// its layer: the column and a margin round it (logical). The margin clears the language pill,
+/// which straddles the box's top edge: half its 22px height sits above the box, and at 6 the
+/// layer cut the pill's top (and the label's) off
+pub const WHO_PAD: f32 = 12.0;
 pub const WHO: (f32, f32) = (420.0 + 2.0 * WHO_PAD, 64.0 + 14.0 + 44.0 + 2.0 * WHO_PAD);
 
 /// drawn on its layer; its buttons' boxes (logical, in the layer)
@@ -542,6 +547,15 @@ pub fn who(p: &mut Painter, pm: &mut PixmapMut, s: f32, v: &Who) -> Vec<(f32, f3
         p.text_k(pm, &arrow, (gx + 24.0) * s - aw / 2.0, mid * s, 22.0 * z * s, on, 1);
     }
     hits.push((gx, mid - 24.0, 48.0, 48.0, GO));
+    // the keyboard language, a pill on the box's top edge
+    if !v.layout.is_empty() {
+        let label = v.layout.split('(').next().unwrap_or(v.layout).trim();
+        let tw = p.width_k(label, 12.0 * s, 3) / s;
+        let (bw2, bh2) = (tw + 20.0, 22.0);
+        let bx2 = cx - bw2 / 2.0;
+        Painter::pill(pm, bx2 * s, (top - bh2 / 2.0) * s, bw2 * s, bh2 * s, bh2 / 2.0 * s, accent);
+        p.text_k(pm, label, (bx2 + 10.0) * s, top * s, 12.0 * s, p.colors.m("on_primary", (0, 0, 0), 1.0), 3);
+    }
     // sleep, restart, power off: held, a button opens up with its name and fills red from the left
     let by = top + fh + 14.0;
     let items = [("bedtime", "Hold to sleep", SLEEP), ("restart_alt", "Hold to restart", REBOOT), ("power_settings_new", "Hold to power off", OFF)];
