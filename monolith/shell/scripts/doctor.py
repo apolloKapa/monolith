@@ -403,7 +403,9 @@ def c_login():
     try:
         if not os.path.isdir("/nix/store") and any(not os.path.exists(d + f[len(new):]) or open(f, "rb").read() != open(d + f[len(new):], "rb").read() for f in [new + "/Main.qml"] + glob.glob(new + "/designs/*.qml")): return you("This Monolith brings a newer login screen than the one installed", step="monolith login-theme")
     except OSError: pass
-    if os.path.isdir("/var/lib/monolith/login") and not os.access("/var/lib/monolith/login", os.W_OK): return you("Your changes don't reach the login screen: its folder isn't yours", step="monolith login-theme")
+    if os.path.isdir("/var/lib/monolith/login") and not os.access("/var/lib/monolith/login", os.W_OK):
+        if os.path.isdir("/nix/store"): return you("Your changes don't reach the login screen: its folder isn't writable", step="check programs.monolith.loginScreen and /var/lib/monolith/login permissions")
+        return you("Your changes don't reach the login screen: its folder isn't yours", step="monolith login-theme")
     return ok()
 def c_entries():
     d = desktop()

@@ -234,7 +234,8 @@ in
 
     systemd.tmpfiles.rules = lib.mkIf cfg.loginScreen [
       "d /var/lib/monolith 0755 root root -"
-      "d /var/lib/monolith/login 2775 root users -"
+      # writable by desktop users: login_sync writes wallpaper/colors/avatar here
+      "d /var/lib/monolith/login 0777 root root -"
     ];
 
     environment.systemPackages = [ cfg.package ] ++ runtime;
