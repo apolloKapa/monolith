@@ -1,16 +1,11 @@
 # Monolith on NixOS: `programs.monolith.enable = true;` sets up what the installer sets up on other
-# distros: the shell and the programs it runs, niri as the desktop (with Monolith's niri setup as the
-# system's default config), a login screen (SDDM with Monolith's theme, unless you have another
-# display manager), starter wallpapers, sound, network, Bluetooth, power profiles, the lock screen's
-# PAM service, fonts and portals.
+# distros: the shell and the programs it runs, the chosen compositor session, a login screen (SDDM
+# with Monolith's theme, unless you have another display manager), starter wallpapers, sound,
+# network, Bluetooth, power profiles, the lock screen's PAM service, fonts and portals.
 #
 # What the installer does in a home (niri's config in ~/.config/niri where Settings can change it,
 # the wallpapers in ~/Pictures/Wallpapers, kitty's config) is done by `monolith start --login` at
 # the first login: see first_login in monolith/bin/monolith.
-# Your own ~/.config/niri/config.kdl, if you have one, is used as it is (the shell starts all the
-# same); `monolith niri-config` changes to Monolith's, `monolith niri-config restore` back to yours.
-# Only the config niri writes by itself at its first run, never changed, is replaced (and kept in
-# ~/.config/niri_backup).
 self:
 { config, lib, pkgs, options, ... }:
 
@@ -25,9 +20,10 @@ let
     let
       r = builtins.tryEval (
         let v = lib.attrByPath (lib.splitString "." path) null pkgs;
-        in if v != null && lib.isDerivation v then builtins.seq v.drvPath v else null
+        in if v != null && lib.isDerivation v then builtins.seq v.outPath v else null
       );
-    in if r.success && r.value != null then [ r.value ] else [ ];
+    in lib.optionals (r.success && r.value != null) [ r.value ];
+
   # the first of these that's there (the later names aren't looked at: an old name of a package
   # that has moved warns when it's read)
   any = paths:
@@ -39,6 +35,7 @@ let
   isOn = paths:
     let here = lib.filter (p: lib.hasAttrByPath p options) paths;
     in here != [ ] && lib.attrByPath (lib.head here) false config == true;
+
   # another login screen is set up: Monolith's is left out then
   otherLogin = lib.any isOn [
     [ [ "services" "displayManager" "gdm" "enable" ] [ "services" "xserver" "displayManager" "gdm" "enable" ] ]
@@ -54,13 +51,12 @@ let
   niriSetup = pkgs.runCommand "monolith-niri-setup" { } ''
     cp -r ${cfg.package}/share/monolith/niri $out
     chmod -R u+w $out
-    # (config.kdl too: with an older niri the package has everything in that one file. No layout to
-    # put in: no loop, an empty one is a syntax error in Bash and stopped the system's build)
     ${lib.optionalString (xkb.layout != "" && safe xkb.layout) ''
       for f in $out/config/input.kdl $out/config.kdl; do
-        sed -i 's|^\([[:space:]]*\)layout "[^"]*"|\1layout "${xkb.layout}"|' $f
+        [ -f "$f" ] || continue
+        sed -i 's|^\([[:space:]]*\)layout "[^"]*"|\1layout "${xkb.layout}"|' "$f"
         ${lib.optionalString (xkb.variant != "" && safe xkb.variant) ''
-          grep -q '^[[:space:]]*variant ' $f || sed -i 's|^\([[:space:]]*\)layout "${xkb.layout}"|&\n\1variant "${xkb.variant}"|' $f
+          grep -q '^[[:space:]]*variant ' "$f" || sed -i 's|^\([[:space:]]*\)layout "${xkb.layout}"|&\n\1variant "${xkb.variant}"|' "$f"
         ''}
       done
     ''}
@@ -71,9 +67,32 @@ let
   # the shell's scripts (Python 3 with the modules they import)
   python = pkgs.python3.withPackages (ps: with ps; [ websockets jeepney pillow ]);
 
+  browserChoice = if cfg.browser == true then "librewolf" else if cfg.browser == false then "none" else cfg.browser;
+  browserPkg = {
+    librewolf = opt "librewolf";
+    firefox = opt "firefox";
+    none = [ ];
+  }.${browserChoice};
+
+  terminalPkg = {
+    kitty = opt "kitty";
+    alacritty = opt "alacritty";
+    ghostty = any [ "ghostty" ];
+    none = [ ];
+  }.${cfg.terminal};
+
+  compositorPkg = {
+    niri = [ ];
+    bedrock = [ bedrock ];
+    hyprland = [ ];
+    sway = any [ "swayfx" "sway" ];
+    mango = any [ "mangowc" "mango" ];
+    none = [ ];
+  }.${cfg.compositor};
+
   # what the shell and its keybinds run (the installer's REQUIRED_PKGS and KEYBIND_PKGS)
-  runtime = [ python ] ++ lib.concatMap opt [
-    "kitty" "cava" "zbar" "songrec" "pavucontrol" "alsa-utils" "wl-clipboard" "fd" "ripgrep"
+  runtime = [ python ] ++ terminalPkg ++ browserPkg ++ compositorPkg ++ lib.concatMap opt [
+    "cava" "zbar" "songrec" "pavucontrol" "alsa-utils" "wl-clipboard" "fd" "ripgrep"
     "cliphist" "wl-clip-persist" "jq" "socat" "inotify-tools" "pamixer" "brightnessctl" "ddcutil"
     "acpi" "iw" "bluez" "libnotify" "lm_sensors" "bc" "matugen" "imagemagick" "wget" "file"
     "psmisc" "procps" "fontconfig" "ffmpeg" "unzip" "mpv" "grim" "playerctl" "satty" "slurp"
@@ -83,20 +102,25 @@ let
     "libsForQt5.qt5ct" "qt6Packages.qt6ct" "qadwaitadecorations-qt6" "kdePackages.qtwayland"
     "kdePackages.breeze" "pulseaudio"
   ]
-  # (Qt 5 apps on Wayland: `libsForQt5.qt5.qtwayland` is no attribute of today's nixpkgs, and was
-  # left out without a word; found by evaluating the module, 2026-12-09)
   ++ any [ "libsForQt5.qtwayland" "libsForQt5.qt5.qtwayland" "qt5.qtwayland" ]
   ++ any [ "tesseract" "tesseract5" ]
   # the file manager Mod+E and folders open: Strata with what it converts and previews with
   # (ffmpeg and ImageMagick are above), or Thunar with its previews
   ++ lib.optionals (cfg.fileManager == "strata") ([ strata ] ++ any [ "_7zz" "p7zip" ] ++ any [ "poppler-utils" "poppler_utils" ])
-  ++ lib.optionals (cfg.fileManager == "thunar") (any [ "thunar" "xfce.thunar" ] ++ any [ "tumbler" "xfce.tumbler" ])
-  ++ lib.optionals cfg.browser (opt "librewolf");
+  ++ lib.optionals (cfg.fileManager == "thunar") (any [ "thunar" "xfce.thunar" ] ++ any [ "tumbler" "xfce.tumbler" ]);
+
   strata = self.packages.${pkgs.stdenv.hostPlatform.system}.strata;
+  bedrock = self.packages.${pkgs.stdenv.hostPlatform.system}.bedrock;
+
+  useNiri = cfg.compositor == "niri";
+  useHyprland = cfg.compositor == "hyprland" || cfg.hyprland;
+  useBedrock = cfg.compositor == "bedrock";
+  useSway = cfg.compositor == "sway";
+  useMango = cfg.compositor == "mango";
 in
 {
   options.programs.monolith = {
-    enable = lib.mkEnableOption "Monolith, the desktop shell (on niri)";
+    enable = lib.mkEnableOption "Monolith, the desktop shell";
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -105,51 +129,52 @@ in
       description = "The Monolith package.";
     };
 
+    compositor = lib.mkOption {
+      type = lib.types.enum [ "niri" "bedrock" "hyprland" "sway" "mango" "none" ];
+      default = "niri";
+      description = "Main compositor/session for Monolith.";
+    };
+
     niriConfig = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = ''
-        Monolith's niri setup as the system's default niri config (/etc/niri). niri reads it when
-        you have no ~/.config/niri/config.kdl of your own, and it's copied there at the first login
-        then. Turning this off doesn't change what's in your home: `monolith niri-config restore`
-        brings back a config of yours that was replaced.
-      '';
+      description = "Install Monolith's niri setup as the system default (/etc/niri) when using niri.";
     };
 
     wallpapers = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = ''
-        Monolith's starter wallpapers (three pictures and a live one, about 16 MB). They're copied to
-        ~/Pictures/Wallpapers at the first login, when that folder has no pictures yet.
-      '';
+      description = "Install Monolith starter wallpapers and copy them on first login.";
     };
 
     loginScreen = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = ''
-        A login screen: SDDM with Monolith's theme (your wallpaper, colours and picture from the
-        desktop). Left out when another display manager is enabled (GDM, greetd, ly, COSMIC's).
-      '';
+      description = "SDDM with Monolith's theme, unless another display manager is enabled.";
     };
 
     hyprland = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = ''
-        Hyprland too (programs.hyprland). Monolith becomes its shell when you run
-        `monolith hyprland on` there once (it changes ~/.config/hypr, with a backup).
-      '';
+      description = "Also enable Hyprland support. Kept for compatibility; prefer compositor = \"hyprland\".";
     };
 
     fileManager = lib.mkOption {
       type = lib.types.enum [ "strata" "thunar" "none" ];
       default = "strata";
-      description = ''
-        The file manager Mod+E and folders open: Strata, Monolith's own (your colours and icon
-        set, and it converts files: MP3, MP4, FLAC, ZIP, …), Thunar, or none (the one you have).
-      '';
+      description = "File manager to install: strata, thunar or none.";
+    };
+
+    browser = lib.mkOption {
+      type = lib.types.either lib.types.bool (lib.types.enum [ "librewolf" "firefox" "none" ]);
+      default = "librewolf";
+      description = "Browser to install: librewolf, firefox or none. (true/false kept for compat.)";
+    };
+
+    terminal = lib.mkOption {
+      type = lib.types.enum [ "kitty" "alacritty" "ghostty" "none" ];
+      default = "kitty";
+      description = "Terminal to install: kitty, alacritty, ghostty or none.";
     };
 
     settings = lib.mkOption {
@@ -157,31 +182,23 @@ in
       type = lib.types.attrsOf (pkgs.formats.json { }).type;
       default = { };
       example = lib.literalExpression ''{ theme.style = "frame"; bar.position = "top"; general.language = "es"; }'';
-      description = ''
-        Monolith's settings, as in ~/.config/monolith/next.json: put into each user's settings at
-        every login, over what's there, so these are what you get; anything not set here stays as
-        Settings leaves it. Settings → About → Copy as Nix gives the text for the settings you have
-        now, to paste here.
-      '';
-    };
-    browser = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "LibreWolf, the browser Monolith's keybinds open (Mod+B).";
+      description = "Settings merged into ~/.config/monolith/next.json at login.";
     };
   };
 
   config = lib.mkIf cfg.enable {
-    programs.niri.enable = lib.mkDefault true;
-    environment.etc."niri" = lib.mkIf cfg.niriConfig { source = niriSetup; };
-    programs.hyprland.enable = lib.mkIf cfg.hyprland (lib.mkDefault true);
+    programs.niri.enable = lib.mkIf useNiri (lib.mkDefault true);
+    environment.etc."niri" = lib.mkIf (useNiri && cfg.niriConfig) { source = niriSetup; };
 
-    # The shell at login, whatever niri's config says. Monolith's niri setup starts it itself
-    # (spawn-at-startup), but niri reads ~/.config/niri/config.kdl before /etc/niri, and writes
-    # one of its own the first time it runs with none: with it there was no shell, no wallpaper
-    # and nothing that would say why. This starts it through niri (so it runs as what niri
-    # starts, with the session's environment); `monolith start --login` does its login part once
-    # a session, whichever of the two comes first, and sets the home up at the first login.
+    programs.hyprland.enable = lib.mkIf useHyprland (lib.mkDefault true);
+    programs.sway.enable = lib.mkIf useSway (lib.mkDefault true);
+
+    # Mango has no standard NixOS module name across channels; install the package instead.
+    warnings =
+      lib.optional (cfg.compositor == "mango" && compositorPkg == [ ])
+        "programs.monolith.compositor = \"mango\" but no mango/mangowc package was found in pkgs.";
+
+    # Start the shell at login on niri sessions.
     systemd.user.services.monolith = lib.mkIf config.programs.niri.enable {
       description = "Monolith, the desktop shell (started at login on niri)";
       wantedBy = [ "graphical-session.target" ];
@@ -205,6 +222,13 @@ in
       wayland.enable = lib.mkDefault true;
       theme = lib.mkDefault "monolith";
     };
+
+    services.displayManager.sessionPackages =
+      lib.mkIf useBedrock [ (pkgs.runCommand "monolith-bedrock-session" { passthru.providedSessions = [ "bedrock" ]; } ''
+        mkdir -p $out/share/wayland-sessions
+        cp ${bedrock}/share/wayland-sessions/bedrock.desktop $out/share/wayland-sessions/
+      '') ];
+
     systemd.tmpfiles.rules = lib.mkIf cfg.loginScreen [
       "d /var/lib/monolith 0755 root root -"
       "d /var/lib/monolith/login 2775 root users -"
