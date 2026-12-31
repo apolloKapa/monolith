@@ -699,7 +699,7 @@ impl App {
                 let col_h = 64.0 + 14.0 + 44.0;
                 let cx = (px as f32 * lw).clamp(210.0, (lw - 210.0).max(210.0));
                 let top = (py as f32 * lh - col_h / 2.0).clamp(0.0, (lh - col_h).max(0.0));
-                (format!("box|{typed}|{checking}|{wrong}|{message}|{hover:?}|{}", self.avatar.is_some()), lock::WHO, (cx - 210.0 - lock::WHO_PAD, top - lock::WHO_PAD))
+                (format!("box|{typed}|{checking}|{wrong}|{message}|{hover:?}|{}|{}", self.avatar.is_some(), self.niri.layout()), lock::WHO, (cx - 210.0 - lock::WHO_PAD, top - lock::WHO_PAD))
             }
             None => (format!("note|{typed}|{message}"), lock::NOTE, ((lw - lock::NOTE.0) / 2.0, lh * 0.94 - lock::NOTE.1)),
         };
@@ -710,7 +710,8 @@ impl App {
                 ls.hits.clear();
                 crate::stir::begin();
                 if password.is_some() {
-                    let v = lock::Who { typed, message: &message, checking, wrong, avatar: self.avatar.as_ref(), user: &user, hover, hold };
+                    let layout = self.niri.layout();
+                    let v = lock::Who { typed, message: &message, checking, wrong, avatar: self.avatar.as_ref(), user: &user, hover, hold, layout: &layout };
                     ls.hits = lock::who(&mut self.painter, &mut pix.as_mut(), s, &v).into_iter().map(|(x, y, w, h, id)| (x + wat.0, y + wat.1, w, h, id)).collect();
                 } else { lock::note(&mut self.painter, &mut pix.as_mut(), s, typed, &message); }
                 if let Some(old) = &ls.who { dirty.push(old.rect()); }

@@ -3402,6 +3402,8 @@ fn main() {
             if before.1 > 0 && before != (app.niri.layout_idx, app.niri.layouts.len()) {
                 let name = app.niri.layout();
                 app.flash_osd(osd::Level { volume: 0.0, muted: false, brightness: false, mic: false, quiet: false }, Some(name));
+                // (locked: the language pill on the password box follows the keys)
+                if app.lock.is_some() { app.redraw_lock(); }
             }
             app.refresh();
         }

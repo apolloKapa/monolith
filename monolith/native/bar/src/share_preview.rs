@@ -513,6 +513,7 @@ pub(crate) fn pictures(
                 avatar: face.as_ref(),
                 hover: None,
                 hold: None,
+                layout: "",
             },
         );
         let own = &v["lock"]["passwordAt"][screen.replace('.', "_").as_str()];
