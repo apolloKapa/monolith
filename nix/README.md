@@ -20,6 +20,7 @@ NixOS is configured declaratively, so Monolith comes as a flake instead of `inst
             terminal = "kitty"; # kitty | alacritty | ghostty | none
             browser = "librewolf"; # librewolf | firefox | none
             fileManager = "strata"; # strata | thunar | none
+            bootAnimation.enable = true; # Plymouth boot animation (optional)
           };
         }
       ];
@@ -51,6 +52,10 @@ Then `sudo nixos-rebuild switch` and restart.
 | `programs.monolith.loginScreen` | `true` | SDDM with Monolith's theme, unless another display manager is enabled |
 | `programs.monolith.wallpapers` | `true` | Starter wallpapers |
 | `programs.monolith.settings` | `{ }` | Settings merged into `~/.config/monolith/next.json` at login |
+| `programs.monolith.bootAnimation.enable` | `false` | Plymouth boot animation theme (generated from Monolith) |
+| `programs.monolith.bootAnimation.design` | `"rise"` | `rise`, `stack`, `water`, `gates`, `prism`, `comets`, `console`, `own` |
+| `programs.monolith.bootAnimation.logo` | `"nixos"` | Logo id (`auto`, `nixos`, `archlinux`, `gentoo`, ... ) |
+| `programs.monolith.bootAnimation.resolution` | `"1920x1080"` | Render size (`WxH`) for the Plymouth theme |
 | `programs.monolith.hyprland` | `false` | Compatibility option; prefer `compositor = "hyprland"` |
 | `programs.monolith.package` | flake package | Monolith package to use |
 
