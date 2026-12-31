@@ -64,6 +64,19 @@ let
 
   wallpapers = pkgs.callPackage ./wallpapers.nix { };
 
+  bootAnimationTheme = pkgs.runCommand "monolith-plymouth-theme" {
+    FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ cfg.package pkgs.dejavu_fonts ]; };
+  } ''
+    dir="$out/share/plymouth/themes/monolith"
+    mkdir -p "$out/share/plymouth/themes"
+    ${cfg.package}/bin/monolith-bar boot-art write "$dir" \
+      ${lib.escapeShellArg cfg.bootAnimation.design} \
+      ${lib.escapeShellArg cfg.bootAnimation.logo} \
+      ${lib.escapeShellArg cfg.bootAnimation.resolution}
+    # write() hardcodes /usr/share/plymouth/themes/monolith; point to the store path instead
+    sed -i "s|/usr/share/plymouth/themes/monolith|$dir|g" "$dir/monolith.plymouth"
+  '';
+
   # the shell's scripts (Python 3 with the modules they import)
   python = pkgs.python3.withPackages (ps: with ps; [ websockets jeepney pillow ]);
 
@@ -189,6 +202,34 @@ in
       example = lib.literalExpression ''{ theme.style = "frame"; bar.position = "top"; general.language = "es"; }'';
       description = "Settings merged into ~/.config/monolith/next.json at login.";
     };
+
+    bootAnimation = {
+      enable = lib.mkEnableOption "Monolith Plymouth boot animation theme";
+
+      design = lib.mkOption {
+        type = lib.types.enum [ "rise" "stack" "water" "gates" "prism" "comets" "console" "own" ];
+        default = "rise";
+        description = "Boot animation design (same names as Settings → Lock & login → Boot animation).";
+      };
+
+      logo = lib.mkOption {
+        type = lib.types.enum [
+          "auto" "monolith" "bedrock" "modos" "niri" "hyprland" "sway" "mango" "driftwm" "umbriel"
+          "archlinux" "cachyos" "gentoo" "debian" "ubuntu" "fedora" "opensuse" "nixos" "alpinelinux"
+          "voidlinux" "artixlinux" "endeavouros" "manjaro" "linuxmint" "popos" "nobaralinux"
+          "garudalinux" "zorin" "chimera" "linux" "freebsd" "openbsd"
+        ];
+        default = "nixos";
+        description = "Logo shown by the boot animation. \"auto\" detects from /etc/os-release; on NixOS builds prefer an explicit logo.";
+      };
+
+      resolution = lib.mkOption {
+        type = lib.types.str;
+        default = "1920x1080";
+        example = "2560x1440";
+        description = "Screen size used to render the Plymouth theme (WxH). Use your display's native resolution for best results.";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -227,6 +268,14 @@ in
       wayland.enable = lib.mkDefault true;
       theme = lib.mkDefault "monolith";
       extraPackages = [ cfg.package ];
+    };
+
+    # Plymouth boot animation (same themes as Settings → Lock & login → Boot animation).
+    # Generated from monolith-bar because Monolith themes are rendered, not static files.
+    boot.plymouth = lib.mkIf cfg.bootAnimation.enable {
+      enable = lib.mkDefault true;
+      theme = "monolith";
+      themePackages = [ bootAnimationTheme ];
     };
 
     services.displayManager.sessionPackages =
