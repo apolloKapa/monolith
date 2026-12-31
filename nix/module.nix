@@ -102,6 +102,8 @@ let
     "libsForQt5.qt5ct" "qt6Packages.qt6ct" "qadwaitadecorations-qt6" "kdePackages.qtwayland"
     "kdePackages.breeze" "pulseaudio"
   ]
+  # needed by Monolith Settings to list keyboard layouts (reads evdev.lst)
+  ++ [ pkgs.xkeyboard_config ]
   ++ any [ "libsForQt5.qtwayland" "libsForQt5.qt5.qtwayland" "qt5.qtwayland" ]
   ++ any [ "tesseract" "tesseract5" ]
   # the file manager Mod+E and folders open: Strata with what it converts and previews with
