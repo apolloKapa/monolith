@@ -102,8 +102,11 @@ let
     "libsForQt5.qt5ct" "qt6Packages.qt6ct" "qadwaitadecorations-qt6" "kdePackages.qtwayland"
     "kdePackages.breeze" "pulseaudio"
   ]
-  # needed by Monolith Settings to list keyboard layouts (reads evdev.lst)
-  ++ [ pkgs.xkeyboard_config ]
+  # keyboard layouts for Settings (evdev.lst), and gsettings for icon/theme settings
+  # (icon_theme.sh, bar and Strata run `gsettings` by name)
+  ++ [ pkgs.xkeyboard_config (lib.getBin pkgs.glib) ]
+  # the icon themes behind kdePackages.breeze's style and YAMIS's Inherits (breeze, breeze-dark)
+  ++ any [ "kdePackages.breeze-icons" "breeze-icons" ]
   ++ any [ "libsForQt5.qtwayland" "libsForQt5.qt5.qtwayland" "qt5.qtwayland" ]
   ++ any [ "tesseract" "tesseract5" ]
   # the file manager Mod+E and folders open: Strata with what it converts and previews with
@@ -239,6 +242,9 @@ in
     ];
 
     environment.systemPackages = [ cfg.package ] ++ runtime;
+    # NixOS only links pathsToLink into /run/current-system/sw: without this, share/monolith
+    # (styles.js, shell scripts) is unreachable through XDG_DATA_DIRS for apps like Strata
+    environment.pathsToLink = [ "/share/monolith" ];
 
     # the lock screen checks your password with its own PAM service (as the installer makes it)
     security.pam.services.monolith = { };
