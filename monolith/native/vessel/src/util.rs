@@ -637,6 +637,11 @@ pub fn new_id() -> String {
     random_hex(12)
 }
 
+/// the environment, without what isn't text (reading it all at once panics over one such variable)
+pub fn env_vars() -> impl Iterator<Item = (String, String)> {
+    std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+}
+
 pub fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
@@ -666,7 +671,13 @@ pub mod scratch {
         let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let dir = join(&path_str(&std::env::temp_dir()), &format!("vessel-test-{}", std::process::id()));
         set(&dir);
-        let _ = fs::remove_dir_all(&dir);
+        // (a program the test before started may still be writing in it: till it's really gone)
+        for _ in 0..100 {
+            if fs::remove_dir_all(&dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         for d in [".config", ".local/share", "run", "bin"] {
             fs::create_dir_all(join(&dir, d)).unwrap();
         }

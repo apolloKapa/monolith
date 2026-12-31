@@ -56,6 +56,12 @@ thread_local! {
 pub fn set_join(j: Option<(tiny_skia::Color, f32)>) { JOIN.with(|c| c.set(j)); }
 pub fn joined() -> Option<(tiny_skia::Color, f32)> { JOIN.with(|c| c.get()) }
 pub fn set_line(l: Option<(tiny_skia::Color, f32)>) { LINE.with(|c| c.set(l)); }
+/// the light on a glass bar's edge, in steps from its outermost pixel in: how much each of them adds
+/// to what's there (measured on the bar's own, the same at any opacity)
+pub const GLOW: [u8; 5] = [60, 60, 15, 8, 3];
+/// its width as a line: by it it's known from one that was picked (those are whole numbers)
+pub const GLOW_W: f32 = GLOW.len() as f32 + 0.25;
+fn glows(l: (tiny_skia::Color, f32), s: f32) -> bool { (l.1 - GLOW_W * s).abs() < 0.01 }
 /// the bar's line round the joined card, if the bar has one
 pub fn line() -> Option<(tiny_skia::Color, f32)> { LINE.with(|c| c.get()).filter(|_| joined().is_some()) }
 pub fn set_over(o: bool) { OVER.with(|c| c.set(o)); }
@@ -102,10 +108,24 @@ fn fill_out(pm: &mut PixmapMut, base: f32, x0: f32, x1: f32, depth: f32, r: f32,
 /// see-through one's: the bar leaves it out itself, joined.rs), then curve, side, corners, side,
 /// curve. `at`: its two sides, `top`: the bar's edge, `e`: how wide each curve is (all px)
 #[allow(clippy::too_many_arguments)]
-pub fn draw_line(pm: &mut PixmapMut, at: (f32, f32), top: f32, depth: f32, r: f32, e: (f32, f32), q: f32, (line, lw): (tiny_skia::Color, f32), col: tiny_skia::Color) {
+pub fn draw_line(pm: &mut PixmapMut, at: (f32, f32), top: f32, depth: f32, r: f32, e: (f32, f32), q: f32, (line, lw): (tiny_skia::Color, f32), s: f32, col: tiny_skia::Color) {
     let (a, b) = ((at.0 - e.0).round(), (at.1 + e.1).round());
     if col.alpha() > 0.995 { crate::draw::Painter::pill_plain(pm, a, top - lw, b - a, lw, 0.0, col); }
-    crate::island::joined_line_of(pm, "top", top, at.0, at.1, depth, r, e, q, lw, line);
+    if glows((line, lw), s) {
+        // (each step as wide as it reaches in, with what it adds over the next one; then added to the
+        // picture, its see-through parts as see-through as they were)
+        if let Some(mut lit) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+            for (i, v) in GLOW.iter().enumerate().rev() {
+                let more = v - GLOW.get(i + 1).copied().unwrap_or(0);
+                if more == 0 { continue; }
+                let mut one = lit.as_mut();
+                crate::island::joined_line_of(&mut one, "top", top, at.0, at.1, depth, r, e, q, (i + 1) as f32 * s, tiny_skia::Color::from_rgba8(255, 255, 255, more));
+            }
+            for (d, l) in pm.data_mut().chunks_exact_mut(4).zip(lit.data().chunks_exact(4)) {
+                if l[3] > 0 { for c in 0..3 { d[c] = d[c].saturating_add(l[3]); } }
+            }
+        }
+    } else { crate::island::joined_line_of(pm, "top", top, at.0, at.1, depth, r, e, q, lw, line); }
     // (past the curves the line is the bar's own)
     let mut paint = tiny_skia::Paint::default();
     paint.blend_mode = tiny_skia::BlendMode::Clear;
@@ -669,7 +689,7 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
         let card = p.colors.card();
         let tint = tiny_skia::Color::from_rgba(card.red(), card.green(), card.blue(), 0.3).unwrap_or(card);
         let glass = crate::draw::look().liquid && crate::finish::glass_live() && crate::finish::glass_card(pm, x * s, y * s, w * s, ch * s, 16.0 * s, 1.0, Some(tint)).is_some();
-        let (edge, lw) = match line().filter(|_| over()) { Some((c, lw)) => (c, lw), None => (crate::draw::rim(hair, card), 1.0) };
+        let (edge, lw) = match line().filter(|l| over() && !glows(*l, 1.0)) { Some((c, lw)) => (c, lw), None => (crate::draw::rim(hair, card), 1.0) };
         if !glass { Painter::outlined(pm, x * s, y * s, w * s, ch * s, 16.0 * s, card, lw * s, if n.critical { alpha(danger, 0.7) } else { edge }); }
     } else if n.critical {
         Painter::outlined(pm, x * s, y * s, w * s, ch * s, 16.0 * s, p.colors.m("surface_container_high", (26, 26, 26), 1.0), s, alpha(danger, 0.7));
@@ -878,7 +898,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
                 if depth > 0.0 {
                     crate::island::ear_oval_px(&mut pm, x - e, top, e, e * q, false, true, col);
                     crate::island::ear_oval_px(&mut pm, x1, top, e, e * q, true, true, col);
-                    draw_line(&mut pm, (x, x1), top, depth, r, (e, e), q, (lc, lw * s), col);
+                    draw_line(&mut pm, (x, x1), top, depth, r, (e, e), q, (lc, lw * s), s, col);
                     MOUTH.with(|m| m.set(Some(((x - e) / s, (x1 + e) / s))));
                 }
             } else if let Some((top_y, bottom)) = lead_out {
@@ -987,7 +1007,7 @@ mod tests {
         let (fill, white) = (tiny_skia::Color::from_rgba8(20, 20, 20, 255), tiny_skia::Color::WHITE);
         let mut pm = tiny_skia::Pixmap::new(300, 160).unwrap();
         super::fill_out(&mut pm.as_mut(), 40.0, 60.0, 240.0, 80.0, 16.0, 1.0, fill);
-        super::draw_line(&mut pm.as_mut(), (60.0, 240.0), 40.0, 80.0, 16.0, (12.0, 12.0), 1.0, (white, 2.0), fill);
+        super::draw_line(&mut pm.as_mut(), (60.0, 240.0), 40.0, 80.0, 16.0, (12.0, 12.0), 1.0, (white, 2.0), 1.0, fill);
         let at = |x: u32, y: u32| { let p = pm.pixel(x, y).unwrap(); (p.red(), p.alpha()) };
         assert_eq!((at(150, 38), at(150, 39)), ((20, 255), (20, 255)), "the bar's line is covered over it");
         assert_eq!((at(60, 80), at(61, 80), at(239, 80)), ((255, 255), (255, 255), (255, 255)), "its sides");
@@ -995,7 +1015,7 @@ mod tests {
         assert_eq!((at(20, 39), at(280, 39), at(150, 130)), ((0, 0), (0, 0), (0, 0)), "nothing elsewhere");
         // (a see-through bar's isn't covered: the bar leaves it out itself)
         let mut pm = tiny_skia::Pixmap::new(300, 160).unwrap();
-        super::draw_line(&mut pm.as_mut(), (60.0, 240.0), 40.0, 80.0, 16.0, (12.0, 12.0), 1.0, (white, 2.0), tiny_skia::Color::from_rgba8(20, 20, 20, 120));
+        super::draw_line(&mut pm.as_mut(), (60.0, 240.0), 40.0, 80.0, 16.0, (12.0, 12.0), 1.0, (white, 2.0), 1.0, tiny_skia::Color::from_rgba8(20, 20, 20, 120));
         assert_eq!(pm.pixel(150, 39).unwrap().alpha(), 0);
     }
 

@@ -130,8 +130,10 @@ impl Editor {
         (((x - vx) / k).clamp(0.0, self.img.width() as f32), ((y - vy) / k).clamp(0.0, self.img.height() as f32))
     }
 
-    pub fn press(&mut self, hit: Hit, x: f32, y: f32) -> Act {
-        // (typing a text: a click anywhere finishes it)
+    /// `on_text`: the press was in the text being typed, its caret put there
+    pub fn press(&mut self, hit: Hit, x: f32, y: f32, on_text: bool) -> Act {
+        if on_text && self.editing.is_some() && hit == Hit::Stage { return Act::None; }
+        // (typing a text: a click anywhere else finishes it)
         if self.editing.is_some() { self.end_text(); if hit == Hit::Stage { return Act::None; } }
         match hit {
             Hit::Tool(t) => self.tool = t,
@@ -190,14 +192,16 @@ impl Editor {
         if let Some(i) = self.editing {
             // (Ctrl+S and Ctrl+C work while a text is typed: the text ends there and the picture
             // is saved or copied with it; they did nothing till Enter (#72))
-            if ctrl && matches!(sym, Keysym::s | Keysym::S | Keysym::c | Keysym::C) {
+            // (with some of it selected Ctrl+C copies that)
+            let l = crate::typed::latin(sym);
+            let picked = self.shapes.get(i).is_some_and(|s| crate::typed::selection(&s.text).is_some());
+            if ctrl && (matches!(l, Keysym::s | Keysym::S) || !picked && matches!(l, Keysym::c | Keysym::C)) {
                 self.end_text();
-                return if matches!(sym, Keysym::s | Keysym::S) { Act::Save } else { Act::Copy };
+                return if matches!(l, Keysym::s | Keysym::S) { Act::Save } else { Act::Copy };
             }
             match sym {
                 Keysym::Return | Keysym::KP_Enter | Keysym::Escape => self.end_text(),
-                Keysym::BackSpace => { if let Some(s) = self.shapes.get_mut(i) { s.text.pop(); } }
-                _ => if let (Some(t), Some(s)) = (utf8.filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())), self.shapes.get_mut(i)) { if !ctrl && s.text.chars().count() < 400 { s.text.push_str(t); } },
+                _ => if let Some(s) = self.shapes.get_mut(i) { crate::typed::edit(&mut s.text, sym, utf8, ctrl, shift, None, 400); },
             }
             return Act::None;
         }
@@ -403,7 +407,7 @@ fn label(p: &mut Painter, pm: &mut PixmapMut, sh: &Shape, k: f32, ox: f32, oy: f
     match sh.t {
         Tool::Text => {
             let px = sh.s * 4.0 * k;
-            let end = p.text_k(pm, &sh.text, x, y + px * 0.62, px, col(sh.c), 3);
+            let end = if caret { p.typed_in(pm, crate::draw::mid("typed-shot", 0), &sh.text, x, y + px * 0.62, px, f32::MAX, col(sh.c), 3, true) } else { p.text_k(pm, &sh.text, x, y + px * 0.62, px, col(sh.c), 3) };
             if caret { Painter::pill(pm, end + px * 0.06, y + px * 0.12, (px * 0.07).max(1.5), px, 0.0, col(sh.c)); }
         }
         Tool::Step => {
@@ -460,7 +464,7 @@ mod save_tests {
         let _ = std::fs::remove_file(&f);
         e
     }
-    fn arrow(e: &mut Editor) { e.press(Hit::Stage, 10.0, 10.0); e.drag(90.0, 60.0); e.release(); }
+    fn arrow(e: &mut Editor) { e.press(Hit::Stage, 10.0, 10.0, false); e.drag(90.0, 60.0); e.release(); }
 
     #[test]
     fn what_is_drawn_while_saving_is_not_lost() {

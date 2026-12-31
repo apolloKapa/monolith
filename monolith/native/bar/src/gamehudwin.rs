@@ -34,7 +34,14 @@ const STRIP_W: u32 = 236;
 #[derive(Default)]
 pub struct Huds { wins: Vec<Win>, pub moving: bool, hud: Option<Hud>, pad: Option<Pad>, counts: Counts, extra: Extra, now: Now, fps: Option<Fps>, keys: Option<(Vec<u32>, Feed)>, frames: Option<Feed>, tick: bool }
 
+impl Huds {
+    pub fn forget_cat(&mut self) { self.counts.real = Default::default(); }
+    pub fn has_real_cat(&self) -> bool { self.pad.as_ref().is_some_and(|p| p.real.is_some()) }
+    pub fn follows_mouse(&self) -> bool { self.pad.as_ref().is_some_and(|p| p.real == Some(crate::catreal::Kind::Mouse)) }
+}
 impl App {
+    /// the mouse moved: the cat that follows it
+    pub fn hud_mouse_moved(&mut self) { if self.huds.follows_mouse() && self.lock.is_none() { self.draw_hud(Which::Pad); } }
     pub fn hud_is(&self, s: &wl_surface::WlSurface) -> bool { self.huds.wins.iter().any(|w| w.layer.wl_surface() == s) }
     pub fn hud_carried(&self) -> bool { self.huds.wins.iter().any(|w| w.held) }
 
@@ -48,7 +55,7 @@ impl App {
         let want = h.as_ref().is_some_and(|h| h.wants(&["fps", "frametime", "graph"]));
         if want != self.huds.frames.is_some() { self.huds.fps = None; self.huds.frames = want.then(|| keyfeed::frames(self.hud_tx.clone())); }
         let d = pad.then(|| Pad::of(v));
-        let codes: Vec<u32> = d.iter().flat_map(|d| d.keys.iter().map(|k| k.code)).collect();
+        let codes: Vec<u32> = d.as_ref().map(|d| d.codes()).unwrap_or_default();
         if self.huds.keys.as_ref().map(|k| &k.0[..]).unwrap_or(&[]) != &codes[..] {
             self.huds.counts.let_go(Instant::now());
             self.huds.keys = None;
@@ -63,9 +70,10 @@ impl App {
             if !on { self.huds.wins.retain(|w| w.which != which); continue; }
             self.hud_place(which, v);
             // (the numbers change every second; the keys only with a key, or their settings)
-            if which == Which::Hud || !same { self.draw_hud(which); }
+            if which == Which::Hud || !same || (self.huds.pad.as_ref().is_some_and(|p| p.cat.is_some()) && self.huds.counts.cat_nods(Instant::now())) { self.draw_hud(which); }
         }
         self.rel_sync();
+        self.cat_sync();
     }
 
     /// how big one is now
@@ -184,7 +192,7 @@ impl App {
                     let ls = gamehud::lines(&h.items, &self.huds.now);
                     gamehud::paint_hud(p, &mut pm, h, &ls, self.huds.now.fps.as_ref().map_or(&[][..], |f| &f.times), at, s);
                 },
-                Which::Pad => if let Some(d) = &self.huds.pad { gamehud::paint_pad(p, &mut pm, d, &mut self.huds.counts, now, at, s); goes = self.huds.counts.moving(d.trail.as_ref().map(|t| t.takes()), now); },
+                Which::Pad => if let Some(d) = &self.huds.pad { gamehud::paint_pad(p, &mut pm, d, &mut self.huds.counts, now, at, s); goes = self.huds.counts.moving(d.trail.as_ref().map(|t| t.takes()), now) || d.real.is_some_and(|k| self.huds.counts.real.moving(k, now)); },
             }
             if let Some(over) = w.strip {
                 let accent = p.colors.accent;
@@ -218,7 +226,8 @@ impl App {
 
     pub fn hud_msg(&mut self, m: Msg) {
         match m {
-            Msg::Key(c, down) => if self.lock.is_none() && self.huds.pad.is_some() && self.huds.counts.key(c, down, Instant::now()) { self.draw_hud(Which::Pad); },
+            Msg::Key(c, down) => if self.lock.is_none() && self.huds.pad.as_ref().is_some_and(|d| d.hear(&mut self.huds.counts, c, down, Instant::now())) { self.draw_hud(Which::Pad); },
+            Msg::At(..) | Msg::By(..) => {}
             Msg::LetGo => { self.huds.counts.let_go(Instant::now()); self.draw_hud(Which::Pad); }
             Msg::Fps(f) => {
                 let was = self.huds.fps.is_some();

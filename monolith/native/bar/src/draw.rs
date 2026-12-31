@@ -351,7 +351,13 @@ impl OwnFont {
 pub fn find_spares(chars: &[char], own: &[String], have: &[String]) -> (Vec<(char, Option<String>)>, Vec<(String, SpareFont)>) {
     let mut found = Vec::new();
     let mut fonts: Vec<(String, SpareFont)> = Vec::new();
-    for &ch in chars {
+    // (letters first: a word's font is one fontconfig has for its letters, not for an arrow)
+    let mut chars = chars.to_vec();
+    chars.sort_by_key(|c| !c.is_alphabetic());
+    for ch in chars {
+        // (the font just read for the letter before has this one too. Each was asked of fontconfig on
+        // its own: sixty times for a menu in Russian, its words missing for a second or more (#135))
+        if let Some(f) = fonts.iter().find(|f| f.1.has(ch)) { found.push((ch, Some(f.0.clone()))); continue; }
         let mut file = font_file(&format!(":charset={:x}:weight=medium", ch as u32)).filter(|f| !own.contains(f));
         if let Some(f) = file.clone() {
             if !have.contains(&f) && !fonts.iter().any(|x| x.0 == f) {
@@ -919,8 +925,16 @@ impl Painter {
         let want = shell_font();
         self.src = [text_font_file(&want, "medium"), text_font_file(&want, "black"), text_font_file(&want, "demibold")];
         self.font = None; self.bold = None; self.semi = None; self.icons = None; self.filled = None;
-        self.glyphs.clear(); self.glyph_bytes = 0; self.missing.clear(); self.lines.clear(); self.spare.clear(); self.spare_fonts.clear(); self.custom.clear(); self.custom_at.clear();
+        // (what's been written lately: the letters on screen, among others)
+        let mut on: Vec<char> = self.glyphs.keys().filter(|g| matches!(g.2, 0 | 3 | 5) && spare_worth(g.0)).map(|g| g.0).collect();
+        on.sort_unstable();
+        on.dedup();
+        self.glyphs.clear(); self.glyph_bytes = 0; self.missing.clear(); self.lines.clear(); self.spare.clear(); self.custom.clear(); self.custom_at.clear();
+        // (the other fonts read already stay, but for one that's the shell's own now)
+        let src = self.src.clone();
+        self.spare_fonts.retain(|f, _| !src.iter().flatten().any(|s| s == f));
         for k in [0u8, 3, 5, 1] { self.ensure(k); }
+        self.spares_now(on);
         glows_go();
         crate::wmanga::forget();
         true
@@ -1242,6 +1256,23 @@ impl Painter {
         if want.is_empty() { return None; }
         self.spare_busy = true;
         Some((want, self.src.iter().flatten().cloned().collect(), self.spare_fonts.keys().cloned().collect()))
+    }
+
+    /// the fonts for those of `on` the new text font hasn't, found at once: with a style whose font
+    /// has no Cyrillic every such word went blank till they were found on the thread (#135). A few at
+    /// most, for what most of them are written in; what's left is found on the thread as ever
+    fn spares_now(&mut self, mut on: Vec<char>) {
+        let faces = [self.font.as_ref(), self.bold.as_ref(), self.semi.as_ref()];
+        on.retain(|&c| faces.iter().flatten().any(|f| f.lookup_glyph_index(c) == 0) && !self.spare_fonts.values().any(|f| f.has(c)));
+        on.sort_by_key(|c| !c.is_alphabetic());
+        let own: Vec<String> = self.src.iter().flatten().cloned().collect();
+        for _ in 0..3 {
+            let Some(&c) = on.first() else { return };
+            let have: Vec<String> = self.spare_fonts.keys().cloned().collect();
+            let (_, fonts) = find_spares(&[c], &own, &have);
+            for (f, font) in fonts { self.spare_fonts.entry(f).or_insert(font); }
+            on.retain(|&o| o != c && !self.spare_fonts.values().any(|f| f.has(o)));
+        }
     }
 
     /// no font here has this character (asked for before, and looked for)
@@ -1585,9 +1616,15 @@ impl Painter {
             return;
         }
         if bubbles_here(pm, x, y, w, h, r) || GLASSY.with(|b| b.get()) {
+            // (nothing in it but what's under it: the ring round a picked logo or picture. Its inside is
+            // cut out of the line, and what it goes round went with that: the tile stood there empty)
+            let under = (fill.alpha() <= 0.003).then(|| Under::take(pm, x - bw, y - bw, w + 2.0 * bw, h + 2.0 * bw));
             Painter::pill(pm, x, y, w, h, r, line);
             Painter::clear_box(pm, x + bw, y + bw, w - 2.0 * bw, h - 2.0 * bw, (r - bw).max(0.0));
-            Painter::pill(pm, x + bw, y + bw, w - 2.0 * bw, h - 2.0 * bw, (r - bw).max(0.0), fill);
+            match under {
+                Some(u) => u.back(pm),
+                None => Painter::pill(pm, x + bw, y + bw, w - 2.0 * bw, h - 2.0 * bw, (r - bw).max(0.0), fill),
+            }
             return;
         }
         Painter::outlined_plain(pm, x, y, w, h, r, fill, bw, line);
@@ -2030,7 +2067,9 @@ impl Painter {
 /// factor times your Roundness, less that 10), square corners (Terminal, Concrete, or Roundness
 /// 0), corners cut straight across (Cyberpunk), and wavy lines
 #[derive(Clone, Copy, Debug)]
-pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy: bool,
+pub struct Look { pub round: f32,
+    /// the same with Roundness no higher than it is at first (12): what small cards keep to
+    pub calm: f32, pub square: bool, pub chamfer: bool, pub wavy: bool,
     /// the style's outlines: how thick on panels, cards and controls (0: none), and whose colour
     /// ("accent", "accentSoft", "ink", "rule")
     pub outline: f32, pub outline_role: &'static str,
@@ -2099,7 +2138,7 @@ pub fn look() -> Look {
 fn look_set() -> Look {
     use std::cell::Cell;
     thread_local! {
-        static L: Cell<(Look, Option<std::time::Instant>, Option<(std::time::SystemTime, u64)>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, noir: false, charcoal: false, manga: false, lean: false }, None, None)) };
+        static L: Cell<(Look, Option<std::time::Instant>, Option<(std::time::SystemTime, u64)>)> = const { Cell::new((Look { round: 0.0, calm: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, noir: false, charcoal: false, manga: false, lean: false }, None, None)) };
     }
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
@@ -2121,7 +2160,7 @@ fn look_set() -> Look {
             // (Frutiger Aero → Bubble animations off: menus, notifications and the lock come and
             // go the plain way, the look stays)
             let fx = if fx == "aero" && th["aero"]["effects"].as_bool() == Some(false) { "" } else { fx };
-            look = Look { round: setting * style["radiusScale"].as_f64().unwrap_or(1.0) as f32 - 10.0, square, chamfer: style["chamfer"].as_bool() == Some(true), wavy: th["wavyLines"].as_bool() == Some(true),
+            look = Look { round: setting * style["radiusScale"].as_f64().unwrap_or(1.0) as f32 - 10.0, calm: setting.min(12.0) * style["radiusScale"].as_f64().unwrap_or(1.0) as f32 - 10.0, square, chamfer: style["chamfer"].as_bool() == Some(true), wavy: th["wavyLines"].as_bool() == Some(true),
                 outline: style["outline"][0].as_f64().unwrap_or(0.0) as f32, outline_role: { let r = name(style["outlineRole"].as_str().unwrap_or("rule"), &["accent", "accentSoft", "ink", "text", "rule"]); if r.is_empty() { "rule" } else { r } },
                 fx: name(fx, &["liquid", "terminal", "paper", "fjord", "doodle", "cyber", "concrete", "industrial", "luxe", "fluid", "christmas", "aero", "manga"]),
                 fx_in: style["fxIn"].as_f64().unwrap_or(420.0) as f32, fx_out: style["fxOut"].as_f64().unwrap_or(560.0) as f32,
@@ -2210,6 +2249,24 @@ pub fn pad_v(r: f32, w: f32, h: f32, side: f32, base: f32) -> f32 {
     if c <= side { return base; }
     (c - (c * c - (c - side) * (c - side)).sqrt() + 2.0).ceil().max(base)
 }
+/// a corner that turned-up Roundness takes no further than `most` (or than it is at Roundness 12,
+/// as the style comes, if that's more: turned no higher, everything is as it was): a small card stays a card, not a pill its words stick out of
+pub fn held_corner(r: f32, most: f32) -> f32 { let l = look(); if l.square { 0.0 } else { (r + l.calm).max((r + l.round).min(most)).max(0.0) } }
+/// the same for a card of a page, in proportion to its size: every menu's cards are as round
+pub fn card_corner(r: f32, w: f32, h: f32) -> f32 { held_corner(r, w.min(h) * 0.16) }
+/// how far in from its side a box's edge is, `d` from its top or bottom, with a corner of `c` as
+/// drawn (continuous corners reach further along the sides); `half` its shorter half
+pub fn curve_in(c: f32, half: f32, d: f32) -> f32 {
+    if !turned_up() { return 0.0; }
+    let (e, n) = smooth_corner(c.min(half), half, look().smooth);
+    if d >= e || e <= 0.0 { return 0.0; }
+    let o = ((e - d.max(0.0)) / e).powf(n);
+    e - (1.0 - o).max(0.0).powf(1.0 / n) * e
+}
+/// Roundness is higher than it is at first: only then does anything make room for its corners
+pub fn turned_up() -> bool { let l = look(); l.round > l.calm }
+/// how far in words keep from a corner of `c`, as drawn
+pub fn clear_of(c: f32, base: f32) -> f32 { if !turned_up() { return base; } base.max((c * (1.0 - std::f32::consts::FRAC_1_SQRT_2) + 4.0).ceil()) }
 pub fn pad_in(r: f32, w: f32, h: f32, base: f32) -> f32 {
     let c = drawn_corner(r, w, h);
     base.max((c * (1.0 - std::f32::consts::FRAC_1_SQRT_2) + 4.0).ceil())
@@ -2467,6 +2524,35 @@ thread_local! {
 pub struct Bubbly(bool, bool, bool);
 impl Drop for Bubbly { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); IN_MENU.with(|b| b.set(self.2)); BLOB_SCROLLS.with(|b| b.set(false)); BLOB_CANVAS.with(|c| c.set(None)); LAST_BLOB.with(|l| l.set(None)); } }
 /// the Fluid style's bubbles on for what's drawn until the returned value goes (a menu's page)
+/// a piece of a picture taken out of it while something is drawn in its place, and laid back under that
+struct Under { x: usize, y: usize, w: usize, h: usize, px: Vec<u8> }
+impl Under {
+    /// (a bubble reaches some px past its box: taken with it)
+    fn take(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32) -> Under {
+        let m = 24.0 + w.max(h) * 0.12;
+        let (cw, ch) = (pm.width() as f32, pm.height() as f32);
+        let (x0, y0) = ((x - m).floor().clamp(0.0, cw), (y - m).floor().clamp(0.0, ch));
+        let (x1, y1) = ((x + w + m).ceil().clamp(x0, cw), (y + h + m).ceil().clamp(y0, ch));
+        let u = Under { x: x0 as usize, y: y0 as usize, w: (x1 - x0) as usize, h: (y1 - y0) as usize, px: Vec::new() };
+        let mut px = Vec::with_capacity(u.w * u.h * 4);
+        let row = pm.width() as usize * 4;
+        let data = pm.data_mut();
+        for r in 0..u.h { let o = (u.y + r) * row + u.x * 4; px.extend_from_slice(&data[o..o + u.w * 4]); data[o..o + u.w * 4].fill(0); }
+        Under { px, ..u }
+    }
+    fn back(self, pm: &mut PixmapMut) {
+        if self.w == 0 { return; }
+        let row = pm.width() as usize * 4;
+        let data = pm.data_mut();
+        for (r, was) in self.px.chunks_exact(self.w * 4).enumerate() {
+            let o = (self.y + r) * row + self.x * 4;
+            for (d, u) in data[o..o + self.w * 4].chunks_exact_mut(4).zip(was.chunks_exact(4)) {
+                let keep = 255 - d[3] as u32;
+                if keep == 255 { d.copy_from_slice(u); } else if keep > 0 { for k in 0..4 { d[k] = (d[k] as u32 + (u[k] as u32 * keep + 127) / 255).min(255) as u8; } }
+            }
+        }
+    }
+}
 /// the same, with the accent for the blobs' inner light
 pub fn bubbly_for(accent: Color) -> Bubbly { BLOB_ACCENT.with(|c| c.set(accent)); LAST_BLOB.with(|l| l.set(None)); bubbly() }
 pub fn bubbly() -> Bubbly { let lk = look(); let was = BUBBLY.with(|b| b.replace(lk.blobs)); let wg = GLASSY.with(|b| b.replace(lk.liquid)); let wm = IN_MENU.with(|b| b.replace(true)); Bubbly(was, wg, wm) }
@@ -3095,6 +3181,18 @@ impl Outside {
     }
 }
 
+impl Outside {
+    /// put back from `y1` down only (rows cut there once it's known how tall they came out);
+    /// `y1` is at or under where it was kept from
+    pub fn back_under(&self, pm: &mut PixmapMut, y1: f32) {
+        let (w, h) = (pm.width() as usize, pm.height() as usize);
+        let y1 = (y1.round().max(0.0) as usize).clamp(self.y1, h.max(self.y1));
+        if let Some(t) = &self.tap { crate::finish::tap_back_under(t, y1); }
+        if let Some(m) = self.real { crate::finish::real_rows(m, 0, y1); }
+        if y1 < h { pm.data_mut()[y1 * w * 4..].copy_from_slice(&self.bottom[(y1 - self.y1) * w * 4..]); }
+    }
+}
+
 // ── motion, as the shell had it (core/Theme.qml): every curve and length from here ──
 /// coming in: fast out with a long settle
 pub const ENTER: [f32; 4] = [0.05, 0.7, 0.1, 1.0];
@@ -3141,13 +3239,18 @@ impl Tween {
         let t = when.saturating_duration_since(self.at).as_secs_f32() / self.secs;
         if t >= 1.0 { self.to } else { self.from + (self.to - self.from) * curve(self.curve, t) }
     }
-    pub fn moving(&self) -> bool { self.secs > 0.0 && self.at.elapsed().as_secs_f32() < self.secs && self.from != self.to }
+    pub fn moving(&self) -> bool { self.moving_at(std::time::Instant::now()) }
+    /// whether it's still on its way at `when`: asked with the moment `now_at` is, or a slide that
+    /// ends in between is both over and not quite there
+    pub fn moving_at(&self, when: std::time::Instant) -> bool { self.secs > 0.0 && when.saturating_duration_since(self.at).as_secs_f32() < self.secs && self.from != self.to }
     /// sent to `to` over `secs` (0: at once) along `curve`; nothing if it's going there already
-    pub fn go(&mut self, to: f32, secs: f32, curve: [f32; 4]) {
+    pub fn go(&mut self, to: f32, secs: f32, curve: [f32; 4]) { self.go_at(to, secs, curve, std::time::Instant::now()) }
+    /// sent there from where it is at `when` (what else is drawn with it that frame has it there)
+    pub fn go_at(&mut self, to: f32, secs: f32, curve: [f32; 4], when: std::time::Instant) {
         if to == self.to { return; }
         // (animations off: there at once, however long whoever sends it says)
         let secs = if animations_on() { secs } else { 0.0 };
-        *self = Tween { from: self.now(), to, at: std::time::Instant::now(), secs, curve };
+        *self = Tween { from: self.now_at(when), to, at: when, secs, curve };
     }
 }
 
@@ -3222,6 +3325,8 @@ impl Motion {
         if e.0.moving() { self.moving = true; }
         e.0.now()
     }
+    /// there already, unless it's on its way
+    pub fn there(&mut self, id: u64, v: f32) { self.vals.entry(id).or_insert_with(|| (Tween::at(v), std::time::Instant::now())); }
     /// put where it is at once (no way there)
     pub fn set(&mut self, id: u64, v: f32) { self.vals.insert(id, (Tween::at(v), std::time::Instant::now())); }
     /// forgotten: what's drawn next arrives anew (another page)
@@ -3266,8 +3371,22 @@ pub enum Anim { Zoom, Pop, Slide, Drop, Fade, Unfold, Rise,
     /// out of the bar or a side of the screen, not part of a frame (Menus → Out of the bar or a
     /// side → Slide): it slides out of that edge whole, as the frame's menus do, and back into it
     Glide(u8),
+    /// a menu opened at the pointer (a right click): it grows out of the place it was opened
+    /// from and goes back into it, always whole inside its own box (Drop moved it 40 px up out
+    /// of its box, so its top was cut off as it came and went). Where that place is on the menu:
+    /// across (0 left, 1 middle, 2 right) + 3 × down (0 top, 1 middle, 2 bottom)
+    From(u8),
     /// the style's own effect (fx.rs): it draws the menu in and out itself
     Fx(crate::fx::Kind) }
+
+/// From, for a menu at (`left`, `top`), `w` by `h`, opened from the point (`px`, `py`): the
+/// corner, side or middle of the menu nearest to it
+pub fn from_point(px: f32, py: f32, left: f32, top: f32, w: f32, h: f32) -> Anim {
+    let third = |p: f32, a: f32, n: f32| if p <= a + n / 3.0 { 0 } else if p >= a + n * 2.0 / 3.0 { 2 } else { 1 };
+    Anim::From(third(px, left, w) + 3 * third(py, top, h))
+}
+/// how big a From menu is `t` of its way in (of its full size)
+fn from_z(t: f32) -> f32 { if motion().reduced { 1.0 } else { 0.88 + 0.12 * t.clamp(0.0, 1.0) } }
 
 impl Anim {
     /// for a menu that only fades: the style's effect when it has one, else the fade
@@ -3423,6 +3542,8 @@ pub fn anim_box(anim: Anim, t: f32, s: f32, h: f32) -> (f32, f32, f32) {
         Anim::Slide => (1.0, 1.0, (1.0 - t) * travel(40.0) * s),
         Anim::Drop => (1.0, 1.0, -(1.0 - t) * travel(40.0) * s),
         Anim::Fade => (1.0, 1.0, 0.0),
+        // (its side at the pointer stays where it is: the rest grows away from it)
+        Anim::From(at) => { let z = from_z(t); (z, z, ((at / 3).min(2) as f32 - 1.0) * (1.0 - z) * h / 2.0) }
         Anim::Unfold => (0.96 + 0.04 * t, t.max(0.006), 0.0),
         // (the start menu: up out of the taskbar)
         Anim::Rise => { let z = 0.95 + 0.05 * t; (z, z, (1.0 - t) * 56.0 * s) }
@@ -3451,6 +3572,7 @@ pub fn anim_dx(anim: Anim, t: f32, w: f32) -> f32 {
     match anim {
         Anim::Side | Anim::Out(3) | Anim::Glide(3) => (1.0 - t.clamp(0.0, 1.0)) * w,
         Anim::Out(2) | Anim::Glide(2) => -(1.0 - t.clamp(0.0, 1.0)) * w,
+        Anim::From(at) => ((at % 3) as f32 - 1.0) * (1.0 - from_z(t)) * w / 2.0,
         // (out of a bar down a side: its edge against the bar, the rest unrolling from it)
         Anim::Grow(e @ (2 | 3)) => { let along = anim_box(anim, t, 1.0, 0.0).0; (1.0 - along) * w / 2.0 * if e == 2 { -1.0 } else { 1.0 } }
         _ => 0.0,
@@ -3824,6 +3946,56 @@ mod logo_keep_test {
 
 #[cfg(test)]
 mod still_test {
+    /// a menu opened at the pointer: whole inside its own box all the way in and out (Drop moved
+    /// it up out of its box, so its top was cut off), growing out of the side the pointer is at
+    #[test]
+    fn a_menu_at_the_pointer_grows_out_of_it_and_is_never_cut() {
+        use super::{anim_box, anim_dx, from_point, still_apply, Anim};
+        // (which part of the menu the pointer is at)
+        assert_eq!(from_point(100.0, 100.0, 100.0, 100.0, 280.0, 400.0), Anim::From(0));
+        assert_eq!(from_point(700.0, 500.0, 420.0, 100.0, 280.0, 400.0), Anim::From(8));
+        assert_eq!(from_point(240.0, 90.0, 100.0, 100.0, 280.0, 400.0), Anim::From(1));
+        assert_eq!(from_point(100.0, 700.0, 100.0, 300.0, 280.0, 400.0), Anim::From(6));
+        let (w, h) = (60u32, 80u32);
+        // (a picture with a solid rim all round: any of it cut off shows as a side without its rim)
+        let mut src = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h { for x in 0..w { if x < 2 || y < 2 || x >= w - 2 || y >= h - 2 { let i = ((y * w + x) * 4) as usize; src[i..i + 4].copy_from_slice(&[255, 255, 255, 255]); } } }
+        for at in 0..9u8 {
+            for step in 0..=10 {
+                let t = step as f32 / 10.0;
+                let (sx, sy, dy) = anim_box(Anim::From(at), t, 1.0, h as f32);
+                let dx = anim_dx(Anim::From(at), t, w as f32);
+                // (its box at t: inside the surface, and the side at the pointer where it always is)
+                let (bw, bh) = (w as f32 * sx, h as f32 * sy);
+                let (x0, y0) = ((w as f32 - bw) / 2.0 + dx, (h as f32 - bh) / 2.0 + dy);
+                assert!(x0 >= -0.01 && y0 >= -0.01 && x0 + bw <= w as f32 + 0.01 && y0 + bh <= h as f32 + 0.01, "at {at} t {t}: {x0} {y0} {bw} {bh}");
+                match at % 3 { 0 => assert!(x0.abs() < 0.01), 2 => assert!((x0 + bw - w as f32).abs() < 0.01), _ => assert!((x0 + bw / 2.0 - w as f32 / 2.0).abs() < 0.01) }
+                match at / 3 { 0 => assert!(y0.abs() < 0.01), 2 => assert!((y0 + bh - h as f32).abs() < 0.01), _ => assert!((y0 + bh / 2.0 - h as f32 / 2.0).abs() < 0.01) }
+                // (drawn: all four rims are there, none pushed out of the picture)
+                let mut dst = vec![0u8; src.len()];
+                still_apply(&src, &mut dst, w, h, t, 1.0, Anim::From(at), 1.0);
+                let lit = |x: u32, y: u32| dst[((y * w + x) * 4 + 3) as usize] > 0;
+                let (row, col) = (|y: u32| (0..w).any(|x| lit(x, y)), |x: u32| (0..h).any(|y| lit(x, y)));
+                let (top, bottom) = ((0..h).find(|&y| row(y)).unwrap(), (0..h).rev().find(|&y| row(y)).unwrap());
+                let (left, right) = ((0..w).find(|&x| col(x)).unwrap(), (0..w).rev().find(|&x| col(x)).unwrap());
+                // (a rim is a full line of the box's own length, not a stump of the two sides)
+                let full_row = |y: u32| (left..=right).all(|x| lit(x, y));
+                let full_col = |x: u32| (top..=bottom).all(|y| lit(x, y));
+                assert!(full_row(top) && full_row(bottom) && full_col(left) && full_col(right), "at {at} t {t}: a rim is missing");
+            }
+            // (all the way in: the picture itself)
+            let mut dst = vec![0u8; src.len()];
+            still_apply(&src, &mut dst, w, h, 1.0, 1.0, Anim::From(at), 1.0);
+            assert!(dst == src);
+        }
+        // (and what it replaced: at the start its top rim is out of the picture)
+        let mut dst = vec![0u8; src.len()];
+        still_apply(&src, &mut dst, w, h, 0.0, 1.0, Anim::Drop, 1.0);
+        let top_row_full = (0..w).all(|x| dst[(x * 4 + 3) as usize] > 0);
+        // (the upper third: its bottom rim, moved up by 40 of 80, is just above the middle)
+        let any_full_row = (0..h / 3).any(|y| (0..w).all(|x| dst[((y * w + x) * 4 + 3) as usize] > 0));
+        assert!(!top_row_full && !any_full_row);
+    }
     // cargo test --release still_frame -- --nocapture: an animation frame of a Settings-sized menu
     #[test]
     fn still_frame() {
@@ -4085,6 +4257,13 @@ mod curve_test {
         assert!(t.moving());
         std::thread::sleep(std::time::Duration::from_millis(70));
         assert!(!t.moving() && t.now() == 10.0);
+        // (asked about the same moment, where it is and whether it's moving agree)
+        let when = std::time::Instant::now() - std::time::Duration::from_millis(60);
+        assert!(t.moving_at(when) && t.now_at(when) < 10.0);
+        // (turned round, it sets off from where it was at that moment)
+        let was = t.now_at(when);
+        t.go_at(0.0, 0.05, super::STANDARD, when);
+        assert!(t.now_at(when) == was);
     }
 }
 
@@ -4617,12 +4796,13 @@ mod motion_test {
 /// private plane 16 each, drawn here the size and place the font's own logos are (a box `px`
 /// square, a fifth of it under the line).
 pub const LOGO_EXHERBO: char = '\u{10fe00}';
+pub const LOGO_MODOS: char = '\u{10fe01}';
 
 /// one of the shell's own logos at `px`, as the font would give it: how it sits, and its
 /// coverage (a byte a pixel)
 fn own_logo(ch: char, px: f32) -> Option<(Metrics, Vec<u8>)> {
     use tiny_skia::{BlendMode, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
-    if ch != LOGO_EXHERBO { return None; }
+    if ch != LOGO_EXHERBO && ch != LOGO_MODOS { return None; }
     let n = px.round().max(4.0) as u32;
     let mut pm = Pixmap::new(n, n)?;
     let t = Transform::from_scale(n as f32 / 100.0, n as f32 / 100.0);
@@ -4630,6 +4810,21 @@ fn own_logo(ch: char, px: f32) -> Option<(Metrics, Vec<u8>)> {
     let mut cut = Paint::default(); cut.set_color(Color::WHITE); cut.anti_alias = true; cut.blend_mode = BlendMode::DestinationOut;
     let oval = |cx: f32, cy: f32, rx: f32, ry: f32| Rect::from_ltrb(cx - rx, cy - ry, cx + rx, cy + ry).and_then(PathBuilder::from_oval);
     let shape = |pts: &[(f32, f32)]| { let mut b = PathBuilder::new(); b.move_to(pts[0].0, pts[0].1); for q in &pts[1..] { b.line_to(q.0, q.1); } b.close(); b.finish() };
+    if ch == LOGO_MODOS {
+        // modOS's M in a hexagon with its corners open (logos/os/modos.svg's lines, a little
+        // stouter: at a bar's size they'd be hairs)
+        let t = Transform::from_scale(n as f32 / 1226.0, n as f32 / 1226.0).pre_translate(-155.0, -154.0);
+        let line = tiny_skia::Stroke { width: 118.0, ..Default::default() };
+        for l in [&[(598.0f32, 316.0f32), (768.0, 217.0), (938.0, 316.0)], &[(1236.0, 640.0), (1236.0, 490.0), (1106.0, 414.0)], &[(1236.0, 894.0), (1236.0, 1044.0), (1106.0, 1120.0)],
+            &[(598.0, 1218.0), (768.0, 1317.0), (938.0, 1218.0)], &[(430.0, 1120.0), (300.0, 1044.0), (300.0, 894.0)], &[(300.0, 640.0), (300.0, 490.0), (430.0, 414.0)]] {
+            let mut b = PathBuilder::new(); b.move_to(l[0].0, l[0].1); for q in &l[1..] { b.line_to(q.0, q.1); }
+            if let Some(p) = b.finish() { pm.stroke_path(&p, &ink, &line, t, None); }
+        }
+        if let Some(p) = shape(&[(472.0, 604.0), (640.0, 508.0), (768.0, 740.0), (896.0, 508.0), (1064.0, 604.0), (1064.0, 938.0), (914.0, 1024.0), (914.0, 738.0), (768.0, 1000.0), (622.0, 738.0), (622.0, 1024.0), (472.0, 938.0)]) {
+            pm.fill_path(&p, &ink, FillRule::Winding, t, None);
+        }
+        return Some(as_glyph(px, n, &pm));
+    }
     // Exherbo's zebrapig, head on: a pig's head with a zebra's stripes
     let mut lay = |path: Option<tiny_skia::Path>, paint: &Paint| { if let Some(p) = path { pm.fill_path(&p, paint, FillRule::Winding, t, None); } };
     // the ears, then the head over them
@@ -4649,29 +4844,33 @@ fn own_logo(ch: char, px: f32) -> Option<(Metrics, Vec<u8>)> {
     lay(oval(50.0, 70.0, 19.0, 13.5), &cut);
     lay(oval(50.0, 70.0, 14.5, 9.5), &ink);
     for k in [1.0f32, -1.0] { lay(oval(50.0 + k * 6.0, 70.0, 3.0, 4.0), &cut); }
+    Some(as_glyph(px, n, &pm))
+}
+/// a drawing as the font would give it: a box `px` square, a fifth of it under the line
+fn as_glyph(px: f32, n: u32, pm: &tiny_skia::Pixmap) -> (Metrics, Vec<u8>) {
     let cover: Vec<u8> = pm.data().chunks_exact(4).map(|c| c[3]).collect();
     let low = -(px * 0.2).round();
-    Some((Metrics { xmin: 0, ymin: low as i32, width: n as usize, height: n as usize, advance_width: px, advance_height: 0.0,
-        bounds: fontdue::OutlineBounds { xmin: 0.0, ymin: low, width: n as f32, height: n as f32 } }, cover))
+    (Metrics { xmin: 0, ymin: low as i32, width: n as usize, height: n as usize, advance_width: px, advance_height: 0.0,
+        bounds: fontdue::OutlineBounds { xmin: 0.0, ymin: low, width: n as f32, height: n as f32 } }, cover)
 }
 
 #[cfg(test)]
 mod own_logo_test {
     /// MONO_LOGO_OUT=dir: the logo written there as PNGs at a few sizes, to look at
     #[test]
-    fn the_exherbo_logo_is_drawn_like_a_font_logo() {
-        for px in [14.0f32, 24.0, 28.0, 64.0, 200.0] {
-            let (m, cover) = super::own_logo(super::LOGO_EXHERBO, px).expect("drawn");
+    fn its_own_logos_are_drawn_like_a_font_logo() {
+        for (logo, name) in [(super::LOGO_EXHERBO, "exherbo"), (super::LOGO_MODOS, "modos")] { for px in [14.0f32, 24.0, 28.0, 64.0, 200.0] {
+            let (m, cover) = super::own_logo(logo, px).expect("drawn");
             assert_eq!((m.width, m.height), (px.round() as usize, px.round() as usize));
             assert_eq!(cover.len(), m.width * m.height);
             let inked = cover.iter().filter(|&&c| c > 128).count() as f32 / cover.len() as f32;
-            assert!((0.3..0.7).contains(&inked), "{px}: {inked}");
+            assert!((0.2..0.7).contains(&inked), "{px}: {inked}");
             if let Some(dir) = std::env::var_os("MONO_LOGO_OUT") {
                 let mut pm = tiny_skia::Pixmap::new(m.width as u32, m.height as u32).unwrap();
                 for (i, c) in cover.iter().enumerate() { pm.data_mut()[i * 4..i * 4 + 4].copy_from_slice(&[*c, *c, *c, 255]); }
-                pm.save_png(std::path::Path::new(&dir).join(format!("exherbo-{px}.png"))).unwrap();
+                pm.save_png(std::path::Path::new(&dir).join(format!("{name}-{px}.png"))).unwrap();
             }
-        }
+        } }
         assert!(super::own_logo('\u{f30d}', 24.0).is_none());
     }
 }
@@ -4725,6 +4924,30 @@ pub fn scratch_idle() {
 #[cfg(test)]
 mod spare_font_test {
     use super::*;
+    /// one asked for many letters reads their font once, and says the same font for all of them
+    #[test]
+    fn a_word_takes_one_font() {
+        let (found, fonts) = find_spares(&['→', 'Н', 'а', 'с', 'т', 'р', 'о', 'й', 'к', 'и'], &[], &[]);
+        if fonts.is_empty() { return; }
+        assert_eq!(found.len(), 10);
+        let word: std::collections::HashSet<_> = found.iter().filter(|f| f.0.is_alphabetic()).map(|f| f.1.clone()).collect();
+        assert_eq!(word.len(), 1, "{found:?}");
+    }
+    /// the ring round a picked tile leaves the tile there, under Fluid's bubbles too
+    #[test]
+    fn a_ring_keeps_what_it_goes_round() {
+        BUBBLY.with(|b| b.set(true));
+        let mut p = tiny_skia::Pixmap::new(400, 300).unwrap();
+        p.fill(Color::from_rgba8(10, 20, 30, 255));
+        let mut pm = p.as_mut();
+        Painter::pill_plain(&mut pm, 160.0, 120.0, 40.0, 30.0, 0.0, Color::WHITE);
+        Painter::outlined(&mut pm, 100.0, 80.0, 160.0, 120.0, 14.0, Color::TRANSPARENT, 2.0, Color::from_rgba8(200, 0, 0, 255));
+        BUBBLY.with(|b| b.set(false));
+        assert_eq!(p.pixel(180, 135).unwrap().red(), 255, "what's inside");
+        assert_eq!((p.pixel(130, 100).unwrap().red(), p.pixel(130, 100).unwrap().alpha()), (10, 255), "the tile");
+        assert_eq!(p.pixel(20, 20).unwrap().green(), 20);
+        assert!((90..115).any(|x| p.pixel(x, 140).unwrap().red() > 120), "the ring itself");
+    }
     /// a letter read on its own comes out as the text fonts' reader draws it: the same box, the
     /// same step, and a picture a dot's shade apart at most here and there
     #[test]

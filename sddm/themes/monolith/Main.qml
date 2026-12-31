@@ -111,9 +111,9 @@ Rectangle {
     readonly property string greeting: cfg("greeting", "")
     // the date as Settings has it: written out (each design's own way of that), short, or in numbers
     readonly property string dateStyle: cfg("datestyle", "long")
-    function dateText(d, long) {
+    function dateText(d, full) {
         const l = Qt.locale(cfg("locale", ""));
-        return dateStyle === "numbers" ? d.toLocaleDateString(l, Locale.ShortFormat) : d.toLocaleDateString(l, dateStyle === "short" ? "ddd d MMM" : long);
+        return dateStyle === "numbers" ? d.toLocaleDateString(l, Locale.ShortFormat) : d.toLocaleDateString(l, dateStyle === "short" ? "ddd d MMM" : full);
     }
     // what stands for a typed character: dots, stars, squares, or nothing at all (not even how many)
     readonly property string dotKind: { const v = cfg("dots", "dots"); return ["dots", "stars", "squares", "none"].indexOf(v) !== -1 ? v : "dots"; }

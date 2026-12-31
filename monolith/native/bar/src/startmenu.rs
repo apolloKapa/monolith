@@ -193,8 +193,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let tx = fx + 14.0 + 20.0 + 12.0;
     // (what's typed arrives letter by letter, the caret gliding after it: typed.rs)
     let tid = crate::draw::mid("typed-start", 0);
-    let shown = crate::typed::fit_end(p, v.query, 16.0 * s, (fx + fw - 16.0 - tx) * s);
-    let end = p.typed(&mut pm, tid, &shown, tx * s, mid * s, 16.0 * s, text, 0);
+    let end = p.typed_in(&mut pm, tid, v.query, tx * s, mid * s, 16.0 * s, (fx + fw - 16.0 - tx) * s, text, 0, false);
     let ha = crate::typed::hint(tid, v.query.is_empty());
     if ha > 0.01 { p.text(&mut pm, "Search apps   ·   > run   ·   : emoji   ·   / files", tx * s, mid * s, 16.0 * s, crate::typed::faded(sub, ha), false); }
     Painter::pill(&mut pm, end, (mid - 10.0) * s, 2.0 * s, 20.0 * s, s, text);

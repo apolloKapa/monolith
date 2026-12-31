@@ -16,14 +16,14 @@ pub const MODS: &[(&str, &str, &str)] = &[("cc", "Control center", "page_info"),
     ("tray", "Tray", "apps"), ("stats", "System stats", "memory"), ("notifications", "Notifications", "notifications"), ("network", "Network", "wifi"), ("sound", "Sound", "volume_up"), ("mic", "Microphone", "mic"),
     ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("gaming", "Game mode", "sports_esports"), ("power", "Power", "power_settings_new"),
     ("updates", "Monolith updates", "upgrade"), ("bluetooth", "Bluetooth", "bluetooth"), ("visualizer", "Visualizer", "graphic_eq"), ("nightlight", "Night light", "nightlight"),
-    ("awake", "Stay awake", "coffee"), ("osk", "Virtual keyboard", "keyboard_hide"), ("convert", "Convert", "swap_horiz"), ("download", "Download", "download"), ("shuffle", "Shuffle wallpaper", "shuffle"), ("about", "About this computer", "info"), ("start", "Start menu", "grid_view"), ("taskbar", "Taskbar apps", "apps")];
+    ("awake", "Stay awake", "coffee"), ("osk", "Virtual keyboard", "keyboard_hide"), ("convert", "Convert", "swap_horiz"), ("download", "Download", "download"), ("shuffle", "Shuffle wallpaper", "shuffle"), ("bongocat", "Bongo cat", "bongocat"), ("about", "About this computer", "info"), ("start", "Start menu", "grid_view"), ("taskbar", "Taskbar apps", "apps")];
 
 const ZONES: [&str; 8] = ["outLeft", "left", "leftMid", "center", "midRight", "right", "outRight", "free"];
 
 /// the modules with settings of their own: (id, name, icon)
 const TABS: &[(&str, &str, &str)] = &[("clock", "Clock", "schedule"), ("workspaces", "Workspaces", "view_week"), ("visualizer", "Visualiser", "graphic_eq"), ("stats", "System stats", "memory"),
     ("media", "Now playing", "music_note"), ("sound", "Sound", "volume_up"), ("mic", "Microphone", "mic"), ("weather", "Weather", "partly_cloudy_day"), ("title", "Window title", "title"),
-    ("notifications", "Notifications", "notifications"), ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("network", "Network", "wifi"), ("bluetooth", "Bluetooth", "bluetooth"), ("awake", "Stay awake", "coffee"), ("power", "Power button", "power_settings_new"), ("tray", "Tray", "apps")];
+    ("notifications", "Notifications", "notifications"), ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("network", "Network", "wifi"), ("bluetooth", "Bluetooth", "bluetooth"), ("awake", "Stay awake", "coffee"), ("power", "Power button", "power_settings_new"), ("tray", "Tray", "apps"), ("bongocat", "Bongo cat", "bongocat")];
 
 pub(crate) fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
@@ -139,6 +139,9 @@ pub fn rows() -> Vec<&'static Row> {
     static LOOK3: &[(Lit, &str)] = &[(Lit::S("classic"), "Classic"), (Lit::S("segments"), "Segments"), (Lit::S("record"), "Vinyl")];
     static TEXT4: &[(Lit, &str)] = &[(Lit::S("title"), "Title"), (Lit::S("artist"), "Artist"), (Lit::S("both"), "Both"), (Lit::S("none"), "None")];
     static TITLE3: &[(Lit, &str)] = &[(Lit::S("title"), "Title"), (Lit::S("app"), "App name"), (Lit::S("both"), "Both")];
+    static CAT5: &[(Lit, &str)] = &[(Lit::S("mouse"), "Follows the mouse"), (Lit::S("keyboard"), "Full keyboard"), (Lit::S("4k"), "4 keys"), (Lit::S("7k"), "7 keys"), (Lit::S("own"), "Monolith's own")];
+    static FUR6: &[(Lit, &str)] = &[(Lit::S("white"), "White"), (Lit::S("black"), "Black"), (Lit::S("ginger"), "Ginger"), (Lit::S("grey"), "Grey"), (Lit::S("accent"), "Accent"), (Lit::S("text"), "Like the text")];
+    static FRONT3: &[(Lit, &str)] = &[(Lit::S("keyboard"), "A keyboard"), (Lit::S("drums"), "Drums"), (Lit::S("none"), "Nothing")];
     static MENU2: &[(Lit, &str)] = &[(Lit::S("canal"), "Canal"), (Lit::S("classic"), "Classic")];
     static ICON3: &[(Lit, &str)] = &[(Lit::S("generic"), "Window"), (Lit::S("app"), "App's icon"), (Lit::S("none"), "None")];
     static BAT4: &[(Lit, &str)] = &[(Lit::S("icon"), "Icon"), (Lit::S("cell"), "Battery"), (Lit::S("ring"), "Ring"), (Lit::S("text"), "Number only")];
@@ -262,6 +265,18 @@ pub fn rows() -> Vec<&'static Row> {
             put(Some(toggle("bar.bt.count", true, "tag", "Connected devices", "How many, beside the icon")));
             put(Some(toggle("bar.bt.hideOff", false, "visibility_off", "Hide when Bluetooth is off", "")));
             put(have("bar.net.dropdown"));
+        }
+        "bongocat" => {
+            put(Some(bare("modpreview:bongocat")));
+            if !zones(&v).iter().flatten().any(|m| kind_of(m) == "bongocat") { put(Some(bare("note:The cat isn't on the bar now: drag Bongo cat onto it above"))); }
+            if crate::cat::deaf() { put(Some(bare("note:Not allowed to hear the keys on this desktop: add yourself to the group \"input\" (sudo usermod -aG input $USER), then log out and in. On Bedrock it works as it is"))); }
+            put(Some(choice("bar.cat.kind", crate::cat::BAR_KIND, "bongocat", "Which cat", "It taps as you type. It's told that a key was pressed, not which one, and nothing is kept. The cat is StrayRogue's", CAT5)));
+            // (Monolith's own can be dressed up)
+            if crate::cat::kind().is_none() {
+                put(Some(choice("bar.cat.fur", "white", "palette", "Its fur", "", FUR6)));
+                put(Some(choice("bar.cat.front", "keyboard", "keyboard", "In front of it", "", FRONT3)));
+                put(Some(toggle("bar.cat.sleeps", true, "bedtime", "Falls asleep", "After a minute without a key")));
+            }
         }
         "awake" => {
             // (the same switch as Lock & login's: looked for where the cup is, #71)

@@ -23,6 +23,9 @@ fn mount(at: &str) -> Option<(String, bool)> { MOUNTS.lock().ok()?.iter().rev().
 thread_local! {
     /// the clipboard entry just copied, and when
     static COPIED: std::cell::Cell<Option<(usize, std::time::Instant)>> = const { std::cell::Cell::new(None) };
+    /// the month's public holidays (of which country and language, from which day)
+    #[allow(clippy::type_complexity)]
+    static HOLIDAYS: std::cell::RefCell<Option<((String, i64), std::collections::HashSet<i64>)>> = const { std::cell::RefCell::new(None) };
     /// the month's events (what said so, how many each day has)
     #[allow(clippy::type_complexity)]
     static EVENTS: std::cell::RefCell<Option<((u64, i64), std::collections::HashMap<i64, usize>)>> = const { std::cell::RefCell::new(None) };
@@ -44,7 +47,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, v: &View, at: Box4, s: f32, hit
 // ── small parts ──
 
 /// how round a card is (px)
-fn round(w: f32, h: f32, s: f32) -> f32 { crate::draw::capped(crate::draw::theme_corner(h, 8.0) * s, || crate::draw::corner_now(18.0 * s, w * s, h * s)) }
+fn round(w: f32, h: f32, s: f32) -> f32 { crate::draw::capped(card_r(w, h) * s, || crate::draw::corner_now(18.0 * s, w * s, h * s)) }
 /// a card's wash: from one corner to the other
 fn wash(pm: &mut PixmapMut, (x, y, w, h): Box4, s: f32, c0: Color, c1: Color) {
     let r = round(w, h, s);
@@ -62,8 +65,13 @@ fn washed(pm: &mut PixmapMut, (x, y, w, h): Box4, s: f32, r: f32, c0: Color, c1:
     paint.shader = sh;
     pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
 }
+/// how round a smaller box on a card is, in proportion as well: never rounder than its card (its
+/// words stood outside it at high Roundness)
+fn inner_r(h: f32) -> f32 { crate::draw::theme_corner(h, 4.0).min(crate::draw::held_corner(11.0, h * 0.2)) }
+/// how much further in a card's content goes only once Roundness is turned up
+fn more_in(w: f32, h: f32, base: f32) -> f32 { if crate::draw::turned_up() { into(w, h, base) } else { 0.0 } }
 /// a smaller box on a card
-fn inner(pm: &mut PixmapMut, (x, y, w, h): Box4, s: f32, k: &Ink) { crate::draw::capped(crate::draw::theme_corner(h, 4.0) * s, || edged(pm, x, y, w, h, 11.0, s, alpha(k.high, 0.75), k.line)); }
+fn inner(pm: &mut PixmapMut, (x, y, w, h): Box4, s: f32, k: &Ink) { crate::draw::capped(inner_r(h) * s, || edged(pm, x, y, w, h, 11.0, s, alpha(k.high, 0.75), k.line)); }
 /// a line of text that fits (smaller first, then cut); how wide it came out
 #[allow(clippy::too_many_arguments)]
 fn say(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, mid: f32, px: f32, wt: u8, room: f32, col: Color, s: f32) -> f32 {
@@ -229,7 +237,7 @@ fn weather_tall(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box
         return;
     };
     wash(pm, (x, y, w, h), s, alpha(k.accent, 0.20), alpha(k.accent, 0.0));
-    let e = (crate::draw::pad_in(18.0, w, h, 14.0) - 14.0).min(10.0);
+    let e = into(w, h, 14.0);
     let (ix, iw) = (x + 14.0 + e, w - 28.0 - 2.0 * e);
     art::sky((x + w * 0.42, y + 6.0 + e * 0.5, w * 0.58 - 10.0 - e, 84.0), n.code, n.day, k.accent, k.text);
     say(p, pm, &format!("{}°", n.temp.round()), ix, y + 42.0 + e * 0.5, 38.0, 5, x + w * 0.42 - ix, k.text, s);
@@ -271,9 +279,11 @@ fn weather_tall(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box
 #[allow(clippy::too_many_arguments)]
 fn sound_box(p: &mut Painter, pm: &mut PixmapMut, (x, y, w, h): Box4, has: bool, playing: bool, s: f32, k: &Ink) {
     inner(pm, (x, y, w, h), s, k);
-    title(p, pm, "graphic_eq", "Sound", x + 11.0, y + 17.0, w * 0.5, s, k);
-    say_end(p, pm, crate::i18n::tr(if playing { "Playing" } else if has { "Paused" } else { "Quiet" }), x + w - 12.0, y + 17.0, 10.0, 0, w * 0.4, k.sub, s);
-    art::capsules((x + 12.0, y + 32.0, w - 24.0, h - 44.0), 36, playing, k.accent);
+    let g = crate::draw::clear_of(inner_r(h), 11.0) - 11.0;
+    let ty = y + 17.0 + 0.5 * g;
+    title(p, pm, "graphic_eq", "Sound", x + 11.0 + g, ty, w * 0.5, s, k);
+    say_end(p, pm, crate::i18n::tr(if playing { "Playing" } else if has { "Paused" } else { "Quiet" }), x + w - 12.0 - g, ty, 10.0, 0, w * 0.4, k.sub, s);
+    art::capsules((x + 12.0 + g, y + 32.0 + 0.5 * g, w - 24.0 - 2.0 * g, h - 44.0 - g), 36, playing, k.accent);
 }
 
 /// you, the date and how long the PC's been on; settings, power and close at the end. Power puts
@@ -281,7 +291,7 @@ fn sound_box(p: &mut Painter, pm: &mut PixmapMut, (x, y, w, h): Box4, has: bool,
 #[allow(clippy::too_many_arguments)]
 fn you(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s: f32, mo: &mut crate::draw::Motion, k: &Ink, hits: &mut Hits) {
     panel(pm, x, y, w, h, s, k);
-    let e = (crate::draw::pad_in(18.0, w, h, 12.0) - 12.0).min(12.0);
+    let e = into(w, h, 12.0);
     let d = 40.0;
     face(p, pm, v, x + 12.0 + e, y + 12.0, d, s, k);
     hits.push((x + 12.0 + e, y + 12.0, d, d, Hit::Avatar));
@@ -355,7 +365,7 @@ fn song_card(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, 
     panel(pm, x, y, w, h, s, k);
     let m = v.data.media.as_ref();
     let (has, playing) = (m.is_some(), m.is_some_and(|m| m.0));
-    let e = (crate::draw::pad_in(18.0, w, h, 14.0) - 14.0).min(10.0);
+    let e = into(w, h, 14.0);
     let (ix, iw) = (x + 14.0 + e, w - 28.0 - 2.0 * e);
     let cv = 172.0;
     let cy = y + 14.0 + e;
@@ -413,9 +423,12 @@ fn sung(p: &mut Painter, pm: &mut PixmapMut, v: &View, (ix, ly, iw, words_h): Bo
     inner(pm, (ix, ly, iw, words_h), s, k);
     let t = told(|t| t.clone());
     let dim = if playing { 1.0 } else { 0.55 };
-    Painter::pill_plain(pm, (ix + 1.0) * s, (ly + 14.0) * s, 3.0 * s, (words_h - 28.0) * s, 1.5 * s, alpha(k.accent, dim));
+    // (the line at its left stands inside the corners, however round they are, the words after it)
+    let c = inner_r(words_h);
+    let g = (crate::draw::curve_in(c, words_h / 2.0, 14.0) - 0.5).max(0.0);
+    Painter::pill_plain(pm, (ix + 1.0 + g) * s, (ly + 14.0) * s, 3.0 * s, (words_h - 28.0) * s, 1.5 * s, alpha(k.accent, dim));
     let can = has && t.words == Words::Timed;
-    let mut end = ix + iw - 14.0;
+    let mut end = ix + iw - 14.0 - g;
     if can {
         // (the translation on or off: the language's letters)
         let lang = if t.lang.is_empty() { "—".to_string() } else { t.lang.split(['-', '_']).next().unwrap_or(&t.lang).to_uppercase() };
@@ -427,7 +440,7 @@ fn sung(p: &mut Painter, pm: &mut PixmapMut, v: &View, (ix, ly, iw, words_h): Bo
         hits.push((end - lw - 3.0, ly + words_h / 2.0 - 17.0, lw + 6.0, 34.0, Hit::Translate));
         end -= lw + 14.0;
     }
-    let (lx, lr) = (ix + 17.0, end - ix - 17.0);
+    let (lx, lr) = (ix + 17.0 + g, end - ix - 17.0 - g);
     let quiet = |w: Words| match w { Words::Looking => "Looking for lyrics…", Words::Off => "No lyrics: internet lookups are off", Words::Plain => "These lyrics have no times: they're on the Media page", _ => "No lyrics found for this song" };
     match (has, t.words) {
         (false, _) => { say(p, pm, "The words show here as they're sung", lx, ly + words_h / 2.0, 12.5, 0, lr, k.sub, s); }
@@ -452,7 +465,7 @@ fn weather(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s:
         return;
     };
     wash(pm, (x, y, w, h), s, alpha(k.accent, 0.20), alpha(k.accent, 0.0));
-    let e = (crate::draw::pad_in(18.0, w, h, 14.0) - 14.0).min(10.0);
+    let e = into(w, h, 14.0);
     let (ix, iw) = (x + 14.0 + e, w - 28.0 - 2.0 * e);
     let mut ty = y + if named { 34.0 } else { 10.0 + e * 0.5 };
     // (the sky at the right, off the words)
@@ -554,12 +567,22 @@ fn events(from: i64) -> std::collections::HashMap<i64, usize> {
     })
 }
 
-/// the month, its weeks' numbers, a dot for each thing on a day
+/// which of these days are public holidays (#124: the Overview's month left them out)
+fn holidays(from: i64) -> std::collections::HashSet<i64> {
+    let key = (crate::holidays::stamp(), from);
+    HOLIDAYS.with(|h| {
+        let mut h = h.borrow_mut();
+        if h.as_ref().is_none_or(|h| h.0 != key) { *h = Some((key, crate::holidays::days(from, from + 41).into_keys().collect())); }
+        h.as_ref().map(|h| h.1.clone()).unwrap_or_default()
+    })
+}
+
+/// the month, its weeks' numbers, a dot for each thing on a day, public holidays in their own colour
 #[allow(clippy::too_many_arguments)]
 fn month(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s: f32, mo: &mut crate::draw::Motion, k: &Ink, hits: &mut Hits) {
     use crate::ics::{civil, day_of, iso_week, month_len, weekday};
     panel(pm, x, y, w, h, s, k);
-    let e = (crate::draw::pad_in(18.0, w, h, 14.0) - 14.0).min(10.0);
+    let e = into(w, h, 14.0);
     let (ix, iw) = (x + 14.0 + e, w - 28.0 - 2.0 * e);
     title(p, pm, "calendar_month", "Calendar", ix, y + 21.0, iw * 0.6, s, k);
     let tm = crate::wellpage::local_day(0);
@@ -568,6 +591,7 @@ fn month(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s: f
     let from = first - weekday(first) as i64;
     let weeks = ((first - from + len as i64) as f32 / 7.0).ceil() as usize;
     let on = events(from);
+    let (off, hink) = (holidays(from), crate::holidays::ink(&p.colors));
     let hk = mo.to(id("hbcal", 0), (v.hover == Some(Hit::Calendar)) as u8 as f32, 150.0, OUT_CUBIC);
     glyph(p, pm, "open_in_full", ix + iw - 8.0, y + 21.0, 14.0, lerp(k.sub, k.text, hk), s);
     let wk = 30.0;
@@ -588,8 +612,15 @@ fn month(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s: f
             if mine { count += n; }
             if day == today { crate::draw::capped(crate::draw::theme_corner(ch, 2.0) * s, || { Painter::pill(pm, (bx + 2.0) * s, ry * s, cw * s, ch * s, 8.0 * s, alpha(k.accent, 0.16)); Painter::edge_only(pm, (bx + 2.0) * s, ry * s, cw * s, ch * s, 8.0 * s, 1.6 * s, k.accent); }); }
             else if mine { crate::draw::capped(crate::draw::theme_corner(ch, 2.0) * s, || Painter::pill(pm, (bx + 2.0) * s, ry * s, cw * s, ch * s, 8.0 * s, alpha(k.high, 0.6))); }
-            let ink = if day == today { k.accent } else if mine { k.text } else { alpha(k.sub, 0.5) };
-            centered(p, pm, &dd.to_string(), bx + col / 2.0, ry + ch / 2.0 - if n > 0 { 2.0 } else { 0.0 }, 12.0, ink, if day == today { 5 } else { 0 }, s);
+            // (a holiday: its colour round the day and in its number, as the big calendar has it; another
+            // month's dimmer. Today keeps its own colours inside that ring)
+            let hol = off.contains(&day);
+            if hol {
+                let (a, o) = (if mine { 0.8 } else { 0.4 }, if day == today { 3.0 } else { 0.0 });
+                crate::draw::capped(crate::draw::theme_corner(ch, 2.0) * s, || Painter::edge_only(pm, (bx + 2.0 + o) * s, (ry + o) * s, (cw - 2.0 * o) * s, (ch - 2.0 * o) * s, (8.0 - o) * s, 1.5 * s, alpha(hink, a)));
+            }
+            let ink = if day == today { k.accent } else if hol { alpha(hink, if mine { 1.0 } else { 0.6 }) } else if mine { k.text } else { alpha(k.sub, 0.5) };
+            centered(p, pm, &dd.to_string(), bx + col / 2.0, ry + ch / 2.0 - if n > 0 { 2.0 } else { 0.0 }, 12.0, ink, if day == today || hol { 5 } else { 0 }, s);
             for i in 0..n.min(3) { Painter::pill_plain(pm, (bx + col / 2.0 - (n.min(3) as f32 * 5.0 - 2.0) / 2.0 + i as f32 * 5.0) * s, (ry + ch - 7.0) * s, 3.0 * s, 3.0 * s, 1.5 * s, if mine { k.accent } else { k.sub }); }
         }
     }
@@ -609,7 +640,7 @@ fn month(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s: f
 #[allow(clippy::too_many_arguments)]
 fn clipboard(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s: f32, mo: &mut crate::draw::Motion, k: &Ink, hits: &mut Hits) {
     panel(pm, x, y, w, h, s, k);
-    let e = (crate::draw::pad_in(18.0, w, h, 14.0) - 14.0).min(10.0);
+    let e = into(w, h, 14.0);
     let (ix, iw) = (x + 14.0 + e, w - 28.0 - 2.0 * e);
     title(p, pm, "content_paste", "Clipboard", ix, y + 21.0, iw * 0.6, s, k);
     let all = crate::i18n::tr("Show all").to_string();
@@ -770,7 +801,7 @@ fn minute(v: &View, i: usize) -> Vec<f32> { v.extra.stats.map(|t| t.hist[i].iter
 /// this computer: its CPU and memory as two pillars, what it is, the last minute, two of its disks
 fn this_pc(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s: f32, k: &Ink) {
     panel(pm, x, y, w, h, s, k);
-    let e = (crate::draw::pad_in(18.0, w, h, 14.0) - 14.0).min(8.0);
+    let e = into(w, h, 14.0).min(8.0);
     let (ix, iw) = (x + 14.0 + e, w - 28.0 - 2.0 * e);
     title(p, pm, "computer", "This PC", ix, y + 21.0, iw * 0.6, s, k);
     let up = up(v);
@@ -810,6 +841,9 @@ fn this_pc(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s:
 /// a disk: where it is, its filesystem, how full
 fn disk(p: &mut Painter, pm: &mut PixmapMut, (at, size, used): &(String, u64, u64), (x, y, w, h): Box4, s: f32, k: &Ink) {
     inner(pm, (x, y, w, h), s, k);
+    // (its words and its bar clear of its corners)
+    let g = crate::draw::clear_of(inner_r(h), 10.0) - 10.0;
+    let (x, w) = (x + g, w - 2.0 * g);
     let f = *used as f32 / (*size).max(1) as f32;
     let (a, m, b) = (y + h * 0.26, y + h * 0.53, y + h * 0.79);
     let amount = format!("{} / {} · {}", bytes(*used), bytes(*size), pct(f));
@@ -884,7 +918,7 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s:
     let (dy, dh) = (y + top_h + GAP, h - top_h - GAP);
     let dw = 662.0;
     panel(pm, x, dy, dw, dh, s, k);
-    title(p, pm, "hard_drive", "Disks", x + 14.0, dy + 21.0, dw * 0.5, s, k);
+    title(p, pm, "hard_drive", "Disks", x + 14.0 + more_in(dw, dh, 14.0), dy + 21.0, dw * 0.5, s, k);
     let l = v.extra.disks;
     let c = l.len().max(1) as f32;
     let row = ((dh - 38.0 - 12.0 - 7.0 * (c - 1.0)) / c).min(56.0);
@@ -894,7 +928,8 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, s:
     let nx = x + dw + GAP;
     let nw = w - dw - GAP;
     panel(pm, nx, dy, nw, dh, s, k);
-    let (ix, iw) = (nx + 14.0, nw - 28.0);
+    let e = more_in(nw, dh, 14.0);
+    let (ix, iw) = (nx + 14.0 + e, nw - 28.0 - 2.0 * e);
     title(p, pm, "language", "Internet", ix, dy + 21.0, iw * 0.6, s, k);
     let every = crate::i18n::tr("every 3 s").to_string();
     let ew = chip_w(p, &every, s);
@@ -1037,7 +1072,7 @@ fn song_page(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, 
     if has { wash(pm, (x, y, w, top_h), s, alpha(tone, 0.34), alpha(tone, 0.03)); }
     let mut clock = v.motion.borrow_mut();
     let mo = &mut *clock;
-    let e = (crate::draw::pad_in(18.0, w, top_h, 16.0) - 16.0).min(10.0);
+    let e = into(w, top_h, 16.0);
     let cv = 118.0;
     art::sleeve(x + 18.0 + e, y + (top_h - cv) / 2.0, cv, &m.media.title, playing, k.control, k.text, k.accent);
     let tx = x + 18.0 + e + cv * 1.47 + 20.0;
@@ -1310,7 +1345,7 @@ fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, 
         let cx = x + i as f32 * (cw + GAP);
         panel(pm, cx, cy, cw, 88.0, s, k);
         glow(pm, (cx, cy, cw, 88.0), s, k.accent);
-        let e = crate::draw::pad_in(18.0, cw, 88.0, 14.0).min(24.0);
+        let e = 14.0 + into(cw, 88.0, 14.0);
         say(p, pm, label, cx + e, cy + 50.0, 12.0, 0, cw - 2.0 * e, k.quiet, s);
         say(p, pm, &big, cx + e, cy + 25.0, 23.0, 5, cw - 2.0 * e, k.text, s);
         say(p, pm, &small, cx + e, cy + 70.0, 10.5, 0, cw - 2.0 * e, k.sub, s);
@@ -1334,7 +1369,7 @@ fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, v: &View, (x, y, w, h): Box4, 
     let mut apps: Vec<(String, u64)> = sum.into_iter().filter(|t| t.1 > 0).collect();
     apps.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     // (as the page had them before: a line an app, its share as a bar)
-    let e = crate::draw::pad_in(18.0, w, ah, 18.0);
+    let e = 18.0 + into(w, ah, 18.0);
     say(p, pm, &format!("{} {}", apps.len(), crate::i18n::tr(if apps.len() == 1 { "app" } else { "apps" })), x + e, ay + e, 12.0, 0, w * 0.5, k.sub, s);
     if apps.is_empty() { say(p, pm, if week { "Nothing tracked this week" } else { "Nothing tracked on this day" }, x + e, ay + e + 32.0, 13.0, 0, w - 2.0 * e, k.sub, s); return; }
     let name = |t: &str| names.iter().find(|(k, _)| k.eq_ignore_ascii_case(&crate::appmatch::home(t))).map(|(_, n)| n.clone()).unwrap_or_else(|| pretty_id(t));
@@ -1362,10 +1397,11 @@ const SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 fn one_day(p: &mut Painter, pm: &mut PixmapMut, d: &serde_json::Value, (back, all, peak): (i64, u64, Option<usize>), hours: &[u64], (x, hy, w, hh): Box4, s: f32, k: &Ink) {
     use crate::wellpage::fmt;
     let hour = |h: usize| crate::clockfmt::hour(h as u32 % 24);
-    title(p, pm, "monitoring", "Hour by hour", x + 14.0, hy + 21.0, w * 0.4, s, k);
+    let e = more_in(w, hh, 14.0);
+    title(p, pm, "monitoring", "Hour by hour", x + 14.0 + e, hy + 21.0, w * 0.4, s, k);
     let used = hours.iter().filter(|t| **t > 0).count().max(1) as u64;
     let mean = crate::i18n::trf("average {}", &[&fmt(hours.iter().sum::<u64>() / used)]);
-    let mut ex = x + w - 14.0;
+    let mut ex = x + w - 14.0 - e;
     if all > 0 {
         let mw = chip_w(p, &mean, s);
         chip(p, pm, &mean, ex - mw, hy + 21.0, false, s, k);

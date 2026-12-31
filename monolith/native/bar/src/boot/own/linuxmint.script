@@ -1,0 +1,22 @@
+#: sky #0a1206 #14220b
+#: +glow 0 400 560 560 #86be43 0.25
+#: along ri,li,mi all 60,40,24 0.5,0.962 0.320,0.925 0.173,0.827 0.075,0.68 0.038,0.5 0.075,0.32 0.173,0.173 0.320,0.075 0.5,0.038 0.68,0.075 0.827,0.173 0.925,0.32 0.962,0.5 0.925,0.68 0.827,0.827 0.68,0.925 0.505,0.962 | 0.266,0.22 0.266,0.4 0.266,0.6 0.3,0.69 0.4,0.716 0.5,0.716 0.62,0.716 0.7,0.68 0.734,0.6 0.734,0.4 0.7,0.34 0.655,0.325 0.61,0.35 0.582,0.4 0.58,0.5 0.58,0.62 | 0.59,0.37 0.55,0.33 0.5,0.325 0.445,0.35 0.42,0.4 0.42,0.5 0.42,0.62
+#: pics leaf 32 126 126
+#: <g transform="rotate({0:348.75})"><path d="M0 0Q22-20 58 0Q22 20 0 0z" fill="#7cbb3c"/><path d="M4 0H46" stroke="#3c6618" stroke-width="2"/></g>
+#: glow tip 66 66 #dcffb0 0.85
+#: dots core #f4ffe2 6
+# A shoot of mint grows round into the ring, putting out leaves, then writes the letters
+fun Scene() { A.r = All("ri"); A.l = All("li"); A.m = All("mi"); A.leaf = All("leaf"); A.tip = One("tip"); A.core = One("core"); }
+fun Tip(n, q) { Way(n, q); on = (q > 0 && q < 1); At(A.tip, VX, VY, on); At(A.core, VX, VY, on); }
+fun Act() {
+  a = Io(G(0, 0.58)); b = Io(G(0.42, 0.42)); m = Io(G(0.76, 0.24));
+  for (i = 0; i < 16; i++) {
+    c = (i + 0.6) / 16.5; g = Back((a - c) / 0.16); fall = 0; if (E > 0) fall = Io(E * 1.5 - R[i] * 0.5);
+    an = 1.5708 + c * 6.2832; r = an - 0.75; if (i % 2) r = an + 0.75;
+    d = 171 + 14 * g; j = Math.Int(Wrap(r / 6.2832, 1) * 32 + 0.5) % 32;
+    At(A.leaf[j], Math.Cos(an) * d + fall * 90 * (R[i] - 0.3), 400 + Math.Sin(an) * d + fall * fall * 260, Cl(g) * (1 - fall));
+  }
+  if (E < 1) { Upto(A.r, 0, 0, a, 1, 1.5); Upto(A.l, 0, 0, b, 1, 1.5); Upto(A.m, 0, 0, m, 1, 1.5); }
+  Tip("ri", a); Tip("li", b); Tip("mi", m);
+  Done(1, 0.7);
+}

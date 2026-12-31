@@ -440,6 +440,7 @@ keep_before "$PROJECT_ROOT"
 # uploaded) there was no shell at all, an empty screen. An older shell already there stops it too: it
 # went on with new scripts around the old program, and said the update worked
 if ! install_native "$PROJECT_ROOT"; then
+    keep_before_drop
     _wiz=$WIZ_ON
     progress_end
     [ "$_wiz" = true ] && wizard_failed "Its new shell could not be downloaded or built. The shell you have stays as it was." \
@@ -452,6 +453,7 @@ if ! install_native "$PROJECT_ROOT"; then
     command -v notify-send >/dev/null 2>&1 && notify-send -a Monolith -u critical "Monolith wasn't updated" "Its new shell couldn't be downloaded or built; the one you have stays. monolith install --update tries again" 2>/dev/null
     exit 1
 fi
+keep_before_done
 SHELL_WAS_RUNNING=false
 # the shell (on older installs the Quickshell one, older still the classic one: stopped too, and the
 # program started in their place at the end)
@@ -460,6 +462,7 @@ pgrep -f 'quickshell -p [^ ]*/quickshell/Shell\.qml' >/dev/null && SHELL_WAS_RUN
 # the native shell (beta) too: its keeper first, so its going isn't taken for a crash; started
 # again at the end, the new build
 if native_running; then
+    shell_env_keep
     SHELL_WAS_RUNNING=true
     pkill -u "$(id -u)" -f '^(/bin/)?sh [^ ]*/monolith native-run$' 2>/dev/null || true
     pkill -u "$(id -u)" -x monolith-bar 2>/dev/null || true
@@ -633,6 +636,8 @@ if [ "$WALLPAPERS" != none ]; then
         more) install_wallpapers 20 5 ;;
         *) install_wallpapers 10 2 ;;
     esac
+    # (after them: a random pick is only for a folder with no pictures in it yet)
+    logo_wallpapers
 elif [ "$UPDATE_ONLY" = true ]; then
     # (an update: wallpapers that couldn't be downloaded before. Not when None was picked in the
     # installer: they stay noted for the next update)
@@ -665,10 +670,12 @@ else DESKTOP="$(desktop_saved)" write_version_state "$PROJECT_ROOT"; fi
 start_shell() {
     local log="$HOME/.cache/monolith/start.log" i
     mkdir -p "${log%/*}"
-    "$BIN_DIR/monolith" start > "$log" 2>&1 < /dev/null
+    # ("back": in the session it ran in, whatever terminal this is)
+    if [ "$1" = back ]; then shell_back > "$log" 2>&1
+    else "$BIN_DIR/monolith" start > "$log" 2>&1 < /dev/null; fi
     for i in {1..40}; do
         # (there, and still there a moment later: not one that stops at once)
-        native_running && sleep 1 && native_running && { MONOLITH_STARTED=true; STARTED_ON="$1"; return 0; }
+        native_running && sleep 1 && native_running && { MONOLITH_STARTED=true; STARTED_ON="${1/#back/$DESKTOP}"; return 0; }
         sleep 0.25
     done
     [ -s "$log" ] && sed 's/^/  /' "$log"
@@ -697,6 +704,10 @@ elif [ -n "${UMBRIEL_SOCKET:-}" ] && [ "$SHELL_WAS_RUNNING" = true ] && umb_swit
 # (sway with Monolith as its shell: the same)
 elif [ -n "${SWAYSOCK:-}" ] && [ "$SHELL_WAS_RUNNING" = true ] && sway_switched; then
     start_shell sway
+# (an update over ssh, in a text console, in a tmux from an earlier login: this terminal knows of no
+# desktop, and the one that lost its shell stayed without, with "the new version is active" said here)
+elif [ "$SHELL_WAS_RUNNING" = true ] && [ "$UPDATE_ONLY" = true ]; then
+    start_shell back
 fi
 
 _wiz=$PROG_WIZ

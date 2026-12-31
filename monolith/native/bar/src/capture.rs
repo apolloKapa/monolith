@@ -588,17 +588,18 @@ pub fn copy_words(t: String) {
     });
 }
 
-/// where screenshots go (niri's screenshot-path's folder, else ~/Pictures/Screenshots), and the format
+/// where screenshots go (niri's screenshot-path's folder, else Screenshots in your Pictures folder,
+/// as this system names it), and the format
 pub fn folder() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     // (mango, DriftWM: Monolith's own setting, Settings → Capture)
     if crate::mango::here() || crate::drift::here() || crate::sway::here() || crate::umbriel::here() {
         let d = crate::settings::get("capture.folder").as_str().unwrap_or("").trim().to_string();
-        let d = if d.is_empty() { format!("{home}/Pictures/Screenshots") } else { d };
+        let d = if d.is_empty() { crate::deskicons::user_dir("PICTURES", "Pictures").join("Screenshots").to_string_lossy().to_string() } else { d };
         return if let Some(r) = d.strip_prefix('~') { format!("{home}{r}") } else { d };
     }
     let p = crate::prefs::niri_read(&["-|screenshot-path".to_string()]).get("-|screenshot-path").and_then(|x| x.as_str()).map(|x| x.trim_matches('"').to_string()).unwrap_or_default();
-    let d = std::path::Path::new(&p).parent().map(|d| d.to_string_lossy().to_string()).filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{home}/Pictures/Screenshots"));
+    let d = std::path::Path::new(&p).parent().map(|d| d.to_string_lossy().to_string()).filter(|d| !d.is_empty()).unwrap_or_else(|| crate::deskicons::user_dir("PICTURES", "Pictures").join("Screenshots").to_string_lossy().to_string());
     if let Some(r) = d.strip_prefix('~') { format!("{home}{r}") } else { d }
 }
 

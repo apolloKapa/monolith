@@ -605,8 +605,8 @@ impl App {
             let mut fit = spec.clone();
             fit.w = ((spec.w as f64 * k).round() as u32).max(1);
             fit.h = ((spec.h as f64 * k).round() as u32).max(1);
-            let rot = crate::wspec::rot(&spec.opts);
-            let (bw, bh) = { let (a, b) = crate::wspec::turned_box(fit.w as f32, fit.h as f32, rot); (a.ceil().max(1.0), b.ceil().max(1.0)) };
+            let pose = crate::wshape::Pose::of(&spec.opts);
+            let (bw, bh) = { let l = pose.lay(fit.w as f32, fit.h as f32); let (a, b) = (l.bw, l.bh); (a.ceil().max(1.0), b.ceil().max(1.0)) };
             let x = ((spec.x * lw as f64) as f32).clamp(0.0, (lw - bw).max(0.0));
             let y = ((spec.y * lh as f64) as f32).clamp(0.0, (lh - bh).max(0.0));
             let sweeps = anim && spec.kind == "clock" && spec.face == "lumen";
@@ -626,7 +626,7 @@ impl App {
                 "clock" | "usage" | "cpu" | "ram" | "temp" | "disk" | "battery" => format!("{hms:?}"),
                 "fingerprint" => format!("{}|{}", fp.st, fp.there),
                 // (the sound's levels only where they show, the record and the full card: the others were drawn again with every one of them)
-                "media" => format!("{:?}|{:?}|{:?}|{}", media.title, media.playing, self.media_art.as_ref().map(|a| &a.0), if media.playing { (media.pos * 2.0) as i64 } else { 0 }) + &format!("|{line:?}|{vol}|") + &(if matches!(spec.face.as_str(), "round" | "full") { format!("{:?}", self.levels) } else { String::new() }),
+                "media" => format!("{:?}|{:?}|{:?}|{}", media.title, media.playing, self.media_art.as_ref().map(|a| &a.0), if media.playing { (media.pos * 2.0) as i64 } else { 0 }) + &format!("|{line:?}|{vol}|{}|", self.lyrics_came) + &(if matches!(spec.face.as_str(), "round" | "full") { format!("{:?}", self.levels) } else { String::new() }),
                 "visualizer" => format!("{:?}", self.levels),
                 "notifications" | "greeting" => format!("{}|{:?}|{}:{}", self.history.len(), self.history.first().map(|n| n.id), hms.0, hms.1),
                 "notes" => format!("{:?}", crate::wfaces::notes_stamp()),
@@ -659,11 +659,11 @@ impl App {
             // (the same looks as on the desktop; nothing plays or is pressed here, and nothing behind them is frosted)
             let _rest = crate::lyrmask::still();
             let ctx = widgets::Ctx { fp, sys, weather, feed: &self.history, editing: false, frost: false, media: &media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels, hold: None };
-            if rot != 0.0 {
+            if !pose.flat() {
                 if let Some(mut face) = Pixmap::new(pw.max(1), ph.max(1)) {
                     crate::digitfade::scoped((spec.kind == "clock").then(|| crate::digitfade::lock(&name, j)), || widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx));
                     pix.fill(tiny_skia::Color::TRANSPARENT);
-                    crate::draw::blit_turned(&mut pix.as_mut(), &face, (lpw as i32 - pw as i32) / 2, (lph as i32 - ph as i32) / 2, rot, lpw as f32 / 2.0, lph as f32 / 2.0);
+                    crate::wshape::put(&mut pix.as_mut(), &face, &pose, fit.w as f32, fit.h as f32, s);
                 }
                 // (turned: the shape it makes casts it, whatever it is)
                 let (pix, room) = match widgets::with_shadow(&self.painter, &pix, &fit, s) { Some(b) => b, None => (pix, 0) };
@@ -896,6 +896,8 @@ impl App {
     }
 
     pub(crate) fn lock_key(&mut self, e: &KeyEvent) {
+        // (Ctrl with a letter: no letter comes with it)
+        let ctrl = self.ctrl;
         let Some(l) = &mut self.lock else { return };
         if l.checking || !l.typing() { return; }
         // (typing goes to the password: the Rail shows it again)
@@ -903,9 +905,15 @@ impl App {
         match e.keysym {
             Keysym::Return | Keysym::KP_Enter => { self.lock_submit(); }
             Keysym::Escape => { crate::secure::wipe(&mut l.password); l.wrong = false; l.message.clear(); }
+            // (all of it selected, or taken out at once: Ctrl+A, Ctrl+Backspace. A part of it can't be,
+            // nor can it be copied: it's a password)
+            Keysym::BackSpace | Keysym::Delete if e.keysym == Keysym::BackSpace && ctrl || crate::typed::selection(&"●".repeat(l.password.chars().count())).is_some() => { crate::secure::wipe(&mut l.password); crate::typed::unselect(); }
             Keysym::BackSpace => { l.password.pop(); }
+            k if ctrl && matches!(crate::typed::latin(k), Keysym::a | Keysym::A) && e.utf8.as_deref().is_none_or(|t| t.chars().all(char::is_control)) => crate::typed::select_all(&"●".repeat(l.password.chars().count())),
             _ => {
                 if let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) {
+                    if crate::typed::selection(&"●".repeat(l.password.chars().count())).is_some() { crate::secure::wipe(&mut l.password); }
+                    crate::typed::unselect();
                     if l.password.len() < 256 { l.password.push_str(t); }
                     l.wrong = false;
                     l.message.clear();

@@ -26,6 +26,8 @@ const HOME: &[&str] = &[
     "dock.apps", "dock.edit", "dock.hiddenScreens", "dock.hideDelay", "dock.maxApps", "dock.onTop", "dock.ownScreen", "dock.pinned", "dock.playerApp", "dock.running", "dock.runningScope",
     "lock.media", "lock.designWidgets", "lock.designSize", "lock.designAcross", "lock.designDown", "lock.part", "lock.place", "lock.designItems", "lock.now", "lock.passwordScreen", "lock.passwordAt", "lock.perScreen", "lock.preview", "lock.actions",
     "health.", "switch.",
+    // (how this computer starts: put in place with root's password, never by a theme)
+    "boot.", "boot:",
     "login:", "login.part", "login.autoenter", "login.clearpicture", "login.pickpicture", "login.picture", "login.greeting", "login.face", "login.power", "login.powerSleep", "login.powerRestart", "login.powerOff", "login.name", "login.rest", "login.font", "login.session", "login.sessionName",
     "menus.clickAway", "menus.settingsLook", "menus.hubLook", "menus.hubList", "menus.hubTurn", "menus.hubSong", "menus.hubChip", "menus.hubPillars", "menus.hubWaves", "menus.settingsAs", "menus.size", "menus.islandBack", "menus.desertSky", "menus.forestSky", "menus.islandSolid", "menus.islandBlur", "menus.lookBack", "menus.lookSolid", "menus.lookBlur", "menus.edgeDelay", "menus.edgeHideDelay", "menus.edgeHover", "menus.edgeHoverDesk", "menus.scrollSpeed",
     "notifications.dnd", "notifications.fullscreen", "notifications.fullscreenSound", "notifications.presenting", "notifications.sound", "notifications.soundFile", "notifications.soundStyle",
@@ -39,7 +41,7 @@ const HOME: &[&str] = &[
     "theme.a11y.", "theme.still", "theme.auto", "theme.autoMode", "theme.modeBefore", "theme.autoWhen", "theme.autoLight", "theme.autoDark", "theme.appsFollow", "theme.blurOverFullscreen", "theme.aero.fps",
     // (the picture goes as a picture, never as a path; when it changes and what it costs is yours)
     "wallpaper.browsePreview", "wallpaper.dir", "wallpaper.engineTab", "wallpaper.favourites", "wallpaper.jpg", "wallpaper.liveBattery", "wallpaper.liveEach", "wallpaper.liveFps", "wallpaper.livePause", "wallpaper.livePauseWhen",
-    "wallpaper.liveQuality", "wallpaper.liveSound", "wallpaper.liveSpeed", "wallpaper.liveVolume", "wallpaper.next", "wallpaper.online", "wallpaper.path", "wallpaper.pick", "wallpaper.pickerPos",
+    "wallpaper.liveQuality", "wallpaper.liveSound", "wallpaper.liveSpeed", "wallpaper.liveVolume", "wallpaper.logo", "wallpaper.next", "wallpaper.online", "wallpaper.path", "wallpaper.pick", "wallpaper.pickerPos",
     "wallpaper.playlist", "wallpaper.screens", "wallpaper.tab", "wallpaper.view", "wallpaper.wh", "wallpaper.workshop",
     "widgets.github", "widgets.make", "widgets.desktop", "widgets.lock", "widgets.pickimage", "widgets.clearimage", "widgets.imagePath", "widgets.gridSize", "widgets.addStyle", "widgets.followStyle", "widgets.snap", "widgets.distances",
     "cava.eq", "cava.method", "cava.source", "cava.framerate", "cava.sleepTimer", "cava.channels", "cava.monoOption",
@@ -211,6 +213,7 @@ pub fn catalogue() -> Value {
         ("bar.ws.dividers", json!(true)), ("bar.ws.hideEmpty", json!(true)), ("bar.ws.gap", json!([-1, 16])),
         ("bar.stats", json!({ "any": [{ "list": ["cpu", "mem", "temp", "gpu", "vram", "gtemp"], "max": 6 }, { "icons": true, "gap": [0, 20] }] })),
         ("bar.media.text", words(&["title", "artist", "both", "none"])), ("bar.media.look", words(&["classic", "segments", "record"])), ("bar.media.maxWidth", json!([60, 600])), ("bar.media.art", json!(true)), ("bar.media.round", json!(true)),
+        ("bar.cat.kind", words(&["mouse", "keyboard", "4k", "7k", "own"])), ("bar.cat.fur", words(&["white", "black", "ginger", "grey", "accent", "text"])), ("bar.cat.front", words(&["keyboard", "drums", "none"])), ("bar.cat.sleeps", json!(true)),
         ("bar.sound.sign", json!(true)), ("bar.sound.ring", json!(true)), ("bar.mic.ring", json!(true)), ("bar.mic.number", json!(true)), ("bar.mic.sign", json!(true)),
         ("bar.weather.icon", json!(true)), ("bar.weather.feels", json!(true)), ("bar.weather.unit", json!(true)), ("bar.weather.desc", json!(true)),
         ("bar.title.text", words(&["title", "app", "both"])), ("bar.title.icon", words(&["generic", "app", "none"])), ("bar.title.maxWidth", json!([60, 800])),
@@ -222,7 +225,7 @@ pub fn catalogue() -> Value {
         ("bar.freeAt", json!({ "map": [0, 1], "key": "module", "max": 48 })),
         // (the mini bars; which screen one is on goes as its number, `on`, never its name)
         ("bar.minis", json!({ "each": { "place": ["top-left", "top", "top-right", "left", "right", "bottom-left", "bottom", "bottom-right"], "modules": { "list": mods(), "max": 16 },
-            "show": ["bar", "always", "dodge", "edge"], "scale": [0.6, 1.6], "clear": true, "on": [0, 7] }, "max": 16 })),
+            "show": ["bar", "always", "dodge", "edge"], "scale": [0.6, 1.6], "offSide": [0, 400], "offEdge": [0, 400], "clear": true, "on": [0, 7] }, "max": 16 })),
         ("desktop.startLogo", Value::Array(std::iter::once("auto").chain(crate::desk::LOGOS.iter().map(|l| l.0)).map(|x| json!(x)).collect())),
         ("sidebar.parts", json!({ "list": crate::sidepanel::Part::ALL.iter().flat_map(|p| [p.id().to_string(), format!("-{}", p.id())]).collect::<Vec<_>>(), "max": 24 })),
         ("lyrics.look", words(&["mask", "list"])), ("calendar.look", words(&["orbit", "grid"])),

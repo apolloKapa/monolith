@@ -950,15 +950,16 @@ impl Drop for WorkDir {
 }
 
 /// a finished result given its name in `dest` (one nothing has yet)
-pub fn keep(made: &Path, dest: &Path, name: &str) -> Result<PathBuf, String> {
+pub fn keep(made: &Path, dest: &Path, name: impl AsRef<std::ffi::OsStr>) -> Result<PathBuf, String> {
+    let name = name.as_ref();
     use std::os::unix::fs::PermissionsExt;
-    let to = util::unique_of(dest, name.as_ref(), util::is_folder(made));
+    let to = util::unique_of(dest, name, util::is_folder(made));
     // (a folder that is only read can't go to another one: its rights come back once it is there)
     let mode = std::fs::symlink_metadata(made).ok().filter(|m| m.is_dir()).map(|m| m.permissions().mode()).filter(|m| m & 0o200 == 0);
     if let Some(m) = mode {
         let _ = std::fs::set_permissions(made, std::fs::Permissions::from_mode(m | 0o700));
     }
-    std::fs::rename(made, &to).map_err(|e| trf("Couldn't save “{}”: {}", &[&name, &e]))?;
+    crate::rename::rename_new(made, &to).map_err(|e| trf("Couldn't save “{}”: {}", &[&(name.to_string_lossy()), &e]))?;
     if let Some(m) = mode {
         let _ = std::fs::set_permissions(&to, std::fs::Permissions::from_mode(m));
     }
@@ -2403,7 +2404,9 @@ pub fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
 /// blindly, if anything: a name that leaves the folder ("/x", "../x"), or a file that goes
 /// under a link the archive makes itself
 fn unsafe_entry(z: &str, archive: &Path) -> Option<String> {
-    let out = util::output_within(Command::new(z).args(["l", "-slt", "-ba", "-p", "--"]).arg(archive).stderr(std::process::Stdio::null()), std::time::Duration::from_secs(20))?;
+    let out = util::output_within(Command::new(z).args(["l", "-slt", "-ba", "-p", "--"]).arg(archive).stderr(std::process::Stdio::null()), std::time::Duration::from_secs(20));
+    // (no list in that time: not known to be safe, so not unpacked by a program trusted blindly)
+    let Some(out) = out else { return Some(tr("This archive couldn't be looked through in time, so it wasn't unpacked").into()) };
     unsafe_in_list(&String::from_utf8_lossy(&out.stdout))
 }
 
@@ -2508,7 +2511,7 @@ pub fn extract(ctx: &egui::Context, archives: Vec<PathBuf>, dest: PathBuf) -> Jo
                 let inside: Vec<PathBuf> = std::fs::read_dir(&out).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
                 match inside.as_slice() {
                     [] => Err(trf("“{}” is empty", &[&name])),
-                    [one] => keep(one, &dest, &one.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+                    [one] => keep(one, &dest, one.file_name().unwrap_or_default()),
                     _ => keep(&out, &dest, &archive_stem(&name)),
                 }
             })();

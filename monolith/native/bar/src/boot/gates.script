@@ -1,0 +1,46 @@
+Window.SetBackgroundTopColor(0.04, 0.0361, 0.0322); Window.SetBackgroundBottomColor(0.04, 0.0361, 0.0322);
+fun Setup() {
+  global.CY = 440 * U; global.N = 13; global.KWAS = 0; global.WAY = 0;
+  S.pool = New("pool", 0); Put(S.pool, CX - 600 * U, CY - 600 * U);
+  global.IBONE = Image("bone.png"); global.ITONE = Image("tone.png"); global.ILOGO = Pic("logo"); global.IHALO = Pic("halo"); global.ISMALL = ILOGO.Scale(Math.Max(1, Math.Int(ILOGO.GetWidth() / 2)), Math.Max(1, Math.Int(ILOGO.GetHeight() / 2)));
+  for (k = 0; k <= N; k++) { for (j = 0; j < 4; j++) S.g[k * 4 + j] = Spr(NULL, 2 + (N - k) * 0.1 + j * 0.01); }
+  S.halo = Spr(IHALO, 1.5); S.logo = Spr(ILOGO, 4);
+}
+# one side of a doorway, never bigger than the screen
+fun Side(s, img, x, y, w, h, op) {
+  l = Math.Max(0, OX + x * K); t = Math.Max(0, OY + y * K); r = Math.Min(W, OX + (x + w) * K); b = Math.Min(H, OY + (y + h) * K);
+  if (r - l < 1 && w * K < 1) r = l + 1;
+  if (b - t < 1 && h * K < 1) b = t + 1;
+  if (op < 0.01 || r - l < 1 || b - t < 1 || l >= W || t >= H) { s.SetOpacity(0); return; }
+  s.SetImage(img.Tile(Math.Int(r - l), Math.Int(b - t)));
+  s.SetX(l); s.SetY(t); s.SetOpacity(op);
+}
+fun Draw() {
+  if (OFF) Fade(S.pool, Step(P)); else Fade(S.pool, Step(0.4 + 0.6 * Io(I / 0.9)));
+  fade = 1 - Io(E * 1.5);
+  # (faster as it nears the end: the way there, not the time)
+  global.WAY = WAY + DT * (1.5 + E * 2.5);
+  if (OFF) v = 1 - (WAY % 1); else v = WAY % 1;
+  if (fade > 0 || E < 1) for (k = 0; k <= N; k++) {
+    z = k + 1 - v;
+    a = 0;
+    if (z > 0.12) a = Cl(1.15 - z / N) * Cl((z - 0.12) * 3) * fade;
+    h = 830 * U / z; w = h * 0.68; d = (16 / z + 1.5) * U; o = Math.Max(1, d * 0.35);
+    Side(S.g[k * 4], IBONE, CX - w / 2, CY - h / 2, w, o, a * 0.55);
+    Side(S.g[k * 4 + 1], IBONE, CX - w / 2, CY + h / 2 - o, w, o, a * 0.55);
+    Side(S.g[k * 4 + 2], IBONE, CX + w / 2 - o, CY - h / 2, o, h, a * 0.55);
+    Side(S.g[k * 4 + 3], ITONE, CX - w / 2 - d / 2, CY - h / 2, d, h, a);
+  }
+  if (E >= 1) for (k = 0; k < N * 4 + 4; k++) S.g[k].SetOpacity(0);
+  k = Mix(Mix(64, 160, Io(P)) * U, LH, Io(E * 1.3)) / LH;
+  n = Math.Int(LW * k * K + 0.5);
+  if (n != KWAS) {
+    global.KWAS = n;
+    h = Math.Max(1, Math.Int(LH * k * K + 0.5));
+    if (E >= 1) p = ILOGO; else { if (k < 0.5) p = ISMALL.Scale(n, h); else p = ILOGO.Scale(n, h); }
+    S.logo.SetImage(p); S.logo.SetX(OX + CX * K - n / 2); S.logo.SetY(OY + CY * K - h / 2);
+    p = IHALO.Scale(Math.Max(1, Math.Int(IHALO.GetWidth() * k)), Math.Max(1, Math.Int(IHALO.GetHeight() * k)));
+    S.halo.SetImage(p); S.halo.SetX(OX + CX * K - p.GetWidth() / 2); S.halo.SetY(OY + CY * K - p.GetHeight() / 2);
+  }
+  S.logo.SetOpacity(Cl(I * 5)); Fade(S.halo, Cl(I * 5) * (0.7 - 0.25 * E + 0.12 * E * Math.Sin(T * 2.2)));
+}

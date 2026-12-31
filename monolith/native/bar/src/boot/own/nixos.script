@@ -1,0 +1,24 @@
+#: sky #070c18 #0f1a33
+#: +glow 0 400 520 520 #6f97e8 0.26
+#: apart _a
+#: turn a _a
+#: dots flake #dfe9f5 1.4 2.2 3
+#: glow snap 110 110 #e4eeff 0.8
+# Six arms of ice grow in from the cold and close into a snowflake
+fun Scene() {
+  A.a = All("a"); A.flake = All("flake"); A.snap = One("snap");
+  for (i = 0; i < 6; i++) { o = A.a[i]; A.at[i] = Math.Int(Wrap(Math.ATan2(o.y - 400, o.x) / 6.2832 + 0.52, 1) * 6); }
+}
+fun Act() {
+  Snow(A.flake, 50, 0.5, 60);
+  turn = 0 - (1 - Out3(P)) * 1.9;
+  if (E < 1) for (i = 0; i < 6; i++) {
+    o = A.a[i]; n = A.at[i] * 0.115; f = G(n, 0.3); q = 1 - Out3(f); a = Math.ATan2(o.y - 400, o.x); r = q * 2.1; d = 1 + q * 560 / 130;
+    c = Math.Cos(turn); s = Math.Sin(turn); x = o.x * d; y = (o.y - 400) * d; k = Mix(0.3, 1, Out3(f));
+    Turn(o, x * c - y * s - o.x, x * s + y * c - o.y + 400, f * 4, k, k, r + turn, o.x / 370 + 0.5, (o.y - 215) / 370);
+    z = (P - n - 0.3) / 0.16; on = (z > 0 && z < 1) * (1 - z); x = Math.Cos(a + turn) * 150; y = 400 + Math.Sin(a + turn) * 150;
+    At(A.snap, x, y, on);
+    for (j = 0; j < 5; j++) At(A.flake[2], x + Math.Cos(j * 1.26 + i) * 90 * z, y + Math.Sin(j * 1.26 + i) * 90 * z, on);
+  }
+  Done(1, 0.7);
+}

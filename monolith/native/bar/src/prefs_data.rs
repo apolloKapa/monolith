@@ -8,7 +8,7 @@ pub static CATS: &[Cat] = &[
     // General
     Cat { id: "general", title: "General", icon: "person", desc: "Who you are, the weather and your saved looks", gap: false, tabs: &[("general", "You & weather", "General"), ("profiles", "Profiles & backup", "Profiles"), ("community", "Community", "Community")] },
     Cat { id: "updates", title: "Updates & system", icon: "system_update_alt", desc: "Updates, how Monolith is doing, and this computer", gap: false, tabs: &[("about", "Updates & about", "About"), ("health", "System check", "Health"), ("info", "Information", "Info"), ("otherwms", "Other desktops", "OtherWms")] },
-    Cat { id: "lock", title: "Lock & login", icon: "lock_clock", desc: "Your lock screen, what happens when you're away, and the login screen", gap: false, tabs: &[("lockscreen", "Lock screen", "LockScreen"), ("idle", "When you're away", "Idle"), ("login", "Login screen", "Login")] },
+    Cat { id: "lock", title: "Lock & login", icon: "lock_clock", desc: "Your lock screen, what happens when you're away, the login screen and the boot animation", gap: false, tabs: &[("lockscreen", "Lock screen", "LockScreen"), ("idle", "When you're away", "Idle"), ("login", "Login screen", "Login"), ("boot", "Boot animation", "Boot")] },
     // Look
     Cat { id: "theme", title: "Appearance", icon: "palette", desc: "How everything looks: style, colours, fonts, effects", gap: true, tabs: &[("style", "Style & colours", "Styles"), ("appearance", "Dark mode, font & icons", "Appearance"), ("effects", "Effects", "Effects"), ("settingswindow", "Settings window", "SettingsWin"), ("colours", "Other apps' colours", "Colours"), ("access", "Accessibility", "Access")] },
     Cat { id: "wallpaper", title: "Wallpaper", icon: "wallpaper", desc: "Your wallpaper, and changing it by itself", gap: false, tabs: &[("wallpaper", "Wallpaper", "Wallpaper"), ("playlist", "Playlist", "WallPlaylist")] },
@@ -183,6 +183,9 @@ pub static ROWS: &[Row] = &[
 
 /// every row of every page, native or not (the search): its page, title, description
 pub static INDEX: &[(&str, &str, &str)] = &[
+    ("Boot", "Boot animation", "What this computer shows while it starts and shuts down"),
+    ("Boot", "Animation", "How it starts: eight animations to choose from"),
+    ("Boot", "Logo", "The logo in the boot animation: your system's, a window manager's or Monolith's"),
     ("Login", "Design", "How the login screen is laid out: Plain, Orbit, Split, Poster, Card or Terminal"),
     ("Health", "Repair everything", "Looks for what stopped working and puts it right"),
     ("Health", "Changed lately", "Undo: takes back a setting you changed (Ctrl+Z in Settings)"),

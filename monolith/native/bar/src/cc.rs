@@ -159,6 +159,8 @@ pub fn glyph(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, mid: f32,
 /// an icon, filled (the shell's `filled: true`) or not
 #[allow(clippy::too_many_arguments)]
 pub fn glyph_f(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, mid: f32, px: f32, col: Color, s: f32, filled: bool) {
+    // (not in the icon font: drawn)
+    if name == crate::cat::MODULE { crate::cat::icon(pm, cx * s, mid * s, px * s, col); return; }
     let g = icon(name).to_string();
     let k = if filled { 6 } else { 1 };
     let w = p.width_k(&g, px * s, k);
@@ -630,7 +632,7 @@ fn paint_page(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
     }
     // the levels: the wave the whole way, the part up to the value in the accent, a knob at it
     let ly = y0 + 452.0;
-    crate::draw::capped(crate::draw::theme_corner(166.0, 8.0) * s, || edged(pm, LX, ly, 612.0, 166.0, 22.0, s, container, line));
+    crate::draw::capped(crate::draw::theme_corner(166.0, 8.0).min(crate::draw::card_corner(22.0, 612.0, 166.0)) * s, || edged(pm, LX, ly, 612.0, 166.0, 22.0, s, container, line));
     let vol = match v.drag { Some((0, x)) => x, _ => d.volume.min(1.0) };
     let mic = match v.drag { Some((1, x)) => x, _ => d.mic.min(1.0) };
     let bri = match v.drag { Some((2, x)) => x, _ => v.brightness };
@@ -662,7 +664,7 @@ fn paint_page(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
     }
     // the media card: the cover on its record, the song, where it is, the buttons
     let (mx, my, mw, mh) = (648.0, y0 + 90.0, 393.0, 448.0);
-    crate::draw::capped(crate::draw::theme_corner(mh, 8.0) * s, || edged(pm, mx, my, mw, mh, 22.0, s, container, line));
+    crate::draw::capped(crate::draw::theme_corner(mh, 8.0).min(crate::draw::card_corner(22.0, mw, mh)) * s, || edged(pm, mx, my, mw, mh, 22.0, s, container, line));
     let playing = d.media.as_ref();
     let has = playing.is_some();
     // (what it is: a small tag at the top)
@@ -1354,7 +1356,7 @@ fn panel(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32
     let container = p.colors.m("surface_container", (5, 5, 5), 1.0);
     let (ow, oc) = crate::draw::outline(p.colors.text, p.colors.accent);
     let edge = if ow > 0.0 { oc } else { p.colors.hair };
-    crate::draw::capped(crate::draw::theme_corner(h.min(120.0), 8.0) * s, || edged(pm, x, y, w, h, 18.0, s, container, edge));
+    crate::draw::capped(crate::draw::theme_corner(h.min(120.0), 8.0).min(crate::draw::card_corner(18.0, w, h)) * s, || edged(pm, x, y, w, h, 18.0, s, container, edge));
     if crate::draw::look().chamfer { crate::finish::cyber_card(pm, x * s, y * s, w * s, h * s, s, p.colors.accent); }
 }
 
@@ -2595,7 +2597,7 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
     let container = p.colors.m("surface_container", (5, 5, 5), 1.0);
     let x0 = PAD;
     // the time and how far the day and the year are
-    Painter::pill(pm, x0 * s, top * s, 300.0 * s, 330.0 * s, 20.0 * s, container);
+    crate::draw::capped(crate::draw::card_corner(20.0, 300.0, 330.0) * s, || Painter::pill(pm, x0 * s, top * s, 300.0 * s, 330.0 * s, 20.0 * s, container));
     // (each card's content in from its corners as far as they need: Roundness)
     let lp = crate::draw::pad_in(20.0, 300.0, 330.0, 20.0);
     let (cx, cy) = (x0 + lp, top + lp);
@@ -2621,7 +2623,7 @@ fn weather(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &V
     let x0 = PAD;
     // the weather: now, the next hours, the next days
     let wy = top + 330.0 + 10.0;
-    Painter::pill(pm, x0 * s, wy * s, pw * s, 150.0 * s, 20.0 * s, container);
+    crate::draw::capped(crate::draw::card_corner(20.0, pw, 150.0) * s, || Painter::pill(pm, x0 * s, wy * s, pw * s, 150.0 * s, 20.0 * s, container));
     let Some(w) = v.extra.weather else {
         let t = if crate::net::off() { crate::net::OFF } else { "Getting the weather…" };
         let tw = p.width_k(t, 13.0 * s, 0) / s;

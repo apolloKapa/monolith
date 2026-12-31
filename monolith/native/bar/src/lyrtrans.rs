@@ -24,9 +24,14 @@ pub fn lang(v: &Value) -> String {
 /// the tab's own: on, and to which language
 pub fn tab(v: &Value) -> (bool, String) { (v["lyrics"]["translate"].as_bool() == Some(true), lang(&v["lyrics"]["translateTo"])) }
 
-/// a widget's own (its Mask style has it): the language, when it's on
-pub fn widget(o: &Value) -> Option<String> {
-    (o["lyricsStyle"].as_str() == Some("mask") && o["lyricsTranslate"].as_bool() == Some(true)).then(|| lang(&o["lyricsTranslateTo"]))
+/// a lyrics widget's own: the language, when it's on
+pub fn widget(o: &Value) -> Option<String> { (o["lyricsTranslate"].as_bool() == Some(true)).then(|| lang(&o["lyricsTranslateTo"])) }
+/// what a lyrics widget shows under its lines: the language's lines as they are so far (None: off)
+pub fn under<'a>(o: &Value, l: &'a Lyrics) -> Option<Option<&'a Set>> { widget(o).map(|w| l.tr.iter().find(|t| t.lang == w)) }
+/// line `i` of it, when it's there (the same words again aren't said twice)
+pub fn line<'a>(set: Option<&'a Set>, l: &Lyrics, i: usize) -> Option<&'a str> {
+    let t = set?.lines.get(i)?.as_deref()?.trim();
+    (!t.is_empty() && l.lines.get(i).is_some_and(|x| x.1.trim() != t)).then_some(t)
 }
 
 /// by a model on this PC (nothing goes out)
@@ -169,7 +174,11 @@ mod tests {
     fn off_until_it_is_switched_on() {
         assert!(!tab(&json!({})).0 && tab(&json!({"lyrics": {"translate": true, "translateTo": "de"}})) == (true, "de".into()));
         assert_eq!(widget(&json!({"lyricsStyle": "mask"})), None);
-        assert_eq!(widget(&json!({"lyricsStyle": "pop", "lyricsTranslate": true})), None);
+        assert_eq!(widget(&json!({"lyricsStyle": "pop"})), None);
+        assert_eq!(widget(&json!({"lyricsStyle": "pop", "lyricsTranslate": true, "lyricsTranslateTo": "de"})), Some("de".into()));
+        let l = Lyrics { lines: lines(&[(1.0, "Hello"), (2.0, "Ah")]), ..Lyrics::default() };
+        let s = Set { lang: "es".into(), waiting: false, lines: vec![Some("Hola".into()), Some("Ah".into())] };
+        assert_eq!((line(Some(&s), &l, 0), line(Some(&s), &l, 1), line(None, &l, 0), line(Some(&s), &l, 9)), (Some("Hola"), None, None, None));
         assert_eq!(widget(&json!({"lyricsStyle": "mask", "lyricsTranslate": true, "lyricsTranslateTo": "el"})), Some("el".into()));
     }
 }

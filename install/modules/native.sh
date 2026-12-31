@@ -10,6 +10,23 @@ NATIVE_ASSET="monolith-bar-x86_64-linux"
 
 native_running() { pgrep -u "$(id -u)" -x monolith-bar >/dev/null 2>&1; }
 
+# the running shell's own surroundings (which desktop it's in), before it's stopped: to start it there
+# again from anywhere (no /proc on some BSDs: by this terminal's then)
+SHELL_ENV=()
+shell_env_keep() {
+    local p e; SHELL_ENV=()
+    for p in $(pgrep -u "$(id -u)" -x monolith-bar 2>/dev/null); do
+        tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qE '^(WAYLAND_DISPLAY|DISPLAY)=.' || continue
+        while IFS= read -r -d '' e; do SHELL_ENV+=("$e"); done < "/proc/$p/environ"
+        return 0
+    done
+}
+shell_back() {
+    [ -x "$BIN_DIR/monolith" ] || return 1
+    if [ ${#SHELL_ENV[@]} -gt 0 ]; then ( cd "$HOME" && env -i "${SHELL_ENV[@]}" "$BIN_DIR/monolith" start ) < /dev/null
+    else "$BIN_DIR/monolith" start < /dev/null; fi
+}
+
 # (a running copy keeps going on the old file: the new one goes next to it and is renamed over)
 native_put() {
     local src="$1" tmp

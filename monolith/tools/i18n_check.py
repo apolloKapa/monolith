@@ -117,6 +117,13 @@ def extract():
                 if re.match(r"0x[0-9a-fA-F]+$", s):
                     continue
                 out[s] = s
+    # (Settings' rows: all of them, whatever else is on the line. The test
+    # settings_rows_are_in_the_catalogue looks the same way)
+    for m in re.finditer(r'(?:title|desc|label): "((?:[^"\\]|\\.)*)"', open(os.path.join(SRC, "prefs.rs"), encoding="utf-8").read()):
+        t = m.group(1).replace('\\"', '"')
+        if "\\" in t or len(re.findall("[a-z]", t)) < 3 or all(c.startswith("monolith ") and "(" not in c for c in t.split("  ·  ")):
+            continue
+        out[t] = t
     styles = open(os.path.join(ROOT, "shell", "core", "styles.js"), encoding="utf-8").read()
     for m in re.finditer(r'"(name|desc)":\s*"([^"]+)"', styles):
         out[m.group(2)] = m.group(2)

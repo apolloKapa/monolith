@@ -7,6 +7,11 @@
 //!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
 mod reap;
+mod plyscript;
+mod bootart;
+mod jpegout;
+mod logowall;
+mod bootpage;
 mod keyspage;
 mod lyrmask;
 mod lyrtrans;
@@ -65,6 +70,8 @@ mod net;
 mod phone;
 mod bright;
 mod capture;
+mod cat;
+mod catreal;
 mod pin;
 mod barclock;
 mod calpage;
@@ -97,6 +104,7 @@ mod wcassette;
 mod wfaces;
 mod widpaint;
 mod wspec;
+mod wshape;
 mod onefont;
 #[cfg(feature = "memprof")]
 mod memprof;
@@ -119,6 +127,7 @@ mod nightlight;
 mod automode;
 mod playlist;
 mod polkit;
+mod preffold;
 mod prefisl;
 mod sky;
 mod stir;
@@ -166,6 +175,7 @@ mod outpower;
 mod mangoout;
 mod places;
 mod pooldiet;
+mod coderest;
 mod hyprmouse;
 mod hyprdesk;
 mod winmenu;
@@ -390,6 +400,12 @@ struct Bar {
     /// that morph only its length changing (the media or the visualiser came or went, with Length
     /// Fit): the new modules shown inside the growing or shrinking background, not crossfaded
     morph_resize: bool,
+    /// that morph only its size changing (height, gap, length): the bar itself at every size on the
+    /// way. The height, gap and length it had in its last picture, where the next change goes on from
+    morph_size: Option<(u32, u32, u32)>,
+    /// how high its last picture is: the Frame look's sides end there. (They went by the setting,
+    /// drawn before the bar was: the wallpaper showed between the two while the height changed.)
+    seen_h: Option<u32>,
     /// the size last asked of the compositor (bar width, height, at the bottom, hidden)
     size_set: Option<(u32, u32, bool, bool)>,
     click: ClickPulse,
@@ -493,8 +509,14 @@ struct MiniSpec { place: String, modules: Vec<String>, show: String,
     scale: f32,
     /// windows keep clear of it (unless it goes away by itself)
     clear: bool,
+    /// how far it is from its side and from the top or bottom, when you set that (Mini bars →
+    /// Distance from the side, from the top); None: where it goes by itself
+    off: (Option<i32>, Option<i32>),
     /// the screen it's on (Mini bars: the screen picked when it was added); none: every screen
     screen: Option<String> }
+/// how far each mini bar of bar.minis is from its side and its edge now: what its sliders show
+/// while you haven't set it
+pub static MINI_AT: std::sync::Mutex<Vec<(i32, i32)>> = std::sync::Mutex::new(Vec::new());
 const MINI_PLACES: [&str; 8] = ["top-left", "top", "top-right", "left", "right", "bottom-left", "bottom", "bottom-right"];
 
 /// the mini bars as set ("bar" follows the bar's own show: dodging when it dodges)
@@ -510,6 +532,7 @@ fn mini_specs() -> Vec<MiniSpec> {
         let modules: Vec<String> = m["modules"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).filter(|x| !desk_on || (x != "start" && x != "taskbar")).collect();
         let show = match m["show"].as_str().unwrap_or("bar") { "bar" => if bar_show == "dodge" || bar_show == "edge" { bar_show.clone() } else { "always".to_string() }, x => x.to_string() };
         Some(MiniSpec { place, modules, show, scale: m["scale"].as_f64().filter(|k| *k > 0.0).map_or(1.0, |k| k.clamp(0.6, 1.6)) as f32, clear: m["clear"].as_bool() != Some(false),
+            off: { let n = |k: &str| m[k].as_f64().map(|v| v.round().clamp(0.0, 4000.0) as i32); (n("offSide"), n("offEdge")) },
             screen: m["screen"].as_str().filter(|x| !x.is_empty()).map(String::from) })
     }).collect()
 }
@@ -518,8 +541,10 @@ fn mini_specs() -> Vec<MiniSpec> {
 /// bar where it was put (the left end, the middle, the right end). On its own it sat under the
 /// bar, which kept room for it: the frame's sides started below it, the frame broken there.
 /// Which of the bar's places (zones) it goes in, and whether at that place's start
-fn mini_in_bar(place: &str, sp: &island::Spec) -> Option<(usize, bool)> {
-    if sp.style != "frame" { return None; }
+/// (one you gave a distance of its own stays on its own)
+fn mini_in_bar(m: &MiniSpec, sp: &island::Spec) -> Option<(usize, bool)> {
+    if sp.style != "frame" || m.off != (None, None) { return None; }
+    let place = m.place.as_str();
     match sp.side {
         0 => {
             let edge = if sp.bottom { "bottom" } else { "top" };
@@ -743,6 +768,29 @@ struct Panel {
     /// part of the Frame's frame (joined.rs): the edge it comes out of, and the menu as it's drawn
     /// this frame. `framed`: the frame is on this screen
     join: Option<joined::Join>, jd: Option<joined::Drawn>, mouth: joined::Mouth, turn: joined::Turn, wait: Option<Instant>, framed: bool, join_screen: (u32, u32),
+    /// Dynamic (How menus open): out of its module of the bar and back into it
+    way: Way,
+}
+
+/// the module of the bar a menu belongs to: the one it was opened from with a click (which kind,
+/// and which of that kind: a bar can have the same one twice), else the first that opens it
+#[derive(Clone, Copy)]
+struct Origin { hit: Option<(desk::Hit, usize)>, wants: fn(&desk::Hit) -> bool }
+impl Default for Origin { fn default() -> Origin { Origin { hit: None, wants: |_| false } } }
+
+/// A menu on the Dynamic way (dynmenu.rs) out of its module and back: the launcher and the small
+/// menus (the control center has its own, for its pages). `want`: this opening or closing goes that
+/// way; `from`: where it came out of; `k`: how far it is this frame; `was`: how it opens otherwise
+#[derive(Default)]
+struct Way { want: bool,
+    /// one of the menus that can go that way (its draw calls way_frame)
+    can: bool,
+    /// not this time: no module of the bar for it, or it turns into another menu
+    no: bool, origin: Origin, from: Option<[f32; 4]>, dynm: Option<dynmenu::Dyn>, k: f32, was: Option<draw::Anim>,
+    /// the menu's picture without the clear room round it (a menu smaller than its surface)
+    part: Option<(Vec<u8>, usize, usize)> }
+impl Way {
+    fn on(&self) -> bool { self.want || self.dynm.is_some() }
 }
 
 /// the tab row over a menu: its subsurface, the tabs' places (logical: x, w, page), the one
@@ -780,6 +828,7 @@ impl Panel {
 
     fn first_draw(&mut self) {
         self.take_turn();
+        self.way_step();
         if self.fresh != 1 || !self.configured { return; }
         // (asked to be there at once, opened "long ago": left alone)
         if self.closing.is_some() || self.opened.elapsed() > Duration::from_secs(60) { self.fresh = 0; return; }
@@ -820,6 +869,7 @@ impl Panel {
     /// where it is on its way in (0 gone … 1 there), on the shell's curves: in fast with a long
     /// settle, out gathering then going. Exactly 1 only once it's open, 0 only once it's gone
     fn progress(&self, _open_ms: f32, _close_ms: f32) -> f32 {
+        if self.way.on() { menu_busy(120); return self.way.k; }
         let (t, closing) = self.lin();
         if closing || t < 1.0 { menu_busy(120); }
         // (out of the bar: an even unroll that eases into place (the menus' own curve has it
@@ -835,6 +885,9 @@ impl Panel {
     /// how solid it is on its way: in on a cubic out, out on a quad in (the fade holds back so its
     /// way out is seen), as the shell's cardFade
     fn alpha(&self) -> f32 {
+        // (Dynamic: there only once the journey's over)
+        // (going: until the journey's own surface has it, or it blinked away for a frame)
+        if self.way.on() { return if self.way.k >= 1.0 || self.closing.is_some() && !self.way.dynm.as_ref().is_some_and(|d| d.drawn) { 1.0 } else { 0.0 }; }
         let (t, closing) = self.lin();
         // (the style's own effect, fx.rs: how far along it is by the clock, under 0 when going)
         if let draw::Anim::Fx(_) = self.anim { return if closing { -(t.max(0.0001)) } else { t }; }
@@ -852,6 +905,7 @@ impl Panel {
     /// effect takes the menu apart inside its box, and a shadow left at full strength stood round
     /// nothing (it even came back as the menu went: how far along was read as how solid).
     fn beside_alpha(&self) -> f32 {
+        if self.way.on() { return self.alpha().max(dynmenu::shadow(self.way.k)).clamp(0.0, 1.0); }
         let draw::Anim::Fx(kind) = self.anim else { return self.alpha().clamp(0.0, 1.0) };
         let (t, closing) = self.lin();
         beside_fx(fx::blur_moments(kind), t, closing)
@@ -875,7 +929,28 @@ impl Panel {
         self.anim = match j { Some(j) if !draw::reduced_motion() => draw::Anim::Out(j.edge), Some(_) => draw::Anim::Fade, None => other };
     }
 
+    /// the Dynamic way a frame on (called before the menu's draw asks how far it is)
+    fn way_step(&mut self) {
+        if !self.configured || !self.way.can { return; }
+        let closing = self.closing.is_some();
+        // (part of the frame, out of an edge of the screen, or turning into another menu: that way)
+        if self.join.is_some() || self.morph != 0 || matches!(self.way.was.unwrap_or(self.anim), draw::Anim::Grow(_) | draw::Anim::Out(_) | draw::Anim::Glide(_) | draw::Anim::Side) || !draw::animations_on() || draw::reduced_motion() { self.way_off(); return; }
+        // (back into its module, also when it came out of another menu)
+        if closing && !self.way.on() && !self.way.no && draw::menu_dynamic() { self.way.want = true; }
+        if !self.way.on() { return; }
+        // (its own surface is clear on the way: no zoom of its own, no style's effect)
+        if self.way.was.is_none() { self.way.was = Some(self.anim); }
+        self.anim = draw::Anim::Fade;
+        self.way.k = match &mut self.way.dynm { Some(d) => d.step(closing), None => if closing { 0.9985 } else { 0.0005 } };
+    }
+    /// not that way (any more): as it opens otherwise
+    fn way_off(&mut self) {
+        if let Some(a) = self.way.was.take() { self.anim = a; }
+        self.way = Way { origin: self.way.origin, no: self.way.no, can: self.way.can, ..Default::default() };
+    }
+
     fn gone(&mut self) {
+        self.way = Way::default();
         self.turn.done();
         if let Some(v) = self.viewport.take() { v.destroy(); }
         if let Some(b) = self.blur.take() { b.destroy(); }
@@ -1037,7 +1112,9 @@ impl BoxGlide {
 struct HubWin {
     /// Dynamic (How menus open): wanted for this opening or closing; the bar's module it came out
     /// of (it goes back into it); the journey's own surface while it lasts (dynmenu.rs)
-    dyn_want: bool, dyn_from: Option<[f32; 4]>, dynm: Option<dynmenu::Dyn>,
+    dyn_no: bool, dyn_want: bool, dyn_from: Option<[f32; 4]>, dynm: Option<dynmenu::Dyn>,
+    /// the module it was opened from, and the page that was (another page goes back into its own)
+    origin: (Origin, Option<usize>),
     /// what moves by itself on it (draw::Motion), what's held under the pointer
     motion: std::cell::RefCell<draw::Motion>, pressed: Option<cc::Hit>,
     /// made taller or shorter while it was still opening (the Network and Media pages fit what's on
@@ -1178,7 +1255,9 @@ struct ShotWin { file: String, saved: bool, img: Option<tiny_skia::Pixmap>, outp
     hits: Vec<(f32, f32, f32, f32, shotprev::Hit)>, hover: Option<shotprev::Hit>, over: bool, since: Instant, stay: f32, shown: Instant, closing: Option<Instant>,
     /// the button pressed and the picture it was pressed on: let go over the same one, on the same
     /// picture, it acts (#189: let go over Delete acted on whatever the card showed by then)
-    pressed: Option<(shotprev::Hit, String)> }
+    pressed: Option<(shotprev::Hit, String)>,
+    /// when it was last drawn (shot_watch)
+    drawn: Instant }
 
 /// the welcome tour (welcome.rs), full screen on the focused monitor
 struct WelcomeWin { /// when it was last drawn (never more than ~660 times a second, whatever asks)
@@ -1263,6 +1342,8 @@ struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs
     /// the page shown (a new one fades in over the old: what the old looked like, since when)
     /// the window as it was last drawn, kept while the badge on Updates turns (badge_tick)
     base: Vec<u8>,
+    /// the window as it was with a picture of the boot animation on it: the next one goes over it
+    reel: Vec<u8>,
     /// its layout changing: the new one opens over the old (reveal.rs), and how solid its shadow was
     reveal: reveal::Reveal, shade: (f32, f32),
     /// what moves behind Islands' pieces, while nothing else does (sky_tick)
@@ -1274,9 +1355,10 @@ struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs
 impl WidgetWin {
     /// a point on its surface as its own picture has it (turned back about the middle when it's turned)
     fn own(&self, x: f64, y: f64) -> (f64, f64) {
-        if self.rot == 0.0 { return (x, y); }
+        if self.pose.flat() { return (x, y); }
+        if let Some(m) = self.pose.lay(self.spec.w as f32, self.spec.h as f32).map { let (x, y) = m.from(x as f32, y as f32); return (x as f64, y as f64); }
         let (cx, cy) = (self.boxed.0 as f32 / 2.0, self.boxed.1 as f32 / 2.0);
-        let (ux, uy) = widedit::unturn(x as f32, y as f32, cx, cy, self.rot);
+        let (ux, uy) = wshape::Turn::By(cx, cy, self.pose.a).from(x as f32, y as f32);
         ((ux - (self.boxed.0 as f32 - self.spec.w as f32) / 2.0) as f64, (uy - (self.boxed.1 as f32 - self.spec.h as f32) / 2.0) as f64)
     }
 }
@@ -1310,7 +1392,7 @@ struct Digits { key: String, w: i32, h: i32, base: Vec<u8>, last: Vec<u8>, rec: 
 
 /// what a bar's step of digits or levels alone goes by (App::island_step): when the bar was last
 /// looked at whole, where the pointer was, the levels drawn, no digit on its way in that picture
-struct OnlySmall { at: Instant, hover: Option<f32>, levels: Vec<u16>, settled: bool }
+struct OnlySmall { at: Instant, hover: Option<f32>, levels: Vec<u16>, settled: bool, cat: u64 }
 
 /// the levels as finely as a bar's visualiser shows them
 fn level_steps(l: &[f32]) -> Vec<u16> { l.iter().map(|v| (v * 200.0) as u16).collect() }
@@ -1383,8 +1465,8 @@ struct WidgetWin {
     lyric_moving: bool,
     shadow_at: Instant,
     shadow_wait: bool,
-    /// turned by so many degrees (its Angle), in a box this big (its own size when upright)
-    rot: f32,
+    /// how it lies (its Angle, its 3D), in a box this big (its own size when upright)
+    pose: wshape::Pose,
     boxed: (u32, u32),
     /// the Cyberpunk music widget's tab: what it says, and whether it's on its way
     tab: wcyber::TabAt,
@@ -1680,6 +1762,29 @@ impl PopPlace {
     }
 }
 
+/// something of the shell's own over the bar and the whole screen (which one), and how far its own
+/// buttons go down from the top and up from the bottom: the notifications stand clear of them
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct PopOver { who: u8, top: i32, bottom: i32 }
+/// how much of a screen `h` tall is taken along its top and its bottom by these panes (what lies in
+/// the middle, or takes most of the height, isn't of either)
+fn pane_rooms(panes: &[[f32; 4]], h: f32) -> (i32, i32) {
+    let top = panes.iter().map(|p| p[1] + p[3]).filter(|b| *b < h * 0.35).fold(0.0, f32::max);
+    let low = panes.iter().map(|p| p[1]).filter(|y| *y > h * 0.6).fold(h, f32::min);
+    (top.ceil() as i32, (h - low).ceil() as i32)
+}
+#[cfg(test)]
+mod pane_test {
+    #[test]
+    fn rooms_are_what_the_panes_take_along_the_edges() {
+        let panes = [[12.0, 12.0, 2536.0, 54.0], [400.0, 76.0, 900.0, 48.0], [12.0, 400.0, 268.0, 430.0], [12.0, 1334.0, 2536.0, 94.0]];
+        assert_eq!(super::pane_rooms(&panes, 1440.0), (124, 106));
+        assert_eq!(super::pane_rooms(&[], 1440.0), (0, 0));
+        // (a shop's room over nearly all of it is of neither edge)
+        assert_eq!(super::pane_rooms(&[[12.0, 76.0, 2536.0, 1350.0]], 1440.0), (0, 0));
+    }
+}
+
 /// the notification popups' surface (only while there are some)
 struct Popups {
     output: wl_output::WlOutput,
@@ -1689,6 +1794,8 @@ struct Popups {
     moved: bool,
     /// a fullscreen window is over the bar there
     full: bool,
+    /// something of the shell's own that takes the whole screen is (the widget editor, the whiteboard…)
+    over: Option<PopOver>,
     layer: LayerSurface,
     blur: Option<ExtBackgroundEffectSurfaceV1>,
     pool: SlotPool,
@@ -1719,7 +1826,8 @@ impl Drop for EdgeSensor {
 /// side (with the inside corners there) or along the bottom, keeping windows clear of it
 /// `side`: 0 and 1 the strips across the bar's two ends (they carry the inside corners), 2 the one
 /// along the far edge; `pos` the bar's edge they were made for (0 top, 1 bottom, 2 left, 3 right)
-struct FramePart { blur: BarBlur, screen: String, side: u8, pos: u8, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, drawn: String }
+/// `zone`: what keeps windows clear of a side strip, a surface of its own (not on mango)
+struct FramePart { zone: Option<LayerSurface>, layer_whole: bool, blur: BarBlur, screen: String, side: u8, pos: u8, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, drawn: String }
 
 struct DimSurf { layer: LayerSurface, viewport: Option<WpViewport>, pool: SlotPool, size: (u32, u32), configured: bool }
 /// one screen's Frutiger Aero atmosphere: drawn at half its size, scaled up by the compositor
@@ -1849,6 +1957,8 @@ struct App {
     /// a swipe
     thrown: Option<ThrowWin>,
     pop_press: Option<PopPress>,
+    /// the popups' surface as it was, till the one that takes its place has its first picture
+    pop_old: Option<Popups>,
     bus: Option<zbus::blocking::Connection>,
     dnd: bool,
     /// the charger: in or not (None: no charger), read at mains_at
@@ -1869,7 +1979,7 @@ struct App {
     osd_was: Option<f32>,
     /// what's shown over a game: the performance overlay, the keys on screen (gamehudwin.rs)
     keysounds: keysounds::Keys, lights: lights::Lights, said_last: Option<(lights::State, Option<String>)>,
-    huds: gamehudwin::Huds, hud_tx: channel::Sender<keyfeed::Msg>,
+    huds: gamehudwin::Huds, hud_tx: channel::Sender<keyfeed::Msg>, cat_tx: channel::Sender<keyfeed::Msg>, cat_seen: u64, cat_mouse: Option<keyfeed::Feed>, cat_pics: bool,
     /// one of the bar's small menus is open on Bedrock: told of Escape and clicks elsewhere (DROPS)
     drop_watch: Option<keyfeed::Outside>, drops_tx: channel::Sender<keyfeed::Msg>,
     /// the lock screen is up with a widget that shows the sound (visualiser, media): cava runs for it
@@ -1999,6 +2109,8 @@ struct App {
     /// kept at once had the compositor put the frame's side strips where they end at once, their
     /// corners there while the bar still slid down to them: cut off, a step against the bar
     frame_hold: bool,
+    /// the frame's strips drawn with the bar, to be sent once it is (draw_island)
+    frame_later: Option<Vec<wl_surface::WlSurface>>,
     /// the bar sent away with its key while a menu's open: that menu doesn't keep it (until none is)
     bar_sent: bool,
     /// the moment the bar's frame being drawn is drawn for (the frame's strips drawn for it too)
@@ -2094,6 +2206,9 @@ struct App {
     kb_on: Option<wl_surface::WlSurface>,
     /// a menu's being opened by a key (the shell's IPC), not by a click on the bar
     by_key: bool,
+    /// the last module of the bar that was clicked (None in it: something else's, the dock's), for
+    /// the menu it opens to come out of it
+    bar_hit: Option<(Instant, Option<(desk::Hit, usize)>)>,
     /// the wheel over the bar, gathered until it's a notch's worth
     bar_wheel: f64,
     widedit: Option<WEditWin>,
@@ -2481,6 +2596,9 @@ fn main() {
     // (a profile tried on in a scratch folder to draw its picture: started by the shell itself)
     if args.get(1).map(String::as_str) == Some("look") { std::process::exit(profshot::main(args.get(2))); }
     if args.get(1).map(String::as_str) == Some("read") { std::process::exit(reader::main(&args[2..])); }
+    // (wallpapers with the system's logo, made into a folder: nothing of the shell started)
+    if args.get(1).map(String::as_str) == Some("logo-walls") { std::process::exit(logowall::main(&args[2..])); }
+    if args.get(1).map(String::as_str) == Some("boot-art") { std::process::exit(if args.get(2).map(String::as_str) == Some("settled") { bootpage::settled(args.get(3)) } else { bootart::main(&args[2..]) }); }
     if args.get(1).map(String::as_str) == Some("livewall") { std::process::exit(livegpu::main(&args[2..])); }
     if args.get(1).map(String::as_str) == Some("clipplay") { std::process::exit(clipplay::main(&args[2..])); }
     if args.get(1).map(String::as_str) == Some("check") { std::process::exit(check::run(args.iter().any(|a| a == "--json"))); }
@@ -2549,6 +2667,7 @@ fn main() {
     let pool = SlotPool::new(1920 * HEIGHT as usize * 4 * 2, &shm).expect("shm pool");
     let (hub_tx, hub_rx) = channel::channel::<hub::Data>();
     let (hud_tx, hud_rx) = channel::channel::<keyfeed::Msg>();
+    let (cat_tx, cat_rx) = channel::channel::<keyfeed::Msg>();
     let (clips_tx, clips_rx) = channel::channel::<clipwin::Msg>();
     let (clips_keys_tx, clips_keys_rx) = channel::channel::<keyfeed::Msg>();
     let (drops_tx, drops_rx) = channel::channel::<keyfeed::Msg>();
@@ -2639,7 +2758,7 @@ fn main() {
         quick_notes: Vec::new(),
         quick_gen: 0,
         thrown: None,
-        pop_press: None,
+        pop_press: None, pop_old: None,
         bus: notify::serve(note_tx),
         dnd: settings::read().dnd,
         mains: { sounds::start(); lowbatt::start(); sounds::on_mains() },
@@ -2653,7 +2772,7 @@ fn main() {
         icons: iconwin::DeskIcons::default(),
         osd: None,
         osd_was: None,
-        huds: Default::default(), keysounds: Default::default(), lights: Default::default(), said_last: None, hud_tx, drop_watch: None, drops_tx,
+        huds: Default::default(), keysounds: Default::default(), lights: Default::default(), said_last: None, hud_tx, cat_tx, cat_seen: 0, cat_mouse: None, cat_pics: false, drop_watch: None, drops_tx,
         lock_sound: false,
         lock_state: SessionLockState::new(&globals, &qh),
         lock: None,
@@ -2716,7 +2835,7 @@ fn main() {
         frame_parts: Vec::new(),
         joins_turn: 0, strips_way: String::new(),
         frame_in: None,
-        frame_hold: false, bar_sent: false,
+        frame_hold: false, frame_later: None, bar_sent: false,
         slide_t: std::time::Instant::now(),
         frame_was_near: false,
         dim: Vec::new(), dim_to: None, idle_playing: false, media_shown: false, warn_over: Default::default(), warn_told: Default::default(), sail: None, aside: Vec::new(), clearing: false, edge_sensors: Vec::new(), edge_bridge: None, edge_last: None, ptr_on: None, hover_menu: None,
@@ -2746,7 +2865,7 @@ fn main() {
         editor: None,
         board: None, board_ink: Default::default(), map: None,
         kb_on: None,
-        by_key: false,
+        by_key: false, bar_hit: None,
         bar_wheel: 0.0,
         widedit: None,
         widedit_live_wait: false,
@@ -2971,6 +3090,10 @@ fn main() {
     let _ = clipseen::DRAW.set(seen_tx);
     ev.handle().insert_source(seen_rx, |e, _, app: &mut App| { if let channel::Event::Msg(()) = e { app.draw_settings(); if app.guest_on() { app.draw_hub(); } } }).ok();
     let _ = pages::REDRAW.set(page_tx);
+    // (the boot animation's preview: its next picture)
+    let (bf_tx, bf_rx) = channel::channel::<bool>();
+    let _ = bootpage::FRAME.set(bf_tx);
+    ev.handle().insert_source(bf_rx, |e, _, app: &mut App| { if let channel::Event::Msg(last) = e { app.boot_frame(last); } }).ok();
     ev.handle().insert_source(page_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(listed) = e {
             // (your picture changed: the lock screen's and the user card's too)
@@ -3074,6 +3197,7 @@ fn main() {
             }
             // (a new song, and a lyrics widget showing or the Media page open: its lyrics looked for)
             let wants = app.widgets.iter().any(|w| w.spec.kind == "media" && ["lyrics", "simpleLyrics", "karaoke"].contains(&w.spec.face.as_str()))
+                || !lock_lyrics(&settings::current()).is_empty()
                 || app.hub.as_ref().is_some_and(|h| h.tab == 6 || h.tab == 0 && cc::hublook::on(0));
             if wants { app.lyrics_look(&m); }
             // (a player that says "playing" while its place stands still, Firefox with a video that
@@ -3287,6 +3411,7 @@ fn main() {
     ev.handle().insert_source(clips_rx, |e, _, app: &mut App| { if let channel::Event::Msg(m) = e { app.clips_msg(m); } }).expect("clips source");
     ev.handle().insert_source(clips_keys_rx, |e, _, app: &mut App| { if let channel::Event::Msg(m) = e { app.clips_msg(clipwin::Msg::Key(m)); } }).expect("clips keys source");
     ev.handle().insert_source(hud_rx, |e, _, app: &mut App| { if let channel::Event::Msg(m) = e { app.hud_msg(m); } }).expect("overlay source");
+    ev.handle().insert_source(cat_rx, |e, _, app: &mut App| { if let channel::Event::Msg(m) = e { app.cat_heard(m); } }).expect("cat source");
     ev.handle().insert_source(hub_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(d) = e { if d != app.hub_data { app.hub_data = d; app.draw_hub(); } }
     }).expect("hub source");
@@ -3414,6 +3539,8 @@ fn main() {
             // menu opened and closed at once. A menu's second ask within a moment is let go)
             // (`monolith msg debug mem`: how much memory the shell holds, into its log)
             if buf.trim() == "debug mem" { mem_report(); continue; }
+            // (`debug code rest`: the code read once let go of now, for measuring; said in the log)
+            if buf.trim() == "debug code rest" { let t = Instant::now(); let kb = coderest::rest(); eprintln!("code rest: {kb} kB in {} us, {} kB left", t.elapsed().as_micros(), coderest::file_kb()); continue; }
             #[cfg(feature = "memprof")]
             if buf.trim() == "debug memprof" { eprintln!("{}", memprof::dump("monolith")); continue; }
             if twice_at_once(buf.trim(), Instant::now()) { eprintln!("ipc: \"{}\" asked twice at once (a key bound twice?): the second let go", buf.trim()); continue; }
@@ -3855,6 +3982,7 @@ fn main() {
             std::process::exit(75);
         }
         app.joins_round();
+        app.pops_round();
         // (letters the shell's font hasn't, wanted in this round's drawing: their fonts found and
         // read on a thread, the drawing goes on without them meanwhile)
         if let Some((chars, own, have)) = app.painter.spare_wants() {
@@ -3913,6 +4041,34 @@ fn slide_rows(px: &mut [u8], w: usize, h: usize, by: usize, down: bool, k: f32) 
     if k < 0.999 { let kk = (k.clamp(0.0, 1.0) * 256.0) as u32; for b in px.iter_mut() { *b = (*b as u32 * kk >> 8) as u8; } }
 }
 
+/// which way something slides out of sight
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Slid { Up, Down, Left, Right }
+/// what's still to be seen of a box slid `by` out past its surface's edge that way: its surface
+/// cuts it off there, so its shadow ends there too
+fn slid_box((x, y, w, h): (f32, f32, f32, f32), by: f32, to: Slid) -> (f32, f32, f32, f32) {
+    match to {
+        Slid::Up => (x, y, w, (h - by).max(0.0)),
+        Slid::Down => (x, y + by, w, (h - by).max(0.0)),
+        Slid::Left => (x, y, (w - by).max(0.0), h),
+        Slid::Right => (x + by, y, (w - by).max(0.0), h),
+    }
+}
+#[cfg(test)]
+mod slid_test {
+    use super::*;
+    /// a slid box keeps the end that's still on its surface, and is never less than nothing
+    #[test]
+    fn a_slid_box_is_what_shows() {
+        let b = (0.0, 0.0, 600.0, 40.0);
+        assert_eq!(slid_box(b, 0.0, Slid::Up), b);
+        assert_eq!(slid_box(b, 10.0, Slid::Up), (0.0, 0.0, 600.0, 30.0));
+        assert_eq!(slid_box(b, 10.0, Slid::Down), (0.0, 10.0, 600.0, 30.0));
+        assert_eq!(slid_box((0.0, 0.0, 40.0, 600.0), 15.0, Slid::Right), (15.0, 0.0, 25.0, 600.0));
+        assert_eq!(slid_box((0.0, 0.0, 40.0, 600.0), 50.0, Slid::Left).2, 0.0);
+    }
+}
+
 /// the bar's shadow: an island or a full bar at the edge in its own shape (the ears are part of it, so
 /// nothing lies grey in them); a floating bar all round; a frame or separate pills none
 fn bar_shadow(sh: &mut shadow::Shadow, surf: &wl_surface::WlSurface, spec: &island::Spec, lw: f32, lh: f32, k_slide: f32, l: Option<shadow::Look>, open: &[(f32, f32, Option<joined::Bend>)]) {
@@ -3923,6 +4079,12 @@ fn bar_shadow(sh: &mut shadow::Shadow, surf: &wl_surface::WlSurface, spec: &isla
     // (none where a see-through card hangs from it: it's the same piece there, and the shadow showed
     // through the card, its glass greyer than the bar's from the bar's edge down)
     let _open = shadow::left_open(if side || spec.style == "frame" { Vec::new() } else { open.iter().map(|o| (o.0, o.1, o.2.unwrap_or((e, e, 0.0)))).collect() });
+    // (sliding, it goes along: it faded where the bar had been, a dark outline of it with the hole
+    // the bar's own shape makes in it, below a bar already half gone)
+    let by = ((1.0 - k_slide.clamp(0.0, 1.0)) * if side { lw } else { lh }).round();
+    let gone = if side { if spec.side == 2 { Slid::Right } else { Slid::Left } } else if spec.bottom { Slid::Down } else { Slid::Up };
+    let boxed = (slid_box(boxed.0, by, gone), boxed.1);
+    let edge_y = if spec.bottom { by } else { -by };
     match spec.style.as_str() {
         // (down a side: a panel off the edge, its shadow all round. Not the Frame's: it's a side
         // of the frame, and the other three have none; it stood there as the bar slid out)
@@ -3930,10 +4092,31 @@ fn bar_shadow(sh: &mut shadow::Shadow, surf: &wl_surface::WlSurface, spec: &isla
         // (grown out of the edge: the shadow of its real shape, its ears and round corners.
         // A plain box's shadow cut off along a line just above its bottom showed that line
         // beside the corners)
-        "island" => shadow::frame_edge(sh, (0.0, 0.0, lw, lh), r, k_slide, l, shadow::Edge { e, bottom: spec.bottom }),
-        "fill" => shadow::frame_edge(sh, (0.0, 0.0, lw, lh), island::fill_round(spec), k_slide, l, shadow::Edge { e: 0.0, bottom: spec.bottom }),
+        "island" => shadow::frame_edge(sh, (0.0, edge_y, lw, lh), r, k_slide, l, shadow::Edge { e, bottom: spec.bottom }),
+        "fill" => shadow::frame_edge(sh, (0.0, edge_y, lw, lh), island::fill_round(spec), k_slide, l, shadow::Edge { e: 0.0, bottom: spec.bottom }),
         "solid" => shadow::frame(sh, boxed.0, boxed.1, k_slide, l),
         _ => shadow::frame(sh, (0.0, 0.0, 1.0, 1.0), 0.0, 0.0, None),
+    }
+}
+
+/// how far in a bar `k` of the way out ends, on the pixel its own drawing ends on (it's moved out by
+/// a whole number of them): rounded any other way, the frame's strips were a pixel off it at times
+fn bar_end(k: f32, room: f32, scale: f32) -> f32 {
+    let all = room * scale;
+    (all - ((1.0 - k) * all).round()) / scale
+}
+#[cfg(test)]
+mod bar_end_test {
+    #[test]
+    fn the_strips_start_where_the_bar_ends() {
+        for sc in [1.0f32, 2.0, 3.0] {
+            for i in 0..=4000 {
+                let k = i as f32 / 4000.0;
+                let h = 40.0 * sc;
+                let bar = h - ((1.0 - k) * h).round();
+                assert_eq!((super::bar_end(k, 40.0, sc) * sc).round(), bar, "k {k} at {sc}");
+            }
+        }
     }
 }
 
@@ -4494,6 +4677,24 @@ impl App {
         let (b, sp) = (self.bars.get(i)?, self.island.as_ref()?);
         Some(sp.place(b.wall.size.0 as f32, b.wall.size.1 as f32, b.width as f32))
     }
+    /// the body of the bar to be seen on that screen, along the top or bottom (logical: where it
+    /// starts from the left, how long), an island's ears aside. None: no bar there, one tucked
+    /// away, one down a side
+    fn bar_body(&self, output: &wl_output::WlOutput) -> Option<(f32, f32)> {
+        let i = self.bars.iter().position(|b| &b.output == output)?;
+        let b = &self.bars[i];
+        if b.hidden || b.tucked || !b.configured { return None; }
+        let sp = self.island.as_ref()?;
+        if sp.side != 0 { return None; }
+        let (r, e) = (self.bar_at(i)?, island::ear(sp));
+        (r[2] - 2.0 * e > 40.0).then_some((r[0] + e, r[2] - 2.0 * e))
+    }
+    /// the same for a small menu that hangs from the bar there (`place`: where that menu opens):
+    /// not out of the Frame, a mini bar or a side of the screen, which place it their own way
+    fn drop_body(&self, output: &wl_output::WlOutput, place: &str) -> Option<(f32, f32)> {
+        if !matches!(place, "off" | "start" | "center" | "end") || self.framed(output) || self.drop_from.as_ref().is_some_and(|d| d.0.elapsed() <= Duration::from_millis(150)) { return None; }
+        self.bar_body(output)
+    }
     /// where on its screen a place along bar `i` is (a bar along the top or bottom: how far from
     /// the left; one down a side: how far down)
     fn bar_along(&self, i: usize, along: f64) -> f64 {
@@ -4690,12 +4891,19 @@ impl App {
                     (2, _) => { layer.set_anchor(across | Anchor::RIGHT); layer.set_size(fw, 0); }
                     _ => { layer.set_anchor(across | Anchor::LEFT); layer.set_size(fw, 0); }
                 }
-                layer.set_exclusive_zone(fw as i32);
+                // (a side strip is as long as the screen whatever the bar does, and its room is kept by a
+                // surface of its own. Laid out after the bar it moved down and got shorter each time the
+                // bar's room came back, and up again as it went: until it had drawn itself anew its old
+                // picture stood a bar's height off, the frame cut there for a frame)
+                // (the strip along the bar's own edge too: its room goes as the bar's comes)
+                let whole = side != 2 && !mango::here();
+                let zone = whole.then(|| self.frame_zone(&output, pos, side, fw as i32));
+                layer.set_exclusive_zone(if whole { -1 } else { fw as i32 });
                 layer.set_keyboard_interactivity(KeyboardInteractivity::None);
                 // (clicks go through: it's a frame, not a control)
                 if let Ok(r) = Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
                 layer.commit();
-                self.frame_parts.push(FramePart { blur: BarBlur::new(self.blur.as_ref(), &layer, &self.qh), screen: name.clone(), side, pos, layer, pool: None, size: (0, 0), configured: false, drawn: String::new() });
+                self.frame_parts.push(FramePart { zone, layer_whole: whole, blur: BarBlur::new(self.blur.as_ref(), &layer, &self.qh), screen: name.clone(), side, pos, layer, pool: None, size: (0, 0), configured: false, drawn: String::new() });
                 match made.iter_mut().find(|m| m.0 == name) { Some(m) => m.1 |= side < 3, None => made.push((name.clone(), side < 3)) }
             }
         }
@@ -4710,6 +4918,35 @@ impl App {
             if let Some(i) = self.bars.iter().position(|b| b.name == name && !b.mini_zones.is_empty()) { self.bars[i].mini_zones.clear(); self.mini_zones(i); }
         }
         self.draw_frame();
+    }
+
+    /// the room a strip of the frame keeps from windows, a clear surface of its own
+    fn frame_zone(&self, output: &wl_output::WlOutput, pos: u8, side: u8, room: i32) -> LayerSurface {
+        let s = self.compositor.create_surface(&self.qh);
+        let z = self.layer_shell.create_layer_surface(&self.qh, s, Layer::Bottom, Some("monolith-native-frame-reserve"), Some(output));
+        // (the edge it's along: 0 top, 1 bottom, 2 left, 3 right)
+        let edge = match (side, pos < 2) { (3, _) => pos, (0, true) => 2, (_, true) => 3, (0, false) => 0, _ => 1 };
+        let one = match edge { 0 => Anchor::TOP, 1 => Anchor::BOTTOM, 2 => Anchor::LEFT, _ => Anchor::RIGHT };
+        if edge < 2 { z.set_anchor(one | Anchor::LEFT | Anchor::RIGHT); z.set_size(0, 1); } else { z.set_anchor(one | Anchor::TOP | Anchor::BOTTOM); z.set_size(1, 0); }
+        z.set_exclusive_zone(room);
+        z.set_keyboard_interactivity(KeyboardInteractivity::None);
+        z.commit();
+        z
+    }
+    /// the bar on its way back for good: the room of the strip along its edge let go of, the bar keeps
+    /// its own from the start (and kept again if it turns round)
+    fn frame_near_room(&mut self) {
+        if mango::here() { return; }
+        let fw = prefs::load()["bar"]["frameWidth"].as_f64().unwrap_or(8.0).clamp(2.0, 40.0) as i32;
+        for i in 0..self.frame_parts.len() {
+            let f = &self.frame_parts[i];
+            if f.side != 3 || f.zone.is_none() == self.frame_hold { continue; }
+            let made = if self.frame_hold { None } else {
+                let Some(out) = self.bars.iter().find(|b| b.name == f.screen).map(|b| b.output.clone()) else { continue };
+                Some(self.frame_zone(&out, f.pos, 3, fw))
+            };
+            self.frame_parts[i].zone = made;
+        }
     }
 
     /// the Frame style's bar away from its edge (hiding): a strip of the frame along that edge too
@@ -4774,7 +5011,9 @@ impl App {
             let long = if f.pos < 2 { f.size.1 } else { f.size.0 } as i32;
             let under = !near && f.side < 2 && self.bars.iter().find(|bb| bb.name == f.screen).and_then(|bb| self.outputs.info(&bb.output)).and_then(|o| o.logical_size).is_some_and(|l| long > 0 && long == if f.pos < 2 { l.1 } else { l.0 });
             let near = near || under;
-            let out_px = if under { spec.reserve() as f32 } else if near { self.bars.iter().find(|bb| bb.name == f.screen).map_or(0.0, |bb| frame_k(bb.slide.now_at(self.slide_t), &spec) * spec.reserve() as f32) } else { 0.0 };
+            // (the bar as high as it's drawn: its next height counts once it has it)
+            let deep = spec.reserve() as f32 + self.bars.iter().find(|bb| bb.name == f.screen).and_then(|bb| bb.seen_h).map_or(0.0, |h| h as f32 - spec.height as f32);
+            let out_px = if under { deep } else if near { self.bars.iter().find(|bb| bb.name == f.screen).map_or(0.0, |bb| bar_end(frame_k(bb.slide.now_at(self.slide_t), &spec), deep, bb.scale.max(1) as f32)) } else { 0.0 };
             let edge_in = out_px.max(fw);
             // (the strip along the hiding bar's edge is the newest, and mango gives the newest its room first: the
             // side strips end where it begins, that much short of the screen's edge. Measured from their own end,
@@ -4789,7 +5028,7 @@ impl App {
             let open = self.bars.iter().find(|bb| bb.name == f.screen).map_or(Vec::new(), |bb| joined::open(&bb.output.id(), its_edge));
             // (its width, corners and side first: frame_sync keeps a strip whose key starts with them. With
             // the menus' openings first, every settings change made the frame and the dock anew)
-            let key = format!("{fw} {fr} {} {near} {edge_in:.1} {short} {near_shown} {} {:?} {:?} {ow} {} {:?} {open:?} {}", f.side, f.pos, fill, line, top_h, f.size, if glass { finish::glass_stamp() } else { format!("{blur_on}") });
+            let key = format!("{fw} {fr} {} {near} {edge_in:.2} {short} {near_shown} {} {:?} {:?} {ow} {} {:?} {open:?} {}", f.side, f.pos, fill, line, top_h, f.size, if glass { finish::glass_stamp() } else { format!("{blur_on}") });
             if f.drawn == key { continue; }
             let (lw, lh) = f.size;
             let (w, h) = ((lw as i32) * scale, (lh as i32) * scale);
@@ -4888,8 +5127,11 @@ impl App {
                     // (the strip along the far edge: all fill, its outline along its inner side between
                     // the corners, and the corners' ends that are on it, as the bar does on its
                     // side: this strip lies over the side strips' ends, it covered their curves)
-                    if glass { finish::flat(&mut pm, &[finish::Flat::Box(0.0, 0.0, wf, hf, 0.0)], spec.opacity * fade * ck.clamp(0.0, 1.0)); }
-                    draw::Painter::pill_plain(&mut pm, 0.0, 0.0, wf, hf, 0.0, fill);
+                    // (the one along the bar's edge is as long as the screen: its ends are the side strips')
+                    let e = if f.side == 3 && f.layer_whole { ff } else { 0.0 };
+                    let (bx, by, bw, bh) = if f.pos < 2 { (e, 0.0, wf - 2.0 * e, hf) } else { (0.0, e, wf, hf - 2.0 * e) };
+                    if glass { finish::flat(&mut pm, &[finish::Flat::Box(bx, by, bw, bh, 0.0)], spec.opacity * fade * ck.clamp(0.0, 1.0)); }
+                    draw::Painter::pill_plain(&mut pm, bx, by, bw, bh, 0.0, fill);
                     let l = ow * sc;
                     if let Some(lc) = line {
                         // (the strip along the bar's edge: its inner side the other way)
@@ -4950,7 +5192,7 @@ impl App {
             srf.damage_buffer(0, 0, w, h);
             // (fading in at the new edge: a frame after this one, the next step of it)
             if self.frame_in.is_some() { srf.frame(&self.qh, FrameCallbackData(srf.clone())); }
-            if buffer.attach_to(srf).is_ok() { f.layer.commit(); }
+            if buffer.attach_to(srf).is_ok() { match &mut self.frame_later { Some(v) => v.push(srf.clone()), None => f.layer.commit() } }
             f.drawn = key;
         }
     }
@@ -5028,7 +5270,20 @@ impl App {
         if let (Some(old), Some(new)) = (&self.island, &want) {
             let shape = |x: &island::Spec| (x.style.clone(), x.height, x.margin, x.len_mode.clone(), (x.len * 1000.0) as i64, x.len_px as i64, x.bottom);
             if shape(old) != shape(new) && old.bottom == new.bottom && old.desk == new.desk && old.side == 0 && new.side == 0 && draw::anim_speed() > 0.0 {
-                for b in &mut self.bars { if b.configured && !b.tucked { b.morph = Some((old.clone(), b.width, Instant::now())); b.morph_resize = false; } }
+                // (its size alone: no change of style. The Frame's sides start under it at once, and a
+                // bar still growing to them left a gap there: it's as tall as it's set)
+                let size = (&old.style, &old.opts["shape"]) == (&new.style, &new.opts["shape"]);
+                for b in &mut self.bars {
+                    if !b.configured || b.tucked { continue; }
+                    if size && new.style == "frame" { b.morph = None; b.morph_size = None; b.morph_resize = false; continue; }
+                    // (a slider: on from where it has got to, step after step)
+                    let mid = b.morph_size.filter(|_| b.morph.is_some());
+                    let mut from = old.clone();
+                    let w = match mid { Some((h, m, w)) => { (from.height, from.margin) = (h, m); w } None => b.width };
+                    b.morph = Some((from.clone(), w, Instant::now()));
+                    b.morph_size = size.then_some((from.height, from.margin, w));
+                    b.morph_resize = false;
+                }
             }
         }
         if want != self.island {
@@ -5137,6 +5392,12 @@ impl App {
     }
 
     fn draw_island(&mut self, i: usize) {
+        self.draw_island_now(i);
+        // (the frame's strips sent right after the bar: sent first, with the bar still to be drawn,
+        // the two were a pixel apart for a frame now and then as it slid)
+        for s in self.frame_later.take().into_iter().flatten() { s.commit(); }
+    }
+    fn draw_island_now(&mut self, i: usize) {
         self.slide_t = std::time::Instant::now();
         // (the Frame style with the bar hiding: the frame's corners at its edge follow the bar as it
         // slides out and back, drawn with it each frame (draw_frame keeps what hasn't changed))
@@ -5145,15 +5406,17 @@ impl App {
         if self.frame_was_near && !near_set && framed && draw::anim_speed() > 0.0 { self.frame_hold = true; }
         if near_set || !framed { self.frame_hold = false; }
         self.frame_was_near = near_set;
-        if self.frame_hold && self.bars.iter().all(|b| !b.slide.moving() && b.slide.now() >= 0.999) {
+        self.frame_near_room();
+        if self.frame_hold && self.bars.iter().all(|b| !b.slide.moving_at(self.slide_t) && b.slide.now_at(self.slide_t) >= 0.999) {
             // (all the way in: the frame as the bar always there has it, the bar's room kept)
             self.frame_hold = false;
             self.frame_sync();
             for j in 0..self.bars.len() { if j != i { self.draw_island(j); } }
         }
-        if self.frame_near_now() { self.draw_frame(); }
+        if self.frame_near_now() { self.frame_later.get_or_insert_with(Vec::new); self.draw_frame(); }
         let vis_on = self.island_vis_moves();
         let song_on = self.island_song();
+        let cat_on = self.cat_on_bar();
         // (Blur behind panels, not over a fullscreen app when Blur over fullscreen apps is off or Game mode is on)
         let blur_on = self.blur_here(i);
         // (Smooth sailing: the bar glides in first)
@@ -5165,7 +5428,7 @@ impl App {
         // it hides itself, and is only then gone; switched back on, it slides in. It went and came
         // at once)
         let off = spec.hidden.contains(&name);
-        let leaving = { let b = &self.bars[i]; off && b.configured && !b.hidden && draw::anim_speed() > 0.0 && !(b.tucked && !b.slide.moving()) };
+        let leaving = { let b = &self.bars[i]; off && b.configured && !b.hidden && draw::anim_speed() > 0.0 && !(b.tucked && !b.slide.moving_at(self.slide_t)) };
         let hidden = off && !leaving;
         if !off && self.bars[i].hidden && draw::anim_speed() > 0.0 { let b = &mut self.bars[i]; b.tucked = true; b.slide = draw::Tween::at(0.0); }
         let falling = self.fall_hides(&name);
@@ -5192,7 +5455,9 @@ impl App {
         // where it sits; never while the pointer's on it (a moment's grace after) or a menu's open)
         let always = spec.show != "edge" && spec.show != "dodge";
         // (the room it keeps: none yet while the frame waits for it to come all the way in)
-        let keeps = always && !self.frame_hold;
+        // (that was for all: a window stayed where it was till the bar was in, and showed through a
+        // see-through one coming over it. Only mango's strips still move with the bar's room)
+        let keeps = always && !(self.frame_hold && mango::here());
         let grace = bar.left_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
         // (one that comes out of the bar needs it there. One that floats (the search in the middle of
         // the screen) only keeps a bar that's out, and not when the bar was sent away with its key
@@ -5225,7 +5490,7 @@ impl App {
             // (as the dock goes: out in a little under a third of a second easing to a stop, in over
             // half a second starting gently; on the fast-starting curve it was most of the way out
             // in its first frame, a jump)
-            bar.slide.go(if want_away { 0.0 } else { 1.0 }, if speed > 0.0 { (if want_away { 0.3 } else { 0.45 }) / speed } else { 0.0 }, if want_away { draw::AWAY } else { draw::STANDARD });
+            bar.slide.go_at(if want_away { 0.0 } else { 1.0 }, if speed > 0.0 { (if want_away { 0.3 } else { 0.45 }) / speed } else { 0.0 }, if want_away { draw::AWAY } else { draw::STANDARD }, self.slide_t);
             bar.drawn.clear();
             // (there at once, no frame after this one: the frame's strips go along now, or they stood
             // where they were until something else drew them)
@@ -5233,7 +5498,7 @@ impl App {
         }
         let tray: Vec<Option<&tiny_skia::Pixmap>> = self.tray.iter().filter(|t| !t.passive).map(|t| t.icon.as_ref()).collect();
         let bar = &mut self.bars[i];
-        let away = bar.tucked && !bar.slide.moving();
+        let away = bar.tucked && !bar.slide.moving_at(self.slide_t);
         // (changing style: the background moving from the old shape to the new over a moment, what's
         // on the bar crossfading; the surface as big as both meanwhile)
         if side { bar.morph = None; }
@@ -5242,6 +5507,7 @@ impl App {
         if !side && !hidden && !away && bar.morph.is_none() && bar.configured && draw::anim_speed() > 0.0 && bar.applied.starts_with("island|") && bar.width > 0 && bar.width != want_w && !self.fall.is_some() {
             bar.morph = Some((spec.clone(), bar.width, Instant::now()));
             bar.morph_resize = true;
+            bar.morph_size = None;
         }
         if let Some((from, fw, t0)) = bar.morph.clone() {
             let resize = bar.morph_resize;
@@ -5250,7 +5516,17 @@ impl App {
             if t < 1.0 && !hidden && !away {
                 let k = draw::curve(draw::OUT_CUBIC, t.clamp(0.0, 1.0));
                 let (w0, h0, m0, w1, h1, m1) = (fw.max(1), from.height.max(1), from.margin, want_w.max(1), spec.height.max(1), spec.margin);
-                let (uw, uh) = (w0.max(w1), (m0 + h0).max(m1 + h1));
+                // (its size alone: the bar as it is at this size, as long as what's on it needs)
+                let mid = bar.morph_size.map(|_| {
+                    let mix = |x: u32, y: u32| (x as f32 + (y as f32 - x as f32) * k).round().max(0.0) as u32;
+                    let mut sp = spec.clone();
+                    (sp.height, sp.margin) = (mix(h0, h1), mix(m0, m1));
+                    let w = mix(w0, w1);
+                    let w = if sp.len_mode == "fit" { w.max(island::whole_width(island::content_width(&mut self.painter, &sp, &d, &tray).ceil() as u32, &sp, sw)) } else { w };
+                    (sp, w.max(1))
+                });
+                if let Some((sp, w)) = &mid { bar.morph_size = Some((sp.height, sp.margin, *w)); }
+                let (uw, uh) = (w0.max(w1).max(mid.as_ref().map_or(0, |m| m.1)), (m0 + h0).max(m1 + h1));
                 let mkey = format!("morph|{uw}|{uh}|{}", spec.bottom);
                 if bar.applied != mkey {
                     let resized = !bar.configured || (bar.conf_size != (uw, uh) && bar.size_set != Some((uw, uh, false, false)));
@@ -5277,7 +5553,7 @@ impl App {
                 let place = |w: u32, h: u32, m: u32| -> (f32, f32, f32, f32) { let x = (uw - w) as f32 / 2.0; let y = if spec.bottom { (uh - m - h) as f32 } else { m as f32 }; (x * scf, y * scf, w as f32 * scf, h as f32 * scf) };
                 let (a, b) = (place(w0, h0, m0), place(w1, h1, m1));
                 let lerp = |x: f32, y: f32| x + (y - x) * k;
-                let (ix, iy, iw, ih) = (lerp(a.0, b.0), lerp(a.1, b.1), lerp(a.2, b.2), lerp(a.3, b.3));
+                let (ix, iy, iw, ih) = match &mid { Some((sp, w)) => { let r = place(*w, sp.height, sp.margin); (r.0.round(), r.1, r.2, r.3) } None => (lerp(a.0, b.0), lerp(a.1, b.1), lerp(a.2, b.2), lerp(a.3, b.3)) };
                 let (f0, r0, e0, on0) = island::bg_look(&self.painter, &from, scf);
                 let (f1, r1, e1, on1) = island::bg_look(&self.painter, &spec, scf);
                 let (r, e) = (lerp(r0, r1), lerp(e0, e1));
@@ -5285,7 +5561,7 @@ impl App {
                 let mix = |c0: tiny_skia::Color, c1: tiny_skia::Color| tiny_skia::Color::from_rgba(lerp(c0.red(), c1.red()), lerp(c0.green(), c1.green()), lerp(c0.blue(), c1.blue()), lerp(c0.alpha(), c1.alpha()) * on).unwrap_or(c1);
                 // (Liquid glass: the moving background is glass too, bending the wallpaper where the
                 // surface sits (in the middle of its edge), not a flat fill)
-                let glass_now = resize && draw::look().liquid && !bar.away_set;
+                let glass_now = (resize || mid.is_some()) && draw::look().liquid && !bar.away_set;
                 let _glass = {
                     let ox = ((sw - uw as f64) / 2.0).round() as i32;
                     let oy = if spec.bottom { (sh - uh as f64).round() as i32 } else { 0 };
@@ -5298,8 +5574,12 @@ impl App {
                     // has this frame, ears, glass and fill as it stands. It was a plain pill of
                     // glass alone: a solid bar turned see-through for as long as it took, and its
                     // ears went and came back)
-                    if resize && spec.style == "island" && from.style == "island" && iy.abs() < 0.5 && (ih - ch as f32).abs() < 1.0 {
-                        island::island_bg(&mut pm, &spec, ix, iw, ih, scf, f1);
+                    if let Some((sp, _)) = mid.as_ref().filter(|m| m.0.style == "island") {
+                        if draw::look().liquid { island::island_bg(&mut pm, sp, (ix, iy), iw, ih, scf, f1); }
+                    } else if mid.is_some() && !draw::look().liquid {
+                        // (drawn with what's on it, below)
+                    } else if resize && spec.style == "island" && from.style == "island" && iy.abs() < 0.5 && (ih - ch as f32).abs() < 1.0 {
+                        island::island_bg(&mut pm, &spec, (ix, 0.0), iw, ih, scf, f1);
                     } else {
                         draw::capped(r.max(0.0), || draw::Painter::pill(&mut pm, ix, iy - ey, iw, ih + e, iw.min(ih + e) / 2.0, c));
                     }
@@ -5331,7 +5611,15 @@ impl App {
                         }
                     }
                 }
-                for (sp, w, h, fade) in [(&from, w0, h0, if resize { 0.0 } else { 1.0 - k }), (&spec, w1, h1, if resize { 0.0 } else { k })] {
+                if let Some((sp, w)) = &mid {
+                    let (pw, ph) = (*w as i32 * sc, sp.height as i32 * sc);
+                    let mut layer = vec![0u8; (pw * ph * 4) as usize];
+                    let _ = island::paint_with(&mut self.painter, &mut layer, pw as u32, ph as u32, scf, sp, &d, &tray, &levels, !draw::look().liquid);
+                    let all = island::Glide { new: true, x0: 0.0, x1: pw as f32, shift: ix, clip: (f32::MIN, f32::MAX), alpha: 1.0 };
+                    island::glide_put(canvas, cw, ch, &layer, pw, ph, &all, iy as i32, (0, cw));
+                }
+                let faded = !resize && mid.is_none();
+                for (sp, w, h, fade) in [(&from, w0, h0, if faded { 1.0 - k } else { 0.0 }), (&spec, w1, h1, if faded { k } else { 0.0 })] {
                     if fade <= 0.01 { continue; }
                     let (pw, ph) = (w as i32 * sc, h as i32 * sc);
                     let mut layer = vec![0u8; (pw * ph * 4) as usize];
@@ -5362,7 +5650,7 @@ impl App {
                     let l = shadow::look_in(&self.painter.colors).filter(|_| !bar.away_set && spec.opacity > 0.15);
                     let ks = frame_k(bar.slide.now_at(self.slide_t), &spec);
                     match spec.style.as_str() {
-                        "island" => shadow::frame_edge(sh, rect, island::bar_round(rect.2.min(rect.3)), ks, l, shadow::Edge { e: island::ear(&spec), bottom: spec.bottom }),
+                        "island" => shadow::frame_edge(sh, rect, island::bar_round(rect.2.min(rect.3)), ks, l, shadow::Edge { e: island::ear(mid.as_ref().map_or(&spec, |m| &m.0)), bottom: spec.bottom }),
                         "fill" => shadow::frame_edge(sh, rect, island::fill_round(&spec), ks, l, shadow::Edge { e: 0.0, bottom: spec.bottom }),
                         "solid" => { let (b, r) = finish::cast_box(bar.layer.wl_surface(), rect, island::bar_round(rect.2.min(rect.3))); shadow::frame(sh, b, r, ks, l) }
                         _ => shadow::frame(sh, (0.0, 0.0, 1.0, 1.0), 0.0, 0.0, None),
@@ -5379,6 +5667,7 @@ impl App {
             }
             bar.morph = None;
             bar.morph_resize = false;
+            bar.morph_size = None;
             bar.applied.clear();
             bar.frame_asked = false;
         }
@@ -5415,7 +5704,8 @@ impl App {
             bar.frame_asked = false;
             // (keeping no room, it's placed whatever else keeps some: a mini bar's strip at its edge
             // pushed it down the screen)
-            bar.layer.set_exclusive_zone(if hidden || !keeps { -1 } else { spec.reserve().max(bar.zone_min) });
+            let zone = if hidden || !keeps { -1 } else { spec.reserve().max(bar.zone_min) };
+            bar.layer.set_exclusive_zone(zone);
             bar.kept = if hidden || !keeps { None } else { Some((spec.edge(), spec.reserve().max(bar.zone_min))) };
             bar.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             bar.layer.set_size(size_now.0, size_now.1);
@@ -5452,13 +5742,16 @@ impl App {
         // (its Now playing as Segments or Record: the song's line waves, the disc turns, by the clock)
         let key = if song_on { format!("{key}|{}", (draw::clock_s() * 125.0) as u64) } else { key };
         if song_on { bar_song_again(&self.handle); }
+        // (the bongo cat: where its paws are)
+        let cat = if cat_on { cat::stamp() } else { 0 };
+        let key = if cat_on { format!("{key}|{cat:x}") } else { key };
         if bar.drawn == key && bar.click.0.is_none() { return; }
         let (w, h) = if side { (spec.height as i32 * bar.scale, bar.width as i32 * bar.scale) } else { (bar.width as i32 * bar.scale, spec.height as i32 * bar.scale) };
         // (nothing changed but a digit of its clock on its way: only the digits' corner drawn
         // again, and only that corner said to have changed (#43: the whole bar, glass and all,
         // about 25 times a second for each second's change))
-        let still = k_slide >= 0.999 && fade_in >= 0.999 && !bar.away_set && bar.click.0.is_none() && !bar.slide.moving() && !apps_moving && d.wiggle.is_none() && !island::moving_besides_digits();
-        if still && (digitfade::moving() || vis_on || song_on) && bar.digits.as_ref().is_some_and(|g| g.key == key_still && g.w == w && g.h == h && (!(vis_on || song_on) || !g.rec.vis.is_empty())) {
+        let still = k_slide >= 0.999 && fade_in >= 0.999 && !bar.away_set && bar.click.0.is_none() && !bar.slide.moving_at(self.slide_t) && !apps_moving && d.wiggle.is_none() && !island::moving_besides_digits();
+        if still && (digitfade::moving() || vis_on || song_on || cat_on) && bar.digits.as_ref().is_some_and(|g| g.key == key_still && g.w == w && g.h == h && (!(vis_on || song_on || cat_on) || !g.rec.vis.is_empty())) {
             let Ok((buffer, canvas)) = self.pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
             let Some(g) = bar.digits.as_mut() else { return };
             let boxes = g.frame(&mut self.painter, canvas, &self.bar_levels);
@@ -5469,7 +5762,7 @@ impl App {
             let s = &s.clone();
             if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
             bar.drawn = if digitfade::moving() { SMALL.into() } else { key };
-            bar.only_small = Some(OnlySmall { at: Instant::now(), hover: bar.hover_x.map(|x| x as f32), levels: level_steps(&self.bar_levels), settled: !digitfade::moving() });
+            bar.only_small = Some(OnlySmall { at: Instant::now(), hover: bar.hover_x.map(|x| x as f32), levels: level_steps(&self.bar_levels), settled: !digitfade::moving(), cat });
             return;
         }
         let Ok((buffer, canvas)) = self.pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
@@ -5522,7 +5815,7 @@ impl App {
         // (a module's highlight still fading: a frame after this one)
         let fading = island::hover_moving() | island::drew_moving() | bar.click.paint(canvas, w, h, bar.scale);
         // (sliding: towards its edge and fading; fully away, nothing of it drawn)
-        let sliding = bar.slide.moving();
+        let sliding = bar.slide.moving_at(self.slide_t);
         if bar.away_set || k_slide.min(fade_in) <= 0.001 { canvas.fill(0); bar.hits.clear(); }
         // (down a side: out past its side, as the others past theirs. It faded where it stood: the
         // frame's line, on its way with the frame, ran down the middle of a half-gone bar)
@@ -5554,6 +5847,8 @@ impl App {
         let s = &s.clone();
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
         bar.drawn = if fading { String::new() } else { key };
+        // (the frame's sides go along, in the same picture of the screen)
+        if bar.seen_h.replace(spec.height) != Some(spec.height) && spec.style == "frame" { self.draw_frame(); }
     }
 
     /// a step of the bar's clock digits or visualiser and nothing else: only their boxes drawn, on
@@ -5566,14 +5861,15 @@ impl App {
         if self.sail.is_some() || !self.aside.is_empty() || self.fall.is_some() || self.task_edit || self.task_drag.is_some() || self.frame_hold || island::moving_besides_digits() { return false; }
         let vis_on = self.island_vis_moves();
         let song_on = self.island_song();
+        let cat = if self.cat_on_bar() { cat::stamp() } else { 0 };
         let Some(bar) = self.bars.get_mut(i) else { return false };
         if bar.drawn.is_empty() || !bar.configured || bar.hidden || bar.tucked || bar.away_set || bar.slide.moving() || bar.morph.is_some() || bar.click.0.is_some() { return false; }
         let (Some(o), Some(g)) = (bar.only_small.as_mut(), bar.digits.as_mut()) else { return false };
-        if o.at.elapsed() > Duration::from_millis(200) || o.hover != bar.hover_x.map(|x| x as f32) || ((vis_on || song_on) && g.rec.vis.is_empty()) { return false; }
+        if o.at.elapsed() > Duration::from_millis(200) || o.hover != bar.hover_x.map(|x| x as f32) || ((vis_on || song_on || cat != 0) && g.rec.vis.is_empty()) { return false; }
         let moving = digitfade::moving();
         let levels = level_steps(&self.bar_levels);
         // (nothing new to show)
-        if o.settled && !moving && o.levels == levels && !song_on { return true; }
+        if o.settled && !moving && o.levels == levels && !song_on && o.cat == cat { return true; }
         let _prof = prof::Span::new("island_step");
         let Ok((buffer, canvas)) = self.pool.buffer_exact(g.w, g.h, g.w * 4, wl_shm::Format::Argb8888) else { return false };
         let boxes = g.frame(&mut self.painter, canvas, &self.bar_levels);
@@ -5583,6 +5879,7 @@ impl App {
         if moving && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(&s).is_ok() { bar.layer.commit(); }
         o.levels = levels;
+        o.cat = cat;
         o.settled = !moving;
         bar.drawn = SMALL.into();
         true
@@ -5972,7 +6269,8 @@ impl App {
                 // (the pointer's exact place is no news, only what it's on)
                 let still = island::Data { hover: None, apps: Vec::new(), offs: Vec::new(), zoom: Vec::new(), drag: None, wiggle: None, hms: if spec.has_mod(&["clock"]) { d.hms } else { (0, 0, 0) }, ..d.clone() };
                 let vis = if spec.has_mod(&["visualizer"]) { self.bar_levels.iter().map(|v| (v * 200.0) as u16).collect::<Vec<_>>() } else { Vec::new() };
-                format!("{key}|{still:?}|{:?}|{over:?}|{room_now:?}|{}|{}|{vis:?}", ms.opts, self.model.tray_rev, updates::WAITING.load(Ordering::Relaxed))
+                let cat = if spec.has_mod(&[cat::MODULE]) { cat::stamp() } else { 0 };
+                format!("{key}|{cat:x}|{still:?}|{:?}|{over:?}|{room_now:?}|{}|{}|{vis:?}", ms.opts, self.model.tray_rev, updates::WAITING.load(Ordering::Relaxed))
             }
             None => key,
         };
@@ -6246,7 +6544,7 @@ impl App {
         if sp.style != "frame" || sp.hidden.iter().any(|h| h == name) { return Some(sp); }
         for m in &self.mini_specs {
             if m.screen.as_ref().is_some_and(|s| s != name) { continue; }
-            let Some((z, start)) = mini_in_bar(&m.place, &sp) else { continue };
+            let Some((z, start)) = mini_in_bar(m, &sp) else { continue };
             let mods: Vec<String> = m.modules.iter().filter(|x| !sp.zones.iter().flatten().chain(sp.free.iter().map(|f| &f.0)).any(|y| y == *x)).cloned().collect();
             if start { for (k, x) in mods.into_iter().enumerate() { sp.zones[z].insert(k, x); } } else { sp.zones[z].extend(mods); }
         }
@@ -6257,7 +6555,7 @@ impl App {
     fn minis_elsewhere(&self, i: usize) -> Vec<bool> {
         let b = &self.bars[i];
         let in_bar = self.island.as_ref().filter(|sp| !sp.hidden.iter().any(|h| *h == b.name));
-        b.minis.iter().map(|m| m.spec.screen.as_ref().is_some_and(|s| *s != b.name) || in_bar.is_some_and(|sp| mini_in_bar(&m.spec.place, sp).is_some())).collect()
+        b.minis.iter().map(|m| m.spec.screen.as_ref().is_some_and(|s| *s != b.name) || in_bar.is_some_and(|sp| mini_in_bar(&m.spec, sp).is_some())).collect()
     }
 
     fn mini_homes(&self, i: usize) -> Vec<((i32, i32), bool)> {
@@ -6276,19 +6574,27 @@ impl App {
         // (the dock along the bottom, in the middle: one over it sits above it)
         let dock = b.dock.as_ref().filter(|_| !self.desk() && self.dock_spec.enabled && self.dock_spec.edge == "bottom")
             .map(|d| ((sw - d.size.0 as i32) / 2, d.size.0 as i32, (self.dock_spec.cell + 16.0) as i32 + self.dock_spec.margin as i32 + 8));
+        // (one moved further along its edge: the ones after it at the same spot go with it)
+        let mut moved: Vec<(&str, i32)> = Vec::new();
         (0..b.minis.len()).map(|k| {
             let me = &b.minis[k];
             let p = me.spec.place.as_str();
+            let (off_side, off_edge) = me.spec.off;
             let (w, h) = (me.size.0 as i32, me.size.1 as i32);
             let along = |x: &Mini| if x.vert() { x.size.1 as i32 } else { x.size.0 as i32 };
             let same = |x: &&Mini| x.spec.place == p && there(x);
             let before: i32 = b.minis[..k].iter().filter(same).map(|x| along(x) + 8).sum();
             let group: i32 = { let v: Vec<i32> = b.minis.iter().filter(same).map(along).collect(); v.iter().sum::<i32>() + (v.len() as i32 - 1).max(0) * 8 };
             if me.vert() {
-                let x = if p == "left" { m + room_l } else { sw - w - m - room_r };
+                let x = match off_side { Some(d) if p == "left" => d.min(sw - w).max(0), Some(d) => (sw - w - d).max(0), None => if p == "left" { m + room_l } else { sw - w - m - room_r } };
                 return ((x, (sh - group) / 2 + before), false);
             }
             let x = if p.ends_with("left") { m + room_l + before } else if p.ends_with("right") { sw - w - m - room_r - before } else { (sw - group) / 2 + before };
+            let x = match off_side {
+                Some(d) if p.ends_with("left") || p.ends_with("right") => { let to = if p.ends_with("left") { d } else { sw - w - d }.clamp(0, (sw - w).max(0)); if there(me) { moved.push((p, to - x)); } to }
+                _ => x + moved.iter().rev().find(|t| t.0 == p).map_or(0, |t| t.1),
+            };
+            if let Some(d) = off_edge { return ((x, if p.starts_with("top") { d } else { sh - d - h }.clamp(0, (sh - h).max(0))), false); }
             if p.starts_with("top") {
                 match bar_box {
                     Some((bx, bw, margin, reserve)) => if x + w + 10 < bx || x > bx + bw + 10 { ((x, margin), true) } else { ((x, 10 + reserve + 6), false) },
@@ -6373,6 +6679,14 @@ impl App {
 
         // ── where each sits; away off its edge while a window is over it or until it's touched ──
         let homes = self.mini_homes(i);
+        // (how far each is from its side and its edge, for its sliders in Settings)
+        if let Ok(mut at) = MINI_AT.lock() {
+            for (k, m) in self.bars[i].minis.iter().enumerate().filter(|(_, m)| m.shown && !m.leaving && m.size.0 > 0) {
+                let ((x, y), (w, h), p) = (homes[k].0, (m.size.0 as i32, m.size.1 as i32), m.spec.place.as_str());
+                if at.len() <= k { at.resize(k + 1, (desk::MARGIN, desk::MARGIN)); }
+                at[k] = (if p.ends_with("right") { sw - x - w } else { x }, if p.starts_with("bottom") { sh - y - h } else { y });
+            }
+        }
         let tucks: Vec<bool> = (0..self.bars[i].minis.len()).map(|k| {
             let m = &self.bars[i].minis[k];
             if m.leaving { return true; }
@@ -6452,7 +6766,7 @@ impl App {
                 // (its digits still fading: drawn again, a new key each frame)
                 MiniKind::Clock => format!("{hms:?}{d1}{d2}{weather:?}|{stamp}|{}", if digitfade::moving() { draw::clock_ms() } else { 0 }),
                 MiniKind::Media => format!("{playing_title}|{turn:.0}|{:?}|{}|{stamp}", levels, media_art.is_some()),
-                MiniKind::Any => format!("{data:?}|{levels:?}|{stamp}"),
+                MiniKind::Any => format!("{data:?}|{levels:?}|{stamp}|{:x}", if mods.iter().any(|x| barpage::kind_of(x) == cat::MODULE) { cat::stamp() } else { 0 }),
             };
             let k_slide = m.slide.now() * sail_bar;
             // (lit under the pointer: what it's over, by its own place; not while they're moved)
@@ -6515,7 +6829,13 @@ impl App {
                 let l = shadow::look_in(&self.painter.colors).filter(|_| !m.away_set).map(|mut l| { if !l.hard { l.dx = 0.0; l.dy = 0.0; } l });
                 let (lw, lh) = (w as f32 / sc as f32, h as f32 / sc as f32);
                 let (b, r) = finish::cast_box(m.layer.wl_surface(), (0.0, 0.0, lw, lh), island::bar_round(lw.min(lh)));
-                shadow::frame(shd, b, r, k_slide, l);
+                // (sliding, it goes along, as the bar's does. Down a side it only fades: so does the piece)
+                // (at the screen's very edge it goes out past it whole: cut off there, it was drawn
+                // with round corners of its own at the top)
+                let out = ((1.0 - k_slide.clamp(0.0, 1.0)) * lh).round();
+                let b = if vert { b } else if !m.spec.place.starts_with("bottom") && m.at.1 <= 0 { (b.0, b.1 - out, b.2, b.3) }
+                    else if m.spec.place.starts_with("bottom") && m.at.1 + lh as i32 >= sh { (b.0, b.1 + out, b.2, b.3) } else { slid_box(b, ((1.0 - k_slide.clamp(0.0, 1.0)) * lh).round(), if m.spec.place.starts_with("bottom") { Slid::Down } else { Slid::Up }) };
+                shadow::frame(shd, b, r.min(b.3 / 2.0), k_slide, l);
             }
             let s = &s.clone();
             if buffer.attach_to(s).is_ok() { m.layer.commit(); }
@@ -6808,7 +7128,7 @@ impl App {
                         // (the ones still here are in bar.minis' own order, the ones leaving after them)
                         if k < specs.len() && !m.leaving {
                             let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
-                            if k < l.len() { l[k]["place"] = to.into(); settings::write("bar.minis", serde_json::Value::Array(l)); }
+                            if k < l.len() { l[k]["place"] = to.into(); if let Some(o) = l[k].as_object_mut() { o.remove("offSide"); o.remove("offEdge"); } settings::write("bar.minis", serde_json::Value::Array(l)); }
                         }
                         self.rebuild_minis();
                     }
@@ -6882,6 +7202,7 @@ impl App {
         for b in &mut self.bars { b.drawn.clear(); b.applied.clear(); }
         let qh = self.qh.clone();
         let anim = draw::anim_speed() > 0.0;
+        let mut moved = false;
         for i in 0..self.bars.len() {
             let out = self.bars[i].output.clone();
             let mut old: Vec<Mini> = std::mem::take(&mut self.bars[i].minis);
@@ -6898,7 +7219,11 @@ impl App {
             for sp in &specs {
                 match old.next() {
                     Some(mut m) => {
-                        if m.spec != *sp { m.dodge = sp.show == "dodge"; m.spec = sp.clone(); m.drawn.clear(); }
+                        if m.spec != *sp {
+                            // (moved with its sliders: it's there to see where to, also one that
+                            // goes away by itself)
+                            if m.spec.off != sp.off { m.left_at = Some(Instant::now() + Duration::from_millis(900)); moved = true; }
+                            m.dodge = sp.show == "dodge"; m.spec = sp.clone(); m.drawn.clear(); }
                         made.push(m);
                     }
                     None => {
@@ -6916,6 +7241,9 @@ impl App {
                 made.push(m);
             }
             self.bars[i].minis = made;
+        }
+        if moved {
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(900 + MINI_STAY + 20)), move |_, _, app: &mut App| { for i in 0..app.bars.len() { app.draw_minis(i); } TimeoutAction::Drop });
         }
     }
 
@@ -6944,7 +7272,7 @@ impl App {
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None, shown: None, fx: None, turn: 0, live: None, live_pool: None, live_view: None, live_old: Vec::new(), still_wait: None };
         let bar_shadow = self.make_shadow(&layer);
-        self.bars.push(Bar { was: None, digits: None, only_small: None, dock_off: false, conf_size: (0, 0), mini_zones: Vec::new(), zone_min: 0, kept: None, shadow: bar_shadow, morph: None, morph_resize: false, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        self.bars.push(Bar { seen_h: None, was: None, digits: None, only_small: None, dock_off: false, conf_size: (0, 0), mini_zones: Vec::new(), zone_min: 0, kept: None, shadow: bar_shadow, morph: None, morph_resize: false, morph_size: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
         self.sort_bars();
     }
 
@@ -7943,10 +8271,19 @@ impl App {
         })).flatten();
         let framed = self.framed(output);
         let join_screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((0, 0));
-        Panel { within: None, there: Default::default(), join: None, jd: None, mouth: Default::default(), turn: Default::default(), wait: None, framed, join_screen, shadow, tabs, zoom, output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), fresh: 1, closing: None, morph: 0, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, fade: Default::default(), more: false, scan: Default::default(), scan_turn: 0, scan_build: false, touched: Instant::now(), drawn: Instant::now(), scan_seen: Instant::now(), keys }
+        Panel { way: Way::default(), within: None, there: Default::default(), join: None, jd: None, mouth: Default::default(), turn: Default::default(), wait: None, framed, join_screen, shadow, tabs, zoom, output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), fresh: 1, closing: None, morph: 0, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, fade: Default::default(), more: false, scan: Default::default(), scan_turn: 0, scan_build: false, touched: Instant::now(), drawn: Instant::now(), scan_seen: Instant::now(), keys }
     }
 
     // ── the hub ──
+
+    /// the module of the bar a menu that opens now comes out of: the one just clicked; opened by a key,
+    /// the first that would open it (`wants`)
+    fn origin(&self, wants: fn(&desk::Hit) -> bool) -> Origin {
+        let clicked = self.bar_hit.filter(|b| !self.by_key && b.0.elapsed() < Duration::from_millis(1200));
+        match clicked { Some((_, Some(hit))) => Origin { hit: Some(hit), wants }, Some((_, None)) => Origin::default(), None => Origin { hit: None, wants } }
+    }
+    /// how a menu made just now opens under Dynamic
+    fn way(&self, wants: fn(&desk::Hit) -> bool) -> Way { Way { can: true, want: draw::menu_dynamic() && draw::animations_on(), origin: self.origin(wants), ..Default::default() } }
 
     fn toggle_hub(&mut self, output: &wl_output::WlOutput) {
         // (one or the other: Settings goes when the hub comes)
@@ -7975,7 +8312,7 @@ impl App {
             hub_at = (left, top);
             p
         } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), first, (0, 0), KeyboardInteractivity::OnDemand) };
-        self.hub = Some(HubWin { game_page: 0, guest: None, reopen: false, ht: draw::Tween::at(0.0), ht_wait: None, place_next: None, at: hub_at, bx: None, dyn_want: draw::menu_dynamic() && draw::animations_on() && !self.by_key && p.zoom >= 1.0, dyn_from: None, dynm: None, motion: Default::default(), pressed: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
+        self.hub = Some(HubWin { game_page: 0, guest: None, reopen: false, ht: draw::Tween::at(0.0), ht_wait: None, place_next: None, at: hub_at, bx: None, dyn_no: false, dyn_want: draw::menu_dynamic() && draw::animations_on() && p.zoom >= 1.0, origin: (self.origin(|_| false), None), dyn_from: None, dynm: None, motion: Default::default(), pressed: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
             tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, tile_hold: None, cal: std::cell::RefCell::new(calpage::Cal::off()),
             net: netpage::State::default(), net_data: self.net_last.clone(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None,
             mp_tab: 0, mp_player: mediapage::Player::default(), mp_sound: sound::Data::default(), mp_eq: eq::Eq::default(), mp_out_open: false, mp_feed: Arc::new(AtomicBool::new(false)), mp_press: None, mp_visit: 0, mp_was: false,
@@ -8059,7 +8396,7 @@ impl App {
         // (part of the frame: out of the frame, not out of its module)
         if join.is_some() && h.dynm.is_none() { h.dyn_want = false; h.dyn_from = None; }
         // (Dynamic: out of its module of the bar, and back into the same one; on its spring, not the clock)
-        if closing && h.dynm.is_none() && h.dyn_from.is_some() && draw::animations_on() { h.dyn_want = true; }
+        if closing && h.dynm.is_none() && !h.dyn_no && h.p.zoom >= 1.0 && join.is_none() && draw::menu_dynamic() && draw::animations_on() { h.dyn_want = true; }
         let dynamic = h.dynm.is_some() || h.dyn_want;
         h.p.first_draw();
         let progress = if dynamic { match &mut h.dynm { Some(d) => d.step(closing), None => if closing { 0.9985 } else { 0.0005 } } } else { h.p.progress(hub::OPEN_MS, hub::CLOSE_MS) };
@@ -8280,7 +8617,9 @@ impl App {
                 let card = [left as f32, top as f32, h.p.size.0 as f32, h.p.size.1 as f32];
                 // (where its module is now: the bar may have moved since it opened, another place,
                 // style or size; where it came out of only when the module isn't there any more)
-                let from = module_box(&self.bars, &h.p.output, h.tab, self.island.as_ref()).or(if closing { h.dyn_from } else { None });
+                let first = *h.origin.1.get_or_insert(h.tab);
+                let o = Origin { hit: h.origin.0.hit.filter(|_| first == h.tab), wants: tab_wants(h.tab) };
+                let from = module_box(&self.bars, &h.p.output, &o, self.island.as_ref()).or(if closing { h.dyn_from } else { None });
                 if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("dyn {} from {from:?} (opened from {:?})", if closing { "close" } else { "open" }, h.dyn_from); }
                 // (a page set to come out of a side of the screen comes out of that side, not the bar)
                 let on_edge = screen_edge_of(&prefs::load(), hub_page(h.tab)).is_some();
@@ -8298,16 +8637,20 @@ impl App {
                         if let Ok(r) = Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
                         layer.commit();
                         h.dyn_from = Some(f);
-                        h.dynm = Some(dynmenu::Dyn::new(layer, bb, f, card, sc, closing, draw::dyn_fast()));
+                        let mut d = dynmenu::Dyn::new(layer, bb, f, card, sc, closing, draw::dyn_fast());
+                        d.blur = h.p.blur.as_ref().and(self.blur.as_ref()).filter(|_| self.bar_blur).map(|m| m.get_background_effect(d.layer.wl_surface(), &self.qh, ()));
+                        h.dynm = Some(d);
                     }
                     // (no module of the bar for this menu here: the usual way, from now)
-                    None => { h.dyn_want = false; h.dyn_from = None; if closing { h.p.closing = Some(Instant::now()); } else { h.p.opened = Instant::now(); } }
+                    None => { h.dyn_want = false; h.dyn_from = None; h.dyn_no = closing; if closing { h.p.closing = Some(Instant::now()); } else { h.p.opened = Instant::now(); } }
                 }
             }
             if let (Some(d), Some(v)) = (&mut h.dynm, &h.p.still) {
                 if d.configured && progress < 1.0 {
                     let c = self.painter.colors.card().premultiply().to_color_u8();
-                    d.draw(&self.shm, v, w as usize, hh as usize, [c.red(), c.green(), c.blue(), c.alpha()], 16.0);
+                    let glass = if finish::real() { realglass::menu(h.p.layer.wl_surface(), (h.p.size.0 as f32, h.p.size.1 as f32)).unwrap_or_default() } else { Vec::new() };
+                    let r = draw::corner_now(h.p.blur_r as f32, h.p.size.0 as f32, h.p.size.1 as f32);
+                    d.draw(&self.shm, &self.compositor, v, w as usize, hh as usize, [c.red(), c.green(), c.blue(), c.alpha()], r, &glass);
                 }
             }
         }
@@ -8370,7 +8713,7 @@ impl App {
         let shadow_box = match box_now { Some((b, _)) => Some((b[0], b[1], b[2], b[3])), None => (gh < h.p.size.1).then(|| (0.0, goy as f32, h.p.size.0 as f32, gh as f32)) };
         let s = &s.clone();
         // (Dynamic: there only once the journey's over, as its picture is)
-        let beside = if dynamic { fade_a.clamp(0.0, 1.0) } else { h.p.beside_alpha() };
+        let beside = if dynamic { fade_a.clamp(0.0, 1.0).max(dynmenu::shadow(progress)) } else { h.p.beside_alpha() };
         h.p.shadow_frame(shadow_box, beside, &self.painter.colors);
         let tab_box = shadow_box.map_or((0.0, 0.0, h.p.size.0 as f32), |b| (b.0, b.1, b.2));
         let page_now = hub_tab_page(h.tab);
@@ -9393,10 +9736,10 @@ impl App {
     fn hub_filter(&mut self, e: &KeyEvent) -> bool {
         use cc::hublook::Typed;
         let Some(h) = self.hub.as_ref().filter(|h| h.p.closing.is_none() && cc::hublook::on(h.tab) && self.kb_on.as_ref() == Some(h.p.layer.wl_surface())) else { return false };
-        if self.guest_types() || self.ctrl || self.mods4[0] || self.mods4[2] || (h.tab == 5 && h.net.tab == 0 && h.net.asking && h.net.open.is_some()) { return false; }
+        if self.guest_types() || self.mods4[0] || self.mods4[2] || (h.tab == 8 && (h.tl.editing || h.tl.amount_on)) || (h.tab == 5 && h.net.tab == 0 && h.net.asking && h.net.open.is_some()) { return false; }
         // (what the page itself does with keys goes first, till something's typed)
         if cc::hublook::find().is_empty() && (self.cal_takes(e) || self.net_takes(e) || self.lyrics_tab() && matches!(e.keysym, Keysym::t | Keysym::T)) { return false; }
-        match cc::hublook::typed(e.keysym, e.utf8.as_deref()) {
+        match cc::hublook::typed(e.keysym, e.utf8.as_deref(), self.ctrl, self.mods4[3]) {
             Typed::No => false,
             Typed::Drawn => { self.draw_hub(); true }
             Typed::To(t) => { if self.hub.as_ref().is_some_and(|h| h.tab == t) { self.draw_hub(); } else { self.hub_tab(t); } true }
@@ -9730,10 +10073,11 @@ impl App {
         let data = sound::cached();
         let room = self.bars.iter().find(|b| &b.output == output).map_or(1080, |b| b.wall.size.1);
         let canal = canal::on().then(|| canal::State::new(room as i32));
-        let p = self.drop_panel(output, cx, "monolith-native-sound", canal.as_ref().map_or_else(|| (sound::W, sound::height(&data, false)), |c| (canal::W, canal::height(&data, c))));
+        let mut p = self.drop_panel(output, cx, "monolith-native-sound", canal.as_ref().map_or_else(|| (sound::W, sound::height(&data, false)), |c| (canal::W, canal::height(&data, c))));
         let feed = Arc::new(AtomicBool::new(true));
         sound::watch(self.sound_tx.clone(), feed.clone());
         let waves = canal.is_some();
+        p.way = self.way(|h| matches!(h, desk::Hit::Sound));
         self.sound = Some(SoundWin { canal, p, hits: Vec::new(), hover: None, drag: None, expanded: false, last_set: Instant::now() - Duration::from_secs(1), feed, data, ui: sound::Ui::default() });
         // (what moves in it while something plays: thirty times a second, that alone; gone with the menu)
         if waves && draw::animations_on() && !draw::reduced_motion() {
@@ -9837,6 +10181,7 @@ impl App {
         // (nothing on it moves but the style's lines: their next frame, scan_frame (#92))
         else if scan_live { s.frame(&self.qh, ScanFrame(s.clone(), n.p.scan_turn)); }
         let s = &s.clone();
+        way_frame(&mut n.p, &self.shm, &self.compositor, &self.layer_shell, &self.qh, &self.bars, self.island.as_ref(), self.blur.as_ref().filter(|_| self.bar_blur), &self.painter.colors);
         n.p.shadow_frame(None, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
@@ -9936,6 +10281,14 @@ impl App {
             Some((2, room)) => left.min((screen.0 as i32 - size.0 as i32 - room).max(12)),
             _ => left,
         };
+        // (under a bar that doesn't reach the screen's sides: inside its ends, and one wider than the
+        // bar centred on it. It hung centred on its button, so from a button near the end of a
+        // short bar it stood out past the bar, to one side)
+        let body = if DROPS.contains(&ns) {
+            let place = match ns { "monolith-native-notifications-list" => menu_where(&prefs::load(), "notifications").0, "monolith-native-sound" => menu_where(&prefs::load(), "sound").0, _ => "off".to_string() };
+            self.drop_body(output, &place)
+        } else { None };
+        let left = match body { Some(b) => notelist::under(left, size.0 as i32, b, screen.0 as i32), None => left };
         // (opened from a mini bar: away from it, where it is)
         let from_mini = self.drop_from_mini(screen, size);
         let mini = from_mini.is_some();
@@ -9944,7 +10297,7 @@ impl App {
         // drop-downs always hung under their button, whatever was picked there; "Off" keeps that)
         let page = match ns { "monolith-native-notifications-list" => Some("notifications"), "monolith-native-sound" => Some("sound"), _ => None };
         let (top, gap, left) = match page.filter(|pg| menu_where(&prefs::load(), pg).0 != "off") {
-            Some(pg) => { let (t, l) = menu_place(screen, size, pg, (0, 0), self.framed(output)); (true, t, l) }
+            Some(pg) => { let (t, l) = menu_place(screen, size, pg, (0, 0), self.framed(output)); (true, t, match body { Some(b) => notelist::under(l, size.0 as i32, b, screen.0 as i32), None => l }) }
             None => (top, gap, left),
         };
         // (the Frame: part of its frame too, under its button (not one opened from a mini bar))
@@ -10023,7 +10376,8 @@ impl App {
     }
 
     /// the card set up, and drawn again each second while it's open (the time and the line move)
-    fn playpop_begin(&mut self, p: Panel, from_dock: bool) {
+    fn playpop_begin(&mut self, mut p: Panel, from_dock: bool) {
+        if !from_dock { p.way = self.way(|h| matches!(h, desk::Hit::Media)); }
         self.playpop = Some(PlayWin { p, from_dock, hits: Vec::new(), hover: None, seek: None, vol: None, vol_at: Instant::now() - Duration::from_secs(1), roll: playpop::Rolling::new() });
         self.playpop_song();
         let _ = self.handle.insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, app: &mut App| {
@@ -10076,8 +10430,9 @@ impl App {
         let v = playpop::View { d, pos, art: self.dock_art.as_ref().map(|a| &a.1), hover: n.hover, seek: n.seek, vol: n.vol, song: song.as_ref().map(|(d, a)| (d, a.as_ref())) };
         n.hits = playpop::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &v, step.map(|t| (&mut n.roll, t)));
         // (opening and closing: as faint as it is far, as the drop-downs' own pictures are)
+        if n.p.way.on() && n.p.still.is_none() { n.p.still = Some(canvas.to_vec()); }
         if progress < 0.999 && !matches!(fx_anim, draw::Anim::Out(_)) {
-            let k = (progress.clamp(0.0, 1.0) * 256.0) as u32;
+            let k = (if n.p.way.on() { fade_a } else { progress }.clamp(0.0, 1.0) * 256.0) as u32;
             for b in canvas.iter_mut() { *b = (*b as u32 * k >> 8) as u8; }
         }
         if let Some(d) = &jd { d.finish(canvas, w, h, None); }
@@ -10088,6 +10443,8 @@ impl App {
         // (the line waves; the Record look's disc turns, and slides out and back)
         else if songline::waves(songline::Of::Dock) || (playpop::look() == "record" && draw::animations_on() && !draw::still() && (d.m.playing || songline::sliding(songline::Of::Dock))) { song_again(&self.handle, 0); }
         let s = &s.clone();
+        way_frame(&mut n.p, &self.shm, &self.compositor, &self.layer_shell, &self.qh, &self.bars, self.island.as_ref(), self.blur.as_ref().filter(|_| self.bar_blur), &self.painter.colors);
+        if !n.p.way.on() { n.p.still = None; }
         n.p.shadow_frame(None, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
@@ -10157,7 +10514,8 @@ impl App {
         // (a small screen: without the disk and the network, which More shows)
         let room = self.bars.iter().find(|b| &b.output == output).map_or(1080, |b| b.wall.size.1);
         let tall = room as u32 >= sysdrop::h(true) + 80;
-        let p = self.drop_panel(output, cx, "monolith-native-system", (sysdrop::W, sysdrop::h(tall)));
+        let mut p = self.drop_panel(output, cx, "monolith-native-system", (sysdrop::W, sysdrop::h(tall)));
+        p.way = self.way(|h| matches!(h, desk::Hit::Stats));
         self.sysdrop = Some(SysWin { p, hits: Vec::new(), hover: None, st: sysdrop::State::new(tall, self.stats.gpu_slot.clone()), net: None });
     }
 
@@ -10173,11 +10531,12 @@ impl App {
         self.close_hub(); self.close_launcher(); self.close_notes(); self.close_sound();
         let room = self.bars.iter().find(|b| &b.output == output).map_or(1080, |b| b.wall.size.1);
         let tall = room as u32 >= netdrop::h(true) + 80;
-        let p = self.drop_panel(output, cx, "monolith-native-network", (netdrop::W, netdrop::h(tall)));
+        let mut p = self.drop_panel(output, cx, "monolith-native-network", (netdrop::W, netdrop::h(tall)));
         let feed = Arc::new(AtomicBool::new(true));
         netpage::watch(self.net_tx.clone(), feed.clone());
         let tab = if bt { netdrop::BT } else { netdrop::first_tab(&self.status.net, &self.net_last) };
         let st = netdrop::State::new(tall, tab, self.net_last.clone(), feed);
+        p.way = self.way(if bt { |h| matches!(h, desk::Hit::Bt) } else { |h| matches!(h, desk::Hit::Net) });
         self.sysdrop = Some(SysWin { p, hits: Vec::new(), hover: None, st: sysdrop::State::idle(), net: Some(NetDrop { st, hits: Vec::new(), hover: None }) });
         // (what goes round in it: thirty times a second, that part alone; gone with the menu)
         if draw::animations_on() && !draw::reduced_motion() {
@@ -10254,6 +10613,7 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
         if n.p.more || n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        way_frame(&mut n.p, &self.shm, &self.compositor, &self.layer_shell, &self.qh, &self.bars, self.island.as_ref(), self.blur.as_ref().filter(|_| self.bar_blur), &self.painter.colors);
         n.p.shadow_frame(None, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(&s).is_ok() { n.p.layer.commit(); }
     }
@@ -10376,6 +10736,7 @@ impl App {
         // (nothing on it moves but the style's lines: their next frame, scan_frame (#92))
         else if scan_live { s.frame(&self.qh, ScanFrame(s.clone(), n.p.scan_turn)); }
         let s = &s.clone();
+        way_frame(&mut n.p, &self.shm, &self.compositor, &self.layer_shell, &self.qh, &self.bars, self.island.as_ref(), self.blur.as_ref().filter(|_| self.bar_blur), &self.painter.colors);
         n.p.shadow_frame(None, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
@@ -10412,6 +10773,7 @@ impl App {
         let full = v["keysounds"]["on"].as_bool() == Some(true) && self.fullscreen_now();
         self.keysounds.sync(&v, self.lock.is_some(), || full);
         self.lights.sync(&v, self.painter.colors.accent);
+        self.cat_sync();
         // (its page says how it's going)
         if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none() && ["lights", "keysounds"].contains(&w.st.tab.as_ref())) {
             let now = (lights::state(), keysounds::note(&v));
@@ -10451,6 +10813,16 @@ impl App {
         // (Settings open, also as a guest in the hub: what it draws with stays, however long it sits still)
         let settings = self.pst().is_some();
         finish::glass_idle(settings);
+        // (the last menu closed: what it freed goes back to the system after two seconds and
+        // after ten; at 75, with the glass, the side panel's kept back and the code only it ran)
+        let open = self.menus_open() || self.hub.is_some() || self.launcher.is_some() || self.settings_win.is_some() || self.picker.is_some() || self.about_win.is_some();
+        let closed = finish::glass_menus(open);
+        if closed == 2 { sidepanel::rest(); }
+        if closed > 0 {
+            #[cfg(target_env = "gnu")]
+            unsafe { libc::malloc_trim(0); }
+        }
+        coderest::tick(open || is_menu_busy(), closed == 2);
         // (Settings closed: its backdrop's pictures, a window's size each)
         if !settings && (prefisl::idle() | draw::stacks_rest()) {
             #[cfg(target_env = "gnu")]
@@ -10885,9 +11257,12 @@ impl App {
         self.side_sheet_gone();
         self.close_hub(); self.close_launcher();
         let hs = self.history.clone();
+        // (under a short bar: as wide as the bar, so the two are one column)
+        let body = self.drop_body(output, &menu_where(&prefs::load(), "notifications").0);
+        notelist::set_w(notelist::fit(body.map(|b| b.1)));
         let h = notelist::height(&mut self.painter, &hs);
         self.close_sys(); self.close_sound();
-        let p = self.drop_panel(output, bell_x, "monolith-native-notifications-list", (notelist::W, h));
+        let mut p = self.drop_panel(output, bell_x, "monolith-native-notifications-list", (notelist::w(), h));
         // (as drop_panel placed it)
         let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((1920, 1080));
         let _ = screen;
@@ -10898,7 +11273,10 @@ impl App {
         notelist::reset();
         // (their popups go: they're in the list, and the lower ones looked out from under it)
         for id in self.notes.iter().map(|n| n.id).collect::<Vec<_>>() { self.drop_note(id, 0); }
+        p.way = self.way(|h| matches!(h, desk::Hit::Notes));
         self.notelist = Some(NoteListWin { p, hits: Vec::new(), hover: None, scroll: 0.0, glide: draw::Glide::default(), left, gap, top, shown: (h as f32, 0.0), side: false, side_top: None, rest });
+        // (what's up there is in the list: the popups made way, or lay over it)
+        if self.popups.as_ref().is_some_and(|p| &p.output == output) { for id in self.notes.iter().map(|n| n.id).collect::<Vec<_>>() { self.drop_note(id, 0); } }
     }
 
     /// the bar's small menus that are open (not on their way out)
@@ -10954,9 +11332,11 @@ impl App {
         let want = notelist::height(&mut self.painter, &hs);
         let max = notelist::max_scroll(&mut self.painter, &hs);
         let screen = self.notelist.as_ref().and_then(|n| self.bars.iter().find(|b| b.output == n.p.output)).map(|b| b.wall.size);
+        let body = self.notelist.as_ref().and_then(|n| self.drop_body(&n.p.output, &menu_where(&prefs::load(), "notifications").0));
         let Some(n) = &mut self.notelist else { return };
         if !n.p.configured { return; }
         n.p.first_draw();
+        let lw = n.p.size.0;
         let progress = n.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
         if n.p.closing.is_some() && progress <= 0.0 { n.p.gone(); self.notelist = None; return; }
         // (one came or went: the list grows first, drawn once it has; shorter only once everything
@@ -10968,21 +11348,22 @@ impl App {
         // list grew down over the bar and off the screen when Clear made it taller)
         if surf != n.p.size.1 && n.p.closing.is_none() {
             if let Some(screen) = screen.filter(|_| menu_where(&prefs::load(), "notifications").0 != "off") {
-                let (t, l) = menu_place(screen, (notelist::W, surf), "notifications", (0, 0), n.p.framed);
+                let (t, l) = menu_place(screen, (lw, surf), "notifications", (0, 0), n.p.framed);
+                let l = match body { Some(b) => notelist::under(l, lw as i32, b, screen.0 as i32), None => l };
                 n.p.layer.set_margin(t, 0, 0, l);
                 n.gap = t; n.left = l;
                 n.rest = match n.p.join.map(|j| j.edge) { Some(0) => false, Some(1) => true, _ => !notes_hang_top(screen, t, surf) };
                 self.glass_at.insert(n.p.layer.wl_surface().id(), (l, t));
             }
         }
-        if surf != n.p.size.1 && !panel_size(&mut n.p, (notelist::W, surf)) { return; }
+        if surf != n.p.size.1 && !panel_size(&mut n.p, (lw, surf)) { return; }
         let want = surf;
         n.scroll = n.scroll.min(max);
         // (drawn where it's gliding to; moved some other way, there at once)
         if (n.glide.to - n.scroll).abs() > 0.01 { n.glide.go(n.scroll, false); }
         let scroll_now = n.glide.now();
         let sc = n.p.scale;
-        let (w, h) = (notelist::W as i32 * sc, want as i32 * sc);
+        let (w, h) = (lw as i32 * sc, want as i32 * sc);
         if n.p.pool.len() < (w * h * 4) as usize { n.p.pool.resize((w * h * 4) as usize * 2).ok(); }
         let fx_anim = n.p.anim; let fade_a = n.p.alpha(); blur_follow(&mut n.p, &self.compositor, progress, fade_a, fx_anim);
         let scan_live = finish::kept_live();
@@ -11020,8 +11401,8 @@ impl App {
         // (the blur behind it follows the card while it's not as tall as its surface)
         if ph_px != h && progress >= 0.999 {
             if let (Some(b), Ok(region)) = (&n.p.blur, Region::new(&self.compositor)) {
-                let r = draw::corner_now(n.p.blur_r as f32, notelist::W as f32, ph).round() as i32;
-                for (x, y, ww, hh) in blur_shape_of((n.p.join, n.p.size, n.p.zoom), (0, oy.round() as i32, notelist::W as i32, ph.round() as i32), r) { region.add(x, y, ww, hh); }
+                let r = draw::corner_now(n.p.blur_r as f32, lw as f32, ph).round() as i32;
+                for (x, y, ww, hh) in blur_shape_of((n.p.join, n.p.size, n.p.zoom), (0, oy.round() as i32, lw as i32, ph.round() as i32), r) { region.add(x, y, ww, hh); }
                 b.set_blur_region(Some(region.wl_region()));
                 n.p.blur_state = 1;
             }
@@ -11045,6 +11426,7 @@ impl App {
         // (its shadow under its card as tall as it's drawn: easing to a shorter list the surface
         // stays as tall as it was for a moment, and the shadow stood out under the card)
         let card = (n.shown.0 < n.p.size.1 as f32 - 0.5).then(|| (0.0, n.shown.1, n.p.size.0 as f32, n.shown.0));
+        way_frame(&mut n.p, &self.shm, &self.compositor, &self.layer_shell, &self.qh, &self.bars, self.island.as_ref(), self.blur.as_ref().filter(|_| self.bar_blur), &self.painter.colors);
         n.p.shadow_frame(card, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
@@ -11073,7 +11455,7 @@ impl App {
         let h = (screen.1 as i32 - top_gap - bottom_gap).max(420) as u32;
         // (as wide as its size makes it; as tall as that room with the notifications, as its parts
         // without them)
-        notelist::reset();
+        notelist::reset(); notelist::set_w(notelist::W);
         sidepanel::reset(h as f32);
         let (pw, ph) = sidepanel::want(!self.media.title.is_empty());
         let mut p = self.make_panel(output, "monolith-native-sidebar", Layer::Overlay, Anchor::TOP | Anchor::RIGHT, (pw, ph), (top_gap, right), KeyboardInteractivity::OnDemand);
@@ -11766,7 +12148,7 @@ impl App {
                 }
                 std::thread::spawn(move || {
                     let home = std::env::var("HOME").unwrap_or_default();
-                    let o = std::process::Command::new("zenity").args(["--file-selection", "--title=Choose a picture for the widget", &format!("--filename={home}/Pictures/"), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.PNG *.JPG *.JPEG"]).output();
+                    let o = std::process::Command::new("zenity").args(["--file-selection", "--title=Choose a picture for the widget", &format!("--filename={}/", deskicons::user_dir("PICTURES", "Pictures").display()), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.PNG *.JPG *.JPEG"]).output();
                     let f = match o { Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(), Err(_) => { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't open the file dialog", "Install zenity, or type the picture's path in the widget's settings"]).spawn()); String::new() } };
                     widedit::PICKED.lock().unwrap_or_else(|e| e.into_inner()).push((item, key, f));
                     pages::redraw();
@@ -11841,7 +12223,7 @@ impl App {
         (we.e.ctrl, we.e.shift) = (ctrl, shift);
         // (Ctrl's letters with a Greek or Russian keyboard on too)
         let k = match if ctrl { typed::latin(e.keysym) } else { e.keysym } {
-            // (the workbench: undone, done again, copied; elsewhere in the editor they do nothing)
+            // (undone, done again: all over the editor; copied: on the workbench)
             Keysym::z | Keysym::Z if ctrl => if shift { widedit::Key::Redo } else { widedit::Key::Undo },
             Keysym::y if ctrl => widedit::Key::Redo, Keysym::d if ctrl => widedit::Key::Dup, Keysym::c if ctrl => widedit::Key::Copy, Keysym::v if ctrl => widedit::Key::Paste,
             Keysym::Escape => widedit::Key::Esc,
@@ -11852,9 +12234,10 @@ impl App {
             _ => widedit::Key::Other,
         };
         if we.e.again && !we.e.held(k, e.utf8.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()))) { we.e.again = false; return; }
-        // (a paste read, put into the field)
-        let pasted = if e.keysym == Keysym::XF86_Paste { if we.e.field.is_none() { return; } typed::PASTED.lock().ok().and_then(|mut p| p.take()) } else { None };
-        let a = we.e.key(k, pasted.as_deref().or(e.utf8.as_deref()));
+        // (a paste read: only for a field, a list's search or what's looked for on the wall)
+        if e.keysym == Keysym::XF86_Paste && we.e.field.is_none() && we.e.drop.is_none() && !we.e.adding { return; }
+        we.e.raw = Some(e.keysym);
+        let a = we.e.key(k, e.utf8.as_deref());
         self.widedit_act(a);
         self.widedit_dirty(None);
     }
@@ -11934,13 +12317,10 @@ impl App {
     /// typing in a note (saved as you type) or in the converter's amount
     fn tools_key(&mut self, e: &KeyEvent) {
         let Some(h) = &mut self.hub else { return };
-        let t = e.utf8.clone().unwrap_or_default();
-        let printable = !t.is_empty() && t.chars().all(|c| !c.is_control());
         if h.tl.amount_on {
             match e.keysym {
                 Keysym::Escape | Keysym::Return | Keysym::KP_Enter => h.tl.amount_on = false,
-                Keysym::BackSpace => { h.tl.amount.pop(); }
-                _ => if printable && t.chars().all(|c| c.is_ascii_digit() || ".,-eE".contains(c)) && h.tl.amount.len() < 24 { h.tl.amount.push_str(&t); },
+                _ => { typed::edit(&mut h.tl.amount, e.keysym, e.utf8.as_deref(), self.ctrl, self.mods4[3], None, 24); typed::only(&mut h.tl.amount, |c| c.is_ascii_digit() || ".,-eE".contains(c)); }
             }
             self.draw_hub();
             return;
@@ -12498,7 +12878,7 @@ impl App {
             PointerEventKind::Press { button: 0x110, .. } => {
                 let Some(h) = hit else { e.ed.end_text(); self.draw_editor(); return };
                 if h != editor::Hit::Stage { sounds::play("click"); }
-                let act = e.ed.press(h, x, y);
+                let act = e.ed.press(h, x, y, self.text_drag.is_some());
                 self.editor_do(act);
                 self.draw_editor();
             }
@@ -12538,7 +12918,26 @@ impl App {
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
         self.shot_prev = Some(ShotWin { file: d.file, saved: d.saved, img: d.thumb, output: out.0, layer, pool: None, scale: out.1, configured: false, hits: Vec::new(), hover: None, over: false,
-            since: Instant::now(), stay: shotprev::stay(), shown: Instant::now(), closing: None, pressed: None });
+            since: Instant::now(), stay: shotprev::stay(), shown: Instant::now(), closing: None, pressed: None, drawn: Instant::now() });
+        self.shot_watch();
+    }
+
+    /// The card is drawn by the screen's frames, one asking for the next. A single one that's never
+    /// answered (a screen that slept, a game over it) and it stood there for good: its line half
+    /// run out, its × pressed and noted but never drawn away. Looked at a few times a second while
+    /// it's there: not drawn for a while, drawn now.
+    fn shot_watch(&mut self) {
+        let Some(id) = self.shot_prev.as_ref().map(|w| w.layer.wl_surface().id()) else { return };
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(250)), move |_, _, app: &mut App| {
+            let Some(w) = app.shot_prev.as_ref().filter(|w| w.layer.wl_surface().id() == id) else { return TimeoutAction::Drop };
+            if shotprev::stuck(w.configured, w.drawn.elapsed()) {
+                // (never given a place on the screen: let go of)
+                if !w.configured { app.shot_prev = None; return TimeoutAction::Drop; }
+                app.pace.remove(&id);
+                app.draw_shot();
+            }
+            TimeoutAction::ToDuration(Duration::from_millis(250))
+        });
     }
 
     /// the app's name gone (the pointer moved off it, or clicked)
@@ -12676,8 +13075,10 @@ impl App {
         s.set_buffer_scale(w.scale);
         s.damage_buffer(0, 0, bw, bh);
         // (its line runs out and it fades: a frame after this one, as long as it's there)
-        s.frame(&self.qh, FrameCallbackData(s.clone()));
+        // (tests: MONOLITH_SHOT_LOSE=1 never asks, as if no answer ever came: shot_watch has to do it)
+        if std::env::var_os("MONOLITH_SHOT_LOSE").is_none() { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { w.layer.commit(); }
+        w.drawn = Instant::now();
     }
 
     fn shot_pointer(&mut self, e: &PointerEvent) {
@@ -13144,7 +13545,7 @@ impl App {
     /// an area recorded (wf-recorder, to ~/Videos/Recordings); the Record tile stops it
     fn record_area(&mut self, geometry: &str) {
         if self.recording.is_some() { return; }
-        let dir = format!("{}/Videos/Recordings", std::env::var("HOME").unwrap_or_default());
+        let dir = deskicons::user_dir("VIDEOS", "Videos").join("Recordings").to_string_lossy().to_string();
         let name = { let (h, m, sec) = stats::clock_parts().0; let d = wellbeing::today(); format!("{dir}/Recording_{}_{h:02}{m:02}{sec:02}.mp4", d.replace('-', "")) };
         // (what it says kept, to say why when it ends badly: a failed start looked like a normal end,
         // and the recording could be missing with nothing said (#110))
@@ -13785,7 +14186,7 @@ impl App {
         let (p, screen) = own.unwrap_or_else(|| self.settings_panel(output));
         let mut st = prefs::Prefs::new(at);
         put_back(&mut st);
-        self.settings_win = Some(SetWin { p, reveal: Default::default(), sky: Default::default(), shade: (1.0, 1.0), base: Vec::new(), page_tab: st.tab, st, hits: Vec::new(), screen, page_from: None });
+        self.settings_win = Some(SetWin { p, reveal: Default::default(), sky: Default::default(), shade: (1.0, 1.0), base: Vec::new(), reel: Vec::new(), page_tab: st.tab, st, hits: Vec::new(), screen, page_from: None });
     }
 
     /// Settings' window on a screen: fitted to it, where it goes on it
@@ -14052,6 +14453,7 @@ impl App {
         w.st.motion.instant = still_mode == draw::Still::Make;
         let _ptr = draw::pointer_ctx(w.p.layer.wl_surface().id().protocol_id(), sc as f32, (0.0, 0.0));
         barclock::SAMPLED.store(false, std::sync::atomic::Ordering::Relaxed);
+        if w.st.file() == "Boot" { bootpage::begin(); }
         if keep && still_mode == draw::Still::Paint {
             // (left alone a moment, Cyberpunk's lines moving: kept, so they go on without all this)
             let mut kept = std::mem::take(&mut w.p.scan);
@@ -14112,6 +14514,9 @@ impl App {
         } else { w.sky.off(); }
         let turns = turns && !sky;
         if turns { w.base.clear(); w.base.extend_from_slice(canvas); } else if !w.base.is_empty() { w.base = Vec::new(); }
+        // (the boot animation's preview: its next pictures go over the window as it is now, boot_frame)
+        let plain = progress >= 1.0 && w.p.closing.is_none() && !w.p.more && !scan_live && !sky && !turns && still_mode == draw::Still::Paint;
+        if plain && w.st.file() == "Boot" && bootpage::settle(canvas, pw as usize) { w.reel.clear(); w.reel.extend_from_slice(canvas); } else if !w.reel.is_empty() { w.reel = Vec::new(); }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
@@ -14166,6 +14571,28 @@ impl App {
         s.damage_buffer(b[0] as i32, b[1] as i32, b[2] as i32, b[3] as i32);
         if badge::goes_on() { s.frame(&self.qh, BadgeFrame(s.clone(), turn)); }
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
+    }
+
+    /// the boot animation's preview has its next picture: only that is drawn, on the window kept as
+    /// it was; all of it when it's half scrolled away or something moves over it. `last`: it's
+    /// the one that stays
+    fn boot_frame(&mut self, last: bool) {
+        if self.lock.is_some() || self.morph_has(self.settings_win.as_ref().map(|w| &w.p)) { return; }
+        let Some(w) = self.settings_win.as_ref().filter(|w| w.p.configured && w.p.closing.is_none() && w.st.file() == "Boot") else { return };
+        let n = (w.p.size.0 as i32 * w.p.scale * w.p.size.1 as i32 * w.p.scale * 4) as usize;
+        // (scrolled out of view: nothing to draw)
+        if !bootpage::in_view() { return; }
+        if last || w.reel.len() != n { self.draw_settings(); return; }
+        let _prof = prof::Span::new("boot_frame");
+        let s = w.p.layer.wl_surface().clone();
+        // (the last one isn't on the screen yet: this one is let go, the next comes in a moment)
+        if self.pace.get(&s.id()).is_some_and(|e| e.0.is_some_and(|t| t.elapsed() < PACE_WAIT)) || self.hold(&s) { return; }
+        let Some(w) = self.settings_win.as_mut() else { return };
+        let (pw, ph) = (w.p.size.0 as i32 * w.p.scale, w.p.size.1 as i32 * w.p.scale);
+        let Ok((buffer, canvas)) = w.p.pool.buffer_exact(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        canvas.copy_from_slice(&w.reel);
+        if let Some(b) = bootpage::over(canvas, pw as u32, ph as u32) { s.damage_buffer(b[0], b[1], b[2], b[3]); }
+        if buffer.attach_to(&s).is_ok() { w.p.layer.commit(); }
     }
 
     /// what moves behind Islands' pieces a moment later: only the boxes it's in are drawn, on a
@@ -14656,7 +15083,11 @@ impl App {
                 let rest = &key[5..];
                 let (i, what) = rest.split_once(':').unwrap_or(("0", ""));
                 let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
-                if let Some(m) = l.get_mut(i.parse::<usize>().unwrap_or(usize::MAX)).filter(|_| !what.is_empty()) { m[what] = value; }
+                if let Some(m) = l.get_mut(i.parse::<usize>().unwrap_or(usize::MAX)).filter(|_| !what.is_empty()) {
+                    m[what] = value;
+                    // (put at a place: where it sits there by itself, not as far off as it was at the other)
+                    if what == "place" { if let Some(o) = m.as_object_mut() { o.remove("offSide"); o.remove("offEdge"); } }
+                }
                 settings::write("bar.minis", serde_json::Value::Array(l));
                 if let Some(st) = self.pst() { st.refresh(); }
                 self.draw_settings();
@@ -15550,6 +15981,28 @@ impl App {
                     return;
                 }
                 if key == "defapps:refresh" { prefs::defapps_refresh(); self.draw_settings(); return; }
+                // (Lock & login → Boot animation: its preview's buttons, and the two that change what this
+                // computer shows when it starts: root's work, so in a terminal that says it and asks)
+                if key == "boot:play" { bootpage::play(value.as_str().unwrap_or("")); self.draw_settings(); return; }
+                if key == "boot:do" || key == "boot:on" {
+                    let mut argv = launcher::terminal_argv();
+                    let run = match (key, value.as_str(), value.as_bool()) {
+                        ("boot:on", _, Some(true)) => "monolith boot-animation enable",
+                        ("boot:on", ..) => "monolith boot-animation disable",
+                        (_, Some("off"), _) => "monolith boot-animation off",
+                        _ => "monolith boot-animation",
+                    };
+                    argv.extend(["sh".into(), "-c".into(), format!("{run}; echo; printf 'Press Enter to close'; read _")]);
+                    if let Some((c, rest)) = argv.split_first() {
+                        if let Ok(mut child) = std::process::Command::new(c).args(rest).spawn() {
+                            std::thread::spawn(move || { let _ = child.wait(); bootpage::recheck(); pages::redraw(); });
+                            self.close_settings();
+                            return;
+                        }
+                    }
+                    self.draw_settings();
+                    return;
+                }
                 // (Lock & login → Login screen: Set it up runs `monolith login-theme` in a terminal (it
                 // asks first, then sudo); once it closes, or on Refresh, the page looks again and the
                 // login screen gets your look)
@@ -15597,7 +16050,7 @@ impl App {
                 if key == "avatar:pick" {
                     std::thread::spawn(|| {
                         let home = std::env::var("HOME").unwrap_or_default();
-                        let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Choose your picture", &format!("--filename={home}/Pictures/"), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.svg"]).output() else {
+                        let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Choose your picture", &format!("--filename={}/", deskicons::user_dir("PICTURES", "Pictures").display()), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.svg"]).output() else {
                             crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't open the file dialog", "Install zenity, or type the picture's path in the box"]).spawn());
                             return;
                         };
@@ -15790,7 +16243,13 @@ impl App {
                         let v = settings::raw();
                         if let Some(k) = hudpage::picked(&v) { let l = gamehud::keys(&v).into_iter().filter(|o| o.code != k.code).collect(); settings::unset("settings.padKey"); self.settings_do(prefs::Do::Write("gaming.pad.keys", gamehud::keys_value(&gamehud::tidied(l)))); return; }
                     }
-                    a if a.starts_with("pad.set.") => { self.settings_do(prefs::Do::Write("gaming.pad.keys", gamehud::keys_value(&gamehud::preset(&a[8..])))); return; }
+                    a if a.starts_with("pad.set.") => {
+                        let mut l = gamehud::preset(&a[8..]);
+                        // (the letters as your keyboard has them: a German Z is where a US Y is)
+                        if &a[8..] == "letters" { for k in &mut l { if let Some(t) = keyspage::key_of(k.code).filter(|t| t.chars().count() == 1) { k.label = t.to_uppercase(); } } }
+                        self.settings_do(prefs::Do::Write("gaming.pad.keys", gamehud::keys_value(&l)));
+                        return;
+                    }
                     a if a.starts_with("pad.add.") => { let c: u32 = a[8..].parse().unwrap_or(272); self.settings_do(prefs::Do::Write("pad:add", serde_json::json!({ "code": c, "label": gamehud::mouse_name(c) }))); return; }
                     "widgets.clearimage" => { self.settings_do(prefs::Do::Unset("widgets.imagePath")); return; }
                     // (Login screen → A picture of your own: chosen in the file dialog; the login
@@ -15799,7 +16258,7 @@ impl App {
                     "login.pickpicture" => {
                         std::thread::spawn(|| {
                             let home = std::env::var("HOME").unwrap_or_default();
-                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=A picture for the login screen", &format!("--filename={home}/Pictures/"), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.bmp *.PNG *.JPG *.JPEG *.WEBP"]).output() else {
+                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=A picture for the login screen", &format!("--filename={}/", deskicons::user_dir("PICTURES", "Pictures").display()), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.bmp *.PNG *.JPG *.JPEG *.WEBP"]).output() else {
                                 crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Login screen", "That needs zenity (a file dialog)"]).spawn());
                                 return;
                             };
@@ -15811,7 +16270,7 @@ impl App {
                         // (a picture chosen in the file dialog, on a thread: the page shows it once it's set)
                         std::thread::spawn(|| {
                             let home = std::env::var("HOME").unwrap_or_default();
-                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Choose a picture for the picture widget", &format!("--filename={home}/Pictures/"), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.PNG *.JPG *.JPEG"]).output() else { return };
+                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Choose a picture for the picture widget", &format!("--filename={}/", deskicons::user_dir("PICTURES", "Pictures").display()), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.PNG *.JPG *.JPEG"]).output() else { return };
                             let f = String::from_utf8_lossy(&o.stdout).trim().to_string();
                             if !f.is_empty() { settings::write("widgets.imagePath", f.into()); pages::redraw(); }
                         });
@@ -15875,6 +16334,19 @@ impl App {
                             }
                         }
                         self.close_settings();
+                        return;
+                    }
+                    // (your system's logo as wallpapers: a second or two of drawing, beside the shell)
+                    "wallpaper.logo" => {
+                        // (one at a time: a second click wrote over the picture being made)
+                        static MAKING: AtomicBool = AtomicBool::new(false);
+                        if MAKING.swap(true, Ordering::SeqCst) { return; }
+                        std::thread::spawn(|| {
+                            let made = logowall::all(bootart::logo_of("auto"), &wallpick::dir(), 3840, 2160);
+                            MAKING.store(false, Ordering::SeqCst);
+                            let says = match made { Ok(_) => i18n::tr("They're in your wallpapers folder").to_string(), Err(e) => i18n::trf("They couldn't be made: {}", &[&e.to_string()]) };
+                            crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", i18n::tr("Wallpapers with your system's logo"), &says]).spawn());
+                        });
                         return;
                     }
                     "wallpaper.pick" => { if let Ok(mut a) = wallpick::AIM.lock() { a.clear(); } self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
@@ -15945,7 +16417,7 @@ impl App {
                         std::thread::spawn(move || {
                             let home = std::env::var("HOME").unwrap_or_default();
                             let say = |a: &str, b: &str| crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", a, b]).spawn());
-                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", &format!("--title={}", i18n::tr("A picture for this app's icon")), &format!("--filename={home}/Pictures/"), "--file-filter=Pictures | *.svg *.SVG *.png *.PNG *.jpg *.JPG *.jpeg *.JPEG *.webp *.WEBP *.bmp *.BMP *.gif *.GIF"]).output() else {
+                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", &format!("--title={}", i18n::tr("A picture for this app's icon")), &format!("--filename={}/", deskicons::user_dir("PICTURES", "Pictures").display()), "--file-filter=Pictures | *.svg *.SVG *.png *.PNG *.jpg *.JPG *.jpeg *.JPEG *.webp *.WEBP *.bmp *.BMP *.gif *.GIF"]).output() else {
                                 say(i18n::tr("Couldn't open the file dialog"), i18n::tr("That needs zenity (a file dialog)"));
                                 return;
                             };
@@ -16257,7 +16729,7 @@ impl App {
 
     /// a widget of the desktop's is held in the editor (dragged, resized, turned)
     fn widedit_holding(&self) -> bool {
-        self.widedit.as_ref().is_some_and(|w| !w.closing && w.e.hosted() && matches!(w.e.drag, Some(widedit::Drag::Move { .. } | widedit::Drag::Resize { .. } | widedit::Drag::Twist { .. })))
+        self.widedit.as_ref().is_some_and(|w| !w.closing && w.e.hosted() && matches!(w.e.drag, Some(widedit::Drag::Move { .. } | widedit::Drag::Resize { .. } | widedit::Drag::Twist { .. } | widedit::Drag::Shape { .. })))
     }
 
     /// the widgets being arranged in the editor (the desktop's own) where it has them now
@@ -16300,7 +16772,7 @@ impl App {
         // list's last from then on. One only pressed, sized or turned stays where it is among them)
         let lifted = self.widedit.as_ref().is_some_and(|w| w.e.lifted && matches!(w.e.drag, Some(widedit::Drag::Move { .. })));
         let held = self.widedit.as_ref().filter(|w| !w.closing && w.e.hosted()).and_then(|we| match we.e.drag {
-            Some(widedit::Drag::Move { i, .. }) | Some(widedit::Drag::Resize { i, .. }) | Some(widedit::Drag::Twist { i, .. }) => we.e.items.get(i).and_then(|it| it["id"].as_str()).map(str::to_string),
+            Some(widedit::Drag::Move { i, .. }) | Some(widedit::Drag::Resize { i, .. }) | Some(widedit::Drag::Twist { i, .. }) | Some(widedit::Drag::Shape { i, .. }) => we.e.items.get(i).and_then(|it| it["id"].as_str()).map(str::to_string),
             _ => None,
         });
         // (its slider held: drawn at once at its new size too, where it is among the others)
@@ -16346,12 +16818,12 @@ impl App {
                 spec.h = ((spec.h as f64 * k).round() as u32).max(1);
             }
             // (turned: the box it takes; x/y are that box's top-left)
-            let rot = wspec::rot(&spec.opts);
-            let boxed = { let (bw, bh) = wspec::turned_box(spec.w as f32, spec.h as f32, rot); (bw.ceil().max(1.0) as u32, bh.ceil().max(1.0) as u32) };
+            let pose = wshape::Pose::of(&spec.opts);
+            let boxed = { let l = pose.lay(spec.w as f32, spec.h as f32); let (bw, bh) = (l.bw, l.bh); (bw.ceil().max(1.0) as u32, bh.ceil().max(1.0) as u32) };
             // (kept on the screen, whatever its size now)
             let x = ((spec.x * sw as f64) as i32).clamp(0, (sw as i32 - boxed.0 as i32).max(0));
             let y = ((spec.y * sh as f64) as i32).clamp(0, (sh as i32 - boxed.1 as i32).max(0));
-            let wants_blur = widgets::glass(&spec) && rot == 0.0 && self.blur.is_some();
+            let wants_blur = widgets::glass(&spec) && pose.flat() && self.blur.is_some();
             // (the same widget still there, on the same screen, frosted or not as before: kept, and
             // only moved, resized or drawn again as it needs. Being dragged in the editor it's
             // only moved: nothing of it is drawn again, it doesn't start over)
@@ -16368,13 +16840,13 @@ impl App {
                 let was = self.glass_at.get(&id).copied();
                 let moved = was != Some((x, y));
                 let resized = w.boxed != boxed;
-                let looks = w.spec.kind != spec.kind || w.spec.face != spec.face || w.spec.opts != spec.opts || w.spec.w != spec.w || w.spec.h != spec.h || w.rot != rot;
+                let looks = w.spec.kind != spec.kind || w.spec.face != spec.face || w.spec.opts != spec.opts || w.spec.w != spec.w || w.spec.h != spec.h || w.pose != pose;
                 let was_up = w.raised;
                 if up != w.raised { w.raised = up; w.layer.set_layer(if up { Layer::Top } else { ground }); }
                 if moved { w.layer.set_margin(y, 0, 0, x); }
                 if resized { w.layer.set_size(boxed.0, boxed.1); w.pool = None; w.last.clear(); }
                 if looks { w.vis.forget(); }
-                w.spec = spec; w.rot = rot; w.boxed = boxed;
+                w.spec = spec; w.pose = pose; w.boxed = boxed;
                 if looks && w.spec.kind == wterm::KIND { w.layer.set_keyboard_interactivity(term_keys(&w.spec)); w.layer.commit(); }
                 // (Liquid glass bends what's behind it: moved, it's drawn again over its new place)
                 if looks || (moved && liquid) { w.drawn.clear(); if !resized { redraw.push(id.clone()); } }
@@ -16401,10 +16873,10 @@ impl App {
             layer.set_keyboard_interactivity(term_keys(&spec));
             // (a widget's own frosted background: its option, when Effects has blur on; a turned
             // one has its tinted card: what's frosted is a box that can't be turned)
-            let blur = (widgets::glass(&spec) && rot == 0.0).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
+            let blur = (widgets::glass(&spec) && pose.flat()).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
             let w_shadow = self.make_shadow(&layer);
-            self.widgets.push(WidgetWin { knob_was: String::new(), rate: (Instant::now(), 0), tab: was.as_ref().map(|o| o.tab.clone()).unwrap_or_default(), aside: None, force: false, lyric_moving: false, vis: Default::default(), diet: pooldiet::Diet::new(Instant::now()), vis_levels, was, vis_at: Instant::now(), shadow_at: Instant::now(), shadow_wait: false, rot, boxed, spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, sweep_due: false, shadow: w_shadow, last: Vec::new(), conf_size: (0, 0), raised: false });
+            self.widgets.push(WidgetWin { knob_was: String::new(), rate: (Instant::now(), 0), tab: was.as_ref().map(|o| o.tab.clone()).unwrap_or_default(), aside: None, force: false, lyric_moving: false, vis: Default::default(), diet: pooldiet::Diet::new(Instant::now()), vis_levels, was, vis_at: Instant::now(), shadow_at: Instant::now(), shadow_wait: false, pose, boxed, spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, sweep_due: false, shadow: w_shadow, last: Vec::new(), conf_size: (0, 0), raised: false });
         }
         // (taken away)
         for (_, w) in old { w.end(&mut self.glass_at); }
@@ -16522,11 +16994,13 @@ impl App {
     /// the newer control center's Controls is on screen, with the line being sung on it
     fn lyrics_line(&self) -> bool { !self.lyrics.lines.is_empty() && self.hub.as_ref().is_some_and(|h| h.tab == 0 && cc::hublook::on(0) && h.p.closing.is_none()) }
 
-    /// the languages this song's lines are wanted in now (the tab's, each Mask widget's) and not
+    /// the languages this song's lines are wanted in now (the tab's, each lyrics widget's) and not
     /// there yet: asked for, one at a time, on a thread. Once a song: what came, or didn't, stays
     fn lyrics_translate(&mut self) {
         if self.lyrics_translating || self.lyrics.more || self.lyrics.lines.is_empty() || self.lyrics.state != lyrics::State::Ok { return; }
-        let mut want: Vec<String> = self.widgets.iter().filter(|w| w.spec.kind == "media" && lyrmask::picked(&w.spec.face, &w.spec.opts)).filter_map(|w| lyrtrans::widget(&w.spec.opts)).collect();
+        let mut want: Vec<String> = self.widgets.iter().filter(|w| w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics" | "karaoke")).filter_map(|w| lyrtrans::widget(&w.spec.opts)).collect();
+        // (the lock screen's too: it made room for a line that never came)
+        want.extend(lock_lyrics(&settings::current()).iter().filter_map(|o| lyrtrans::widget(o)));
         if self.lyrics_tab() || self.lyrics_line() { let (on, to) = lyrtrans::tab(&settings::current()); if on { want.push(to); } }
         let Some(to) = want.into_iter().find(|t| !self.lyrics.tr.iter().any(|s| s.lang == *t)) else { return };
         self.lyrics.tr.push(lyrtrans::Set { lang: to.clone(), waiting: true, lines: vec![None; self.lyrics.lines.len()] });
@@ -16720,6 +17194,57 @@ impl App {
         self.bars.get(i).is_some_and(|b| b.minis.iter().any(|m| m.spec.modules.iter().any(|x| matches!(crate::barpage::kind_of(x), "media" | "visualizer"))))
     }
 
+    /// the bar has the bongo cat on it
+    fn cat_on_bar(&self) -> bool { self.island.as_ref().is_some_and(|sp| sp.zones.iter().flatten().chain(sp.free.iter().map(|f| &f.0)).any(|x| crate::barpage::kind_of(x) == cat::MODULE)) }
+    fn cat_on_dock(&self) -> bool { self.dock_spec.enabled && !self.desk() && self.dock_spec.has_mod(&[cat::MODULE]) }
+    fn cat_on_minis(&self, i: usize) -> bool { self.bars.get(i).is_some_and(|b| b.minis.iter().any(|m| m.spec.modules.iter().any(|x| crate::barpage::kind_of(x) == cat::MODULE))) }
+    /// the cat hears keys while it's shown somewhere and the screen isn't locked; every second, and
+    /// as the settings change (asleep since the last look: drawn so)
+    fn cat_sync(&mut self) {
+        let on = self.lock.is_none() && (self.cat_on_bar() || self.cat_on_dock() || (0..self.bars.len()).any(|i| self.cat_on_minis(i)));
+        cat::listen(on, &self.cat_tx);
+        self.cat_mouse_sync(on);
+        if on && self.cat_seen != cat::stamp() { self.draw_cats(); }
+    }
+    /// where the mouse is, told while a cat that follows it is shown (`bar`: the bar's cat is), and no longer
+    fn cat_mouse_sync(&mut self, bar: bool) {
+        let (bar, keys) = (bar && cat::kind() == Some(catreal::Kind::Mouse), self.lock.is_none() && self.huds.follows_mouse());
+        if (bar || keys) != self.cat_mouse.is_some() { self.cat_mouse = (bar || keys).then(|| keyfeed::pointer(self.cat_tx.clone())); }
+        // (their pictures let go of with the last of them)
+        let any = bar || keys || self.huds.has_real_cat() || cat::kind().is_some() && (self.cat_on_bar() || self.cat_on_dock() || (0..self.bars.len()).any(|i| self.cat_on_minis(i)));
+        if std::mem::replace(&mut self.cat_pics, any) && !any { catreal::forget(); cat::forget(); self.huds.forget_cat(); }
+    }
+    /// a key for the bar's cat, or where the mouse is now, for both
+    fn cat_heard(&mut self, m: keyfeed::Msg) {
+        let moved = match m {
+            // (on the whole desktop: where on its screen)
+            keyfeed::Msg::At(x, y) => self.bars.iter().filter_map(|b| self.outputs.info(&b.output)).find_map(|i| {
+                let ((ox, oy), (w, h)) = (i.logical_position?, i.logical_size?);
+                let (px, py) = ((x - ox as f64) / w.max(1) as f64, (y - oy as f64) / h.max(1) as f64);
+                ((0.0..1.0).contains(&px) && (0.0..1.0).contains(&py)).then(|| catreal::point(px as f32, py as f32))
+            }).unwrap_or(false),
+            // (only how far it moved: on a screen of its own)
+            keyfeed::Msg::By(x, y) => { let at = catreal::pointed(); catreal::point(at[0] + x as f32 / 1920.0, at[1] + y as f32 / 1080.0) }
+            m => { cat::heard(m); self.draw_cats(); return; }
+        };
+        if !moved { return; }
+        if cat::kind() == Some(catreal::Kind::Mouse) && !cat::waits() { self.draw_cats(); }
+        self.hud_mouse_moved();
+    }
+    /// everything with the cat on it, as its paws are now; again till they rest
+    fn draw_cats(&mut self) {
+        if self.lock_covers() { return; }
+        self.cat_seen = cat::stamp();
+        let (bar, dock) = (self.cat_on_bar(), self.cat_on_dock());
+        for i in 0..self.bars.len() {
+            let seen = { let b = &self.bars[i]; b.configured && !b.hidden && !b.away_set && !(b.tucked && !b.slide.moving()) };
+            if bar && seen && !self.island_step(i) { self.draw_island(i); }
+            if dock { self.draw_dock(i); }
+            if self.cat_on_minis(i) { self.draw_minis(i); }
+        }
+        if cat::moving() { cat_again(&self.handle); }
+    }
+
     /// …and the dock
     fn dock_vis(&self) -> bool { self.dock_spec.enabled && !self.desk() && self.dock_spec.has_mod(&["visualizer"]) && (self.media.playing || self.island.as_ref().is_some_and(|sp| sp.vis_always)) }
 
@@ -16788,7 +17313,7 @@ impl App {
         s.damage_buffer(0, 0, pw, ph);
         if let Some(sh) = &mut w.shadow {
             let l = if gone { None } else { widgets::shadow_look(&self.painter, &w.spec) };
-            let carded = w.rot == 0.0 && w.aside.as_ref().is_some_and(|p| widgets::has_card(p, pw, ph, w.scale));
+            let carded = w.pose.flat() && w.aside.as_ref().is_some_and(|p| widgets::has_card(p, pw, ph, w.scale));
             if l.is_none() || carded { let (b, r) = finish::cast_box(w.layer.wl_surface(), (0.0, 0.0, w.spec.w as f32, w.spec.h as f32), widgets::radius(&w.spec) as f32); shadow::frame(sh, b, r, k.clamp(0.0, 1.0), l); }
             else { shadow::frame_mask(sh, (0.0, 0.0, w.boxed.0 as f32, w.boxed.1 as f32), 1.0, l, &shadow::mask_of(canvas, pw as usize, ph as usize, w.scale as usize)); }
         }
@@ -17007,7 +17532,7 @@ impl App {
         if lyrics { faces::LYRIC_MOVING.store(false, std::sync::atomic::Ordering::Relaxed); }
         let mid_digit = a_clock && digitfade::moving_in(digitfade::widget(i));
         let sc = w.scale;
-        let turned = w.rot != 0.0;
+        let turned = !w.pose.flat();
         let (fw, fh) = (w.spec.w as i32 * sc, w.spec.h as i32 * sc);
         let (pw, ph) = (w.boxed.0 as i32 * sc, w.boxed.1 as i32 * sc);
         // (buffers that grew past what it's drawn with: new ones, as after a change of size)
@@ -17041,12 +17566,12 @@ impl App {
         // (the other ink, for this widget's drawing only)
         let ink_was = flip_ink.as_ref().map(|o| o.put(&mut self.painter.colors));
         prof::mark("ready");
-        let quarter = (w.rot / 90.0).round();
+        let quarter = (w.pose.a / 90.0).round();
         let (vis_face, wave) = (w.spec.kind == "visualizer" && matches!(w.spec.face.as_str(), "bars" | "continuous" | "mirror" | "dots"), w.spec.face == "continuous");
         wcyber::SHIFT.with(|t| t.set(shift));
         wpaper::LIVE.with(|f| f.set(paper_kind.is_some() && !covered));
         waero::FLOWS.with(|f| f.set(aero_kind.is_some() && !covered));
-        let fast = vis_face && (w.rot - quarter * 90.0).abs() < 0.01 && sail_w >= 1.0;
+        let fast = vis_face && !w.pose.shaped() && (w.pose.a - quarter * 90.0).abs() < 0.01 && sail_w >= 1.0;
         let mut changed: Option<Vec<[i32; 4]>> = None;
         let a = if settings::lean() { 1.0 } else { w.spec.opts["opacity"].as_f64().unwrap_or(1.0).clamp(0.05, 1.0) as f32 };
         if fast {
@@ -17062,17 +17587,17 @@ impl App {
             }
         } else { w.vis.forget(); }
         if fast {
-        } else if turned && vis_face && sail_w >= 1.0 {
+        } else if turned && !w.pose.shaped() && vis_face && sail_w >= 1.0 {
             // (at any other angle: its bars or its wave drawn turned, not a picture of them resampled)
             canvas.fill(0);
-            if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, pw as u32, ph as u32) { wfaces::visualizer_turned(&self.painter, &mut pm, sc as f32, &w.spec.opts, &own_levels, (fw as f32, fh as f32), w.rot, a, &w.spec.face); }
+            if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, pw as u32, ph as u32) { wfaces::visualizer_turned(&self.painter, &mut pm, sc as f32, &w.spec.opts, &own_levels, (fw as f32, fh as f32), w.pose.a, a, &w.spec.face); }
             w.buttons.clear();
         } else if turned {
-            // (its own picture, then turned about the middle of the box it takes)
+            // (its own picture, then turned about the middle of the box it takes, or laid into its corners)
             canvas.fill(0);
             if let (Some(mut face), Some(mut pm)) = (tiny_skia::Pixmap::new(fw as u32, fh as u32), tiny_skia::PixmapMut::from_bytes(canvas, pw as u32, ph as u32)) {
                 w.buttons = digitfade::scoped(a_clock.then(|| digitfade::widget(i)), || widgets::paint(&mut self.painter, face.data_mut(), fw as u32, fh as u32, sc as f32, &w.spec, &ctx));
-                draw::blit_turned(&mut pm, &face, (pw - fw) / 2, (ph - fh) / 2, w.rot, pw as f32 / 2.0, ph as f32 / 2.0);
+                wshape::put(&mut pm, &face, &w.pose, w.spec.w as f32, w.spec.h as f32, sc as f32);
             }
         } else { w.buttons = digitfade::scoped(a_clock.then(|| digitfade::widget(i)), || widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx)); }
         wcyber::SHIFT.with(|t| t.set(None));
@@ -17732,12 +18257,8 @@ impl App {
             }
             Hit::WhField => {
                 if let Some(pk) = &mut self.picker {
-                    // (pressed again soon after while typing: all of it selected, as a double click)
-                    let again = pk.st.wh_typing.is_some() && pk.st.field_press.is_some_and(|t| t.elapsed().as_millis() < 450);
-                    pk.st.field_press = Some(std::time::Instant::now());
-                    if again { if let Some(tx) = &pk.st.wh_typing { typed::select_all(tx); } }
-                    else if pk.st.wh_typing.is_none() { pk.st.wh_typing = Some(if pk.st.ws { pk.st.ws_q.query.clone() } else { pk.st.wh.query.clone() }); }
-                    else { typed::unselect(); }
+                    // (pressed while typing: the caret, a word or all of it, typed::press_at has done it)
+                    if pk.st.wh_typing.is_none() { pk.st.wh_typing = Some(if pk.st.ws { pk.st.ws_q.query.clone() } else { pk.st.wh.query.clone() }); }
                 }
             }
             Hit::WhSort(i) => { let v = ["toplist", "date_added", "views", "random"][i.min(3)]; settings::write("wallpaper.whSort", v.into()); self.wh_search(|q| q.sort = v.into()); }
@@ -17778,7 +18299,7 @@ impl App {
                 let home = std::env::var("HOME").unwrap_or_default();
                 std::thread::spawn(move || {
                     let exts = ["mp4", "webm", "mkv", "mov", "m4v", "avi", "gif"];
-                    let f = match wallpick::ask_file("Add a live wallpaper", "Videos and GIFs", &exts, &format!("{home}/Videos")) {
+                    let f = match wallpick::ask_file("Add a live wallpaper", "Videos and GIFs", &exts, &deskicons::user_dir("VIDEOS", "Videos").to_string_lossy()) {
                         Ok(Some(f)) => f,
                         Ok(None) => return,
                         Err(()) => {
@@ -18064,11 +18585,8 @@ impl App {
     fn picker_find(&mut self, open: bool) {
         let Some(pk) = self.picker.as_mut().filter(|p| !p.st.online) else { return };
         if open {
-            // (pressed again soon after while typing: all of it selected, as a double click)
-            let again = pk.st.gal.typing && pk.st.field_press.is_some_and(|t| t.elapsed().as_millis() < 450);
-            pk.st.field_press = Some(Instant::now());
-            let q = pk.st.gal.search.get_or_insert_with(String::new);
-            if again { typed::select_all(q); } else { typed::unselect(); }
+            // (pressed while typing: the caret, a word or all of it, typed::press_at has done it)
+            pk.st.gal.search.get_or_insert_with(String::new);
             pk.st.gal.typing = true;
         } else { typed::unselect(); pk.st.gal.search = None; pk.st.gal.typing = false; }
         self.draw_picker();
@@ -18269,7 +18787,8 @@ impl App {
         let top = (y.round() as i32).clamp(8, (screen.1 as i32 - size.1 as i32 - 8).max(8));
         let mut p = self.make_panel(output, "monolith-native-menu", Layer::Overlay, Anchor::TOP | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::OnDemand);
         p.layer.set_exclusive_zone(-1);
-        p.anim = draw::Anim::Drop;
+        // (out of where the click was: Drop cut its top off, see draw::Anim::From)
+        p.anim = draw::from_point(x as f32, y as f32, left as f32, top as f32, size.0 as f32, size.1 as f32);
         p.layer.set_margin(top, 0, 0, left);
         self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
         p.layer.commit();
@@ -18348,7 +18867,8 @@ impl App {
         let top = (top.round() as i32).clamp(8, (sh as i32 - size.1 as i32 - 8).max(8));
         let mut p = self.make_panel(&output, "monolith-native-menu", Layer::Overlay, Anchor::TOP | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::OnDemand);
         p.layer.set_exclusive_zone(-1);
-        p.anim = draw::Anim::Drop;
+        // (out of its app's icon: from the side of the menu that's towards it)
+        p.anim = match edge { "top" => draw::Anim::From(1), "left" => draw::Anim::From(3), "right" => draw::Anim::From(5), _ => draw::Anim::From(7) };
         p.layer.set_margin(top, 0, 0, left);
         self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
         p.layer.commit();
@@ -18430,7 +18950,7 @@ impl App {
         let top = if py + size.1 as i32 + 8 > sh { py - size.1 as i32 } else { py }.clamp(8, (sh - size.1 as i32 - 8).max(8));
         let mut p = self.make_panel(&output, "monolith-native-menu", Layer::Overlay, Anchor::TOP | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::None);
         p.layer.set_exclusive_zone(-1);
-        p.anim = draw::Anim::Drop;
+        p.anim = draw::from_point(px as f32, py as f32, left as f32, top as f32, size.0 as f32, size.1 as f32);
         p.layer.set_margin(top, 0, 0, left);
         self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
         p.layer.commit();
@@ -18469,7 +18989,7 @@ impl App {
         let top = if by - size.1 as i32 - 6 >= 8 { by - size.1 as i32 - 6 } else { by + bh + 6 }.clamp(8, (sh - size.1 as i32 - 8).max(8));
         let mut p = self.make_panel(&output, "monolith-native-menu", Layer::Overlay, Anchor::TOP | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::None);
         p.layer.set_exclusive_zone(-1);
-        p.anim = draw::Anim::Drop;
+        p.anim = draw::from_point(bx as f32, (by + bh / 2) as f32, left as f32, top as f32, size.0 as f32, size.1 as f32);
         p.layer.set_margin(top, 0, 0, left);
         self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
         p.layer.commit();
@@ -18785,7 +19305,9 @@ impl App {
         let Some(m) = slot else { return };
         if !m.p.configured { return; }
         m.p.first_draw();
-        let progress = m.p.progress(120.0, 90.0);
+        // (growing out of the pointer takes a touch longer to read than a 40 px drop did)
+        let (in_ms, out_ms) = if matches!(m.p.anim, draw::Anim::From(_)) { (160.0, 110.0) } else { (120.0, 90.0) };
+        let progress = m.p.progress(in_ms, out_ms);
         if m.p.closing.is_some() && progress <= 0.0 { m.p.gone(); *slot = None; if !list { self.menu_list = None; } return; }
         let sc = m.p.scale;
         let (w, h) = (m.p.size.0 as i32 * sc, m.p.size.1 as i32 * sc);
@@ -18985,7 +19507,7 @@ impl App {
         let size = lay.as_ref().map(|l| (l.w, l.h)).or(emo.as_ref().map(|_| emojigrid::size())).or(clip.as_ref().map(|g| g.size())).or(wins.as_ref().map(|g| g.size())).or(keys.as_ref().map(|g| g.size())).unwrap_or((launcher::W, launcher::h()));
         // (the window before this one chosen: Enter goes back to it, as a quick Alt+Tab)
         let sel = (wins.is_some() && apps.len() > 1 && self.niri.focused_id().is_some_and(|f| apps[0].id == f.to_string())) as usize;
-        let p = match &start {
+        let mut p = match &start {
             Some(st) => {
                 // (just off the taskbar, at its edge: over one along the bottom, under one along the
                 // top, beside one down a side)
@@ -19044,6 +19566,7 @@ impl App {
         let icons = icons::Icons::new(&self.painter.colors.text_hex);
         let base = apps.len();
         rowsway::clear();
+        p.way = self.way(match kind { launcher::Kind::Apps => |h| matches!(h, desk::Hit::Start), launcher::Kind::Windows => |h| matches!(h, desk::Hit::Title), _ => |_| false });
         self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel, top: 0, glide: draw::Glide::default(), fav_glide: draw::Glide::default(), ptr: None, hover: None, rows: Vec::new(), start, lay, base, emojis: None, keyed: false, then: None, emo, clip, wins, ring: None, keys, riel, going: false });
         // (the windows' pictures: the ones from the last time shown at once, new ones behind them)
         if let Some((geo, sc, ids)) = self.launcher.as_ref().and_then(|l| Some((l.wins.as_ref()?.geo, l.p.scale as f32, l.apps.iter().filter_map(|e| e.id.parse::<u64>().ok()).collect::<Vec<_>>()))) {
@@ -19233,6 +19756,7 @@ impl App {
         else if scan_live { s.frame(&self.qh, ScanFrame(s.clone(), l.p.scan_turn)); }
         let s = &s.clone();
         if reblur { let r = l.p.blur_r; set_blur(&mut l.p, &self.compositor, r); }
+        way_frame(&mut l.p, &self.shm, &self.compositor, &self.layer_shell, &self.qh, &self.bars, self.island.as_ref(), self.blur.as_ref().filter(|_| self.bar_blur), &self.painter.colors);
         l.p.shadow_frame(l.p.within, l.p.beside_alpha(), &self.painter.colors);
         let page_now = match l.kind { launcher::Kind::Clipboard => "clipboard", launcher::Kind::Windows => "windows", launcher::Kind::Keys => "keys", launcher::Kind::Apps => "search", _ => "" };
         let lw = l.p.size.0 as f32;
@@ -19531,6 +20055,9 @@ impl App {
                 // (presenting: the card says only whose it is, an urgent one's too)
                 let n = if notify::presenting() { n.kept_private() } else { n };
                 if !n.quiet && sounds::notify_on(self.fullscreen_now()) { sounds::notify(n.critical); }
+                // (the list is open there: it's in it already, at the top. A popup lay over that very row)
+                let on = self.popups.as_ref().map(|p| p.output.clone()).or_else(|| self.focused_output());
+                if self.notelist.as_ref().is_some_and(|l| l.p.closing.is_none() && Some(&l.p.output) == on.as_ref()) { self.drop_note(n.id, 0); self.draw_notes(); return; }
                 // (While an app is fullscreen, the shell's: on another screen, or held back until it
                 // isn't, then one summary; urgent ones always show; only when no popups are up yet,
                 // the ones up stay where they are)
@@ -20013,6 +20540,7 @@ impl App {
         b.expanded = false;
         b.shown.go(0.0, slide * 1.15, draw::AWAY);
         self.quick_tools.typing = false;
+        self.quick_tools.asking = None;
         sounds::play("close");
         self.draw_quick(qi);
     }
@@ -20041,18 +20569,27 @@ impl App {
         }
     }
 
+    /// a sum or an amount with something in it is open: the arrows go along it, not from tool to tool
+    fn quick_text_open(&self) -> bool {
+        self.quick.iter().filter_map(|q| q.bar.as_ref()).filter(|b| b.expanded).any(|b| match self.quick_spec.tools.get(b.tool).map(String::as_str) { Some("calc") => !self.quick_tools.expr.is_empty(), Some("convert") => !self.quick_tools.amount.is_empty(), _ => false })
+    }
     /// a key for the open tool: true when it took it
     fn quick_tool_key(&mut self, _qi: usize, tool: &str, e: &KeyEvent) -> bool {
         self.quick_gen += 1;
         let st = &mut self.quick_tools;
-        let typed = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())).cloned();
+        let (ctrl, shift) = (self.ctrl, self.mods4[3]);
         key_sound(e, false);
         match tool {
             "calc" => match e.keysym {
                 Keysym::Escape if !st.expr.is_empty() => { st.expr.clear(); st.result.clear(); true }
-                Keysym::BackSpace => { st.expr.pop(); st.typing = true; true }
                 Keysym::Return | Keysym::KP_Enter => { if let Some(r) = quicktools::press(st, "=") { let e2 = st.expr.clone(); quick_calc_keep(&e2, &r); } true }
-                _ => match typed { Some(t) if t.chars().all(|c| c.is_ascii_alphanumeric() || "+-*/^%().,×÷−π√ ".contains(c)) => { st.expr.push_str(&t); st.typing = true; true } _ => false },
+                _ => {
+                    let sum = |c: char| c.is_ascii_alphanumeric() || "+-*/^%().,×÷−π√ ".contains(c);
+                    if e.utf8.as_deref().is_some_and(|t| t.chars().any(|c| !c.is_control() && !sum(c))) || typed::edit(&mut st.expr, e.keysym, e.utf8.as_deref(), ctrl, shift, None, 200) == typed::Edit::None { return false; }
+                    typed::only(&mut st.expr, sum);
+                    st.typing = true;
+                    true
+                }
             },
             "draw" if self.ctrl => match e.keysym {
                 Keysym::z => { st.draw.undo(); true }
@@ -20063,8 +20600,13 @@ impl App {
                 _ => false,
             },
             "convert" => match e.keysym {
-                Keysym::BackSpace => { st.amount.pop(); st.typing = true; true }
-                _ => match typed { Some(t) if t.chars().all(|c| c.is_ascii_digit() || ".,-".contains(c)) => { st.amount.push_str(&t); st.typing = true; true } _ => false },
+                _ => {
+                    let number = |c: char| c.is_ascii_digit() || ".,-".contains(c);
+                    if e.utf8.as_deref().is_some_and(|t| t.chars().any(|c| !c.is_control() && !number(c))) || typed::edit(&mut st.amount, e.keysym, e.utf8.as_deref(), ctrl, shift, None, 40) == typed::Edit::None { return false; }
+                    typed::only(&mut st.amount, number);
+                    st.typing = true;
+                    true
+                }
             },
             "notes" => {
                 let Some(id) = st.note.clone() else { return false };
@@ -20122,6 +20664,8 @@ impl App {
         self.quick_gen += 1;
         if !matches!(hit, quicktools::Hit::Pad | quicktools::Hit::Size | quicktools::Hit::NoteText) { stir::pressed(); }
         use quicktools::Hit::*;
+        // (anything else pressed: that wasn't a yes)
+        if !matches!(hit, NoteErase | NoteAsk(_) | NotesTo(_)) { self.quick_tools.asking = None; }
         let copy = |t: &str| { if !t.is_empty() && t != "Error" { crate::reap::bg(std::process::Command::new("wl-copy").arg("--").arg(t).stdin(std::process::Stdio::null()).spawn()); sounds::play("click"); } };
         let st = &mut self.quick_tools;
         if !matches!(hit, NoteText | NoteTitle | Note(_) | NewNote) && st.note.is_none() { st.typing = matches!(hit, Key(_) | Amount); }
@@ -20142,6 +20686,10 @@ impl App {
             NewNote => { let id = toolspage::create(); st.note = Some(id); st.pen = notetext::open("quick", "", false); st.title = notetext::open("quick-title", "", false); st.titling = true; st.typing = true; self.quick_notes = toolspage::notes(); }
             Note(i) => { if let Some(n) = self.quick_notes.get(i) { st.note = Some(n.id.clone()); st.pen = notetext::open("quick", &n.content, true); st.title = notetext::open("quick-title", &n.title, true); st.titling = false; st.typing = true; } }
             NoteBack => { st.note = None; st.typing = false; self.quick_notes = toolspage::notes(); }
+            // (the bin on its row: asked first, then gone for good)
+            NoteAsk(i) => { st.asking = self.quick_notes.get(i).map(|n| n.id.clone()); }
+            NoteKeep => { st.asking = None; }
+            NoteErase => { if let Some(id) = st.asking.take() { sounds::play(if toolspage::erase(&id) { "dismiss" } else { "error" }); self.quick_notes = toolspage::notes(); } }
             NotesTo(i) => { st.notes_top = i; }
             HistTo(i) => { st.hist_top = i; }
             NotePin => { if let Some(id) = st.note.clone() { toolspage::toggle_pin(&id); self.quick_notes = toolspage::notes(); } }
@@ -20445,7 +20993,7 @@ impl App {
                     let (ox, oy) = ((cb.0 * sc as f32).round() as i32, (cb.1 * sc as f32).round() as i32);
                     if b.kept.as_ref().is_none_or(|kp| kp.0 != key) {
                         let (pw, ph) = ((cb.2 * sc as f32).ceil() as u32, (cb.3 * sc as f32).ceil() as u32);
-                        b.kept = tiny_skia::Pixmap::new(pw.max(1), ph.max(1)).map(|mut px| { let hits = draw_tool(&mut self.painter, &mut px.as_mut(), t, (0.0, 0.0, cb.2, cb.3), 1.0, b.tool_hover.as_ref()); (key, px, hits) });
+                        b.kept = tiny_skia::Pixmap::new(pw.max(1), ph.max(1)).map(|mut px| { let hits = typed::laid_at(ox as f32, oy as f32, || draw_tool(&mut self.painter, &mut px.as_mut(), t, (0.0, 0.0, cb.2, cb.3), 1.0, b.tool_hover.as_ref())); (key, px, hits) });
                     }
                     if let Some(kp) = &b.kept {
                         snap_over(pm.data_mut(), w, h, &kp.1, ox, oy, kp.1.width() as i32, kp.1.height() as i32, 256);
@@ -20606,10 +21154,19 @@ impl App {
             Some((col, ..)) => notify::draw_joined(&mut self.painter, &mut pic.as_mut(), &note, notify::W as f32, ch, s, col),
             None => { notify::draw_card(&mut self.painter, &mut pic.as_mut(), &note, 0.0, 0.0, notify::W as f32, ch, s, true, false); }
         }
+        drop(_glass);
+        // (and for wherever it's carried or flies to from there)
+        let glass = self.card_glass(&output, home, &pic, |p, pm| match join {
+            Some((col, ..)) => notify::draw_joined(p, pm, &note, notify::W as f32, ch, s, col),
+            None => { notify::draw_card(p, pm, &note, 0.0, 0.0, notify::W as f32, ch, s, true, false); }
+        });
         let mut card = thrown::Card::new(id, pic, notify::W as f32, ch, home);
+        card.glass[0] = glass;
         if join.is_some() {
             // (and as a card of its own, for when it's torn off the bar)
             if let Some(mut free) = tiny_skia::Pixmap::new((notify::W as f32 * s).ceil() as u32, (ch * s).ceil() as u32 + 2) {
+                card.glass[1] = self.card_glass(&output, home, &free, |p, pm| { notify::draw_card(p, pm, &note, 0.0, 0.0, notify::W as f32, ch, s, true, false); });
+                let _glass = self.glass_card_at(&output, home, &free);
                 notify::draw_card(&mut self.painter, &mut free.as_mut(), &note, 0.0, 0.0, notify::W as f32, ch, s, true, false);
                 card.free_pic = Some(free);
             }
@@ -20625,6 +21182,21 @@ impl App {
         let g = self.glass_for(None, output, Some((home.0.round() as i32, home.1.round() as i32)), pic.width() as f32);
         finish::glass_canvas(pic.width(), pic.height());
         g
+    }
+
+    /// the picture of a card on its own as a recipe: what's behind it bent into it wherever it is
+    /// (finish::Recipe, as for a menu that's carried). None: not Liquid glass, or none of it shows through
+    fn card_glass(&mut self, output: &wl_output::WlOutput, home: (f32, f32), pic: &tiny_skia::Pixmap, mut draw: impl FnMut(&mut draw::Painter, &mut tiny_skia::PixmapMut)) -> Option<finish::Recipe> {
+        if !draw::look().liquid || finish::carry_capturing() { return None; }
+        let (name, scale) = self.bars.iter().find(|b| &b.output == output).map(|b| (b.name.clone(), b.scale as f32))?;
+        for n in [1, 2] {
+            finish::carry_probe(n);
+            let Some(mut pm) = tiny_skia::Pixmap::new(pic.width(), pic.height()) else { continue };
+            let _glass = self.glass_card_at(output, home, &pm);
+            draw(&mut self.painter, &mut pm.as_mut());
+            finish::carry_take(pm.data(), pm.width() as usize, pm.height() as usize, true);
+        }
+        finish::carry_end(&name, (home.0.round() as i32, home.1.round() as i32), scale).filter(finish::Recipe::shows)
     }
 
     /// the same for a card in the notifications' list (one that shows)
@@ -20643,7 +21215,10 @@ impl App {
         let mut pic = tiny_skia::Pixmap::new((rw * s * z).ceil() as u32, (rh * s * z).ceil() as u32 + 2)?;
         let _glass = self.glass_card_at(&output, home, &pic);
         notelist::draw_copy(&mut self.painter, &mut pic.as_mut(), id, &note, rw, rh, s * z);
+        drop(_glass);
+        let glass = self.card_glass(&output, home, &pic, |p, pm| notelist::draw_copy(p, pm, id, &note, rw, rh, s * z));
         let mut card = thrown::Card::new(id, pic, rw * z, rh * z, home);
+        card.glass[0] = glass;
         card.from_list = true;
         Some((output, scale, card))
     }
@@ -20855,8 +21430,43 @@ impl App {
     }
 
     fn hide_popups(&mut self) {
+        self.pop_old = None;
         if let Some(mut p) = self.popups.take() { if let Some(b) = p.blur.take() { b.destroy(); } }
         notify::set_join(None);
+    }
+
+    /// what of the shell's own is over the whole of that screen, the bar too. Only once it's there
+    /// (its surface is made after the popups' then, or theirs would be under it again)
+    fn pop_over(&self, output: &wl_output::WlOutput) -> Option<PopOver> {
+        let bar = self.bars.iter().find(|b| &b.output == output)?;
+        // (more than one can be: each is a bit of `who`, their rooms the widest)
+        let mut all = PopOver { who: 0, top: 0, bottom: 0 };
+        let mut there = |bit: u8, (top, bottom): (i32, i32)| all = PopOver { who: all.who | bit, top: all.top.max(top), bottom: all.bottom.max(bottom) };
+        if self.welcome.as_ref().is_some_and(|w| &w.output == output && w.configured && w.tour.closing.is_none()) { there(1, (0, 0)); }
+        if let Some(we) = self.widedit.as_ref().filter(|w| !w.closing && !w.picking) {
+            // (its buttons and the line under them, on the screen that's being worked on)
+            if we.surfs.iter().any(|s| s.name == bar.name && s.configured) { there(2, (if we.e.focused == bar.name { 100 } else { 0 }, 0)); }
+        }
+        if self.board.as_ref().is_some_and(|b| b.covers(output)) { there(4, (0, 130)); }
+        if let Some(find) = self.map.as_ref().and_then(|m| m.covers(output)) { there(8, (find, 0)); }
+        if let Some(pk) = self.picker.as_ref().filter(|p| &p.p.output == output && p.p.configured && p.p.closing.is_none()) { there(16, pane_rooms(&pk.st.gal.panes, bar.wall.size.1 as f32)); }
+        (all.who != 0).then_some(all)
+    }
+    /// something like that came or went with popups up: they stand clear of it, on top of it (a
+    /// surface made before it lies under it: theirs is made anew, the old one kept till the new one
+    /// has its picture), and go back to the bar after. Looked at once a round
+    fn pops_round(&mut self) {
+        // (one held by the pointer: when it's let go)
+        if self.pop_press.is_some() { return; }
+        let Some((out, was)) = self.popups.as_ref().map(|p| (p.output.clone(), p.over)) else { self.pop_old = None; return };
+        let over = self.pop_over(&out);
+        if over == was { return; }
+        // (one more of them than there was: it's on top of the popups)
+        if over.map_or(0, |o| o.who) & !was.map_or(0, |o| o.who) != 0 {
+            self.pop_old = self.popups.take().filter(|p| p.configured);
+            self.popup_on = Some(out);
+        } else if let Some(p) = self.popups.as_mut() { (p.over, p.moved) = (over, true); }
+        self.draw_popups();
     }
 
     /// where the popups go on `output`, by Notifications' settings and where the bar and the dock are now
@@ -20874,7 +21484,10 @@ impl App {
         // (over a fullscreen window the bar and the dock are out of sight under it: nothing to be joined
         // to or to keep clear of. The card hung from the screen's edge, curves and all, off a bar
         // that wasn't there)
-        let full = self.pop_full(output);
+        // (so are they under the widget editor, the whiteboard…: a card joined to a bar out of sight
+        // hung in the air there)
+        let over = self.pop_over(output);
+        let full = self.pop_full(output) || over.is_some();
         let bar = self.island.as_ref().filter(|_| !full);
         let bar_top = bar.is_some_and(|b| b.top());
         let bar_low = bar.is_some_and(|b| b.low());
@@ -20893,10 +21506,10 @@ impl App {
             if (bar.width as f32) < notify::W as f32 + 2.0 * island::ear(spec) + 2.0 * (ear + island::end_round(spec)).max(20.0) { return None; }
             Some((island::bg_look(&self.painter, spec, 1.0).0, ear))
         }).flatten();
-        let top_m = if join.is_some() { bar_room - notify::HEAD as i32 } else { (if bar_top && style != "corner" { bar_room + 6 } else if bar_top { 16.max(bar_room + 6) } else { 16 }) - notify::HEAD as i32 };
+        let top_m = if join.is_some() { bar_room - notify::HEAD as i32 } else { (if bar_top && style != "corner" { bar_room + 6 } else if bar_top { 16.max(bar_room + 6) } else { 16.max(over.map_or(0, |o| if o.top > 0 { o.top + 10 } else { 0 })) }) - notify::HEAD as i32 };
         // (and clear of the dock where it's along the bottom)
         let dock_room = if self.dock_spec.enabled && !full && !desk_on && self.dock_spec.edge == "bottom" { (self.dock_spec.cell + 16.0) as i32 + self.dock_spec.margin as i32 + 8 } else { 0 };
-        let bottom_m = (if bar_low { 16.max(bar_room + 6) } else { 16 }).max(dock_room);
+        let bottom_m = (if bar_low { 16.max(bar_room + 6) } else { 16 }).max(dock_room).max(over.map_or(0, |o| if o.bottom > 0 { o.bottom + 10 } else { 0 }));
         let anchor = match pos.as_str() {
             "top-left" => Anchor::TOP | Anchor::LEFT, "top" => Anchor::TOP, "left" => Anchor::LEFT, "right" => Anchor::RIGHT,
             "bottom-left" => Anchor::BOTTOM | Anchor::LEFT, "bottom" => Anchor::BOTTOM, "bottom-right" => Anchor::BOTTOM | Anchor::RIGHT,
@@ -20909,7 +21522,7 @@ impl App {
         // (a taskbar down that side: clear of it)
         let side_room = |side: u8| bar.filter(|b| b.side == side).map_or(0, |b| b.reserve());
         // (the bar's line goes on round it, as round what else comes out of it)
-        let line = join.and(self.island.as_ref()).and_then(|spec| if spec.style == "frame" { self.frame_line() } else { island::edge_line(&self.painter, spec) });
+        let line = join.and(self.island.as_ref()).and_then(|spec| if spec.style == "frame" { self.frame_line() } else { island::edge_line(&self.painter, spec).or_else(|| island::glass_line(&self.painter, spec)) });
         PopPlace { anchor, join, line, side, margin: (mt, if anchor.contains(Anchor::RIGHT) { side_room(2) } else { 0 }, mb, if anchor.contains(Anchor::LEFT) { side_room(1) } else { 0 }) }
     }
 
@@ -20958,7 +21571,7 @@ impl App {
             let s = self.compositor.create_surface(&qh);
             let layer = self.layer_shell.create_layer_surface(&qh, s, Layer::Overlay, Some("monolith-native-notifications"), Some(&output));
             let at = self.popup_place(&output);
-            let full = self.pop_full(&output);
+            let (full, over) = (self.pop_full(&output), self.pop_over(&output));
             at.put(&layer);
             layer.set_exclusive_zone(-1);
             layer.set_size(notify::width(), height);
@@ -20967,7 +21580,7 @@ impl App {
             let blur: Option<ExtBackgroundEffectSurfaceV1> = None;
             layer.commit();
             let pool = SlotPool::new((notify::width() * 600 * 4) as usize * (scale * scale) as usize, &self.shm).expect("popup pool");
-            self.popups = Some(Popups { output, anchor: at.anchor, room: (at.margin.0, at.margin.2), moved: false, full, layer, blur, pool, scale, height, configured: false, boxes: Vec::new(), hover: None, base: None, mouth: joined::Mouth::default() });
+            self.popups = Some(Popups { output, anchor: at.anchor, room: (at.margin.0, at.margin.2), moved: false, full, over, layer, blur, pool, scale, height, configured: false, boxes: Vec::new(), hover: None, base: None, mouth: joined::Mouth::default() });
             return;
         }
         let compositor = &self.compositor;
@@ -21029,7 +21642,7 @@ impl App {
             for (x, y, ww, hh) in notify::rests(&self.notes, &hs, pressed) { region.add(x, y, ww, hh); }
             s.set_input_region(Some(region.wl_region()));
         }
-        if buffer.attach_to(s).is_ok() { p.layer.commit(); }
+        if buffer.attach_to(s).is_ok() { p.layer.commit(); self.pop_old = None; }
         if ticking && !self.ringing && settings::get("notifications.ring").as_bool() != Some(false) {
             self.ringing = true;
             let every = Duration::from_millis(if draw::animations_on() && !draw::reduced_motion() { 50 } else { 500 });
@@ -21222,7 +21835,13 @@ impl App {
     /// waits for the screen's frame itself). It ends once the text has settled.
     /// the scale of a window with text fields in it, by its surface
     fn field_scale(&self, id: &wayland_client::backend::ObjectId) -> Option<f32> {
-        let ps = [self.hub.as_ref().map(|h| &h.p), self.launcher.as_ref().map(|l| &l.p), self.picker.as_ref().map(|p| &p.p), self.settings_win.as_ref().map(|w| &w.p), self.dock_pick.as_ref().map(|w| &w.p), self.about_win.as_ref().map(|w| &w.p), self.polkit_win.as_ref().map(|w| &w.p)];
+        let ps = [self.hub.as_ref().map(|h| &h.p), self.launcher.as_ref().map(|l| &l.p), self.picker.as_ref().map(|p| &p.p), self.settings_win.as_ref().map(|w| &w.p), self.dock_pick.as_ref().map(|w| &w.p), self.about_win.as_ref().map(|w| &w.p), self.polkit_win.as_ref().map(|w| &w.p), self.clip_win.as_ref().map(|w| &w.p), self.icon_rename_panel()];
+        // (and the windows that aren't panels)
+        if let Some(w) = self.editor.as_ref().filter(|w| w.win.wl_surface().id() == *id) { return Some(w.scale as f32); }
+        if let Some(w) = self.board.as_ref().filter(|w| w.layer.wl_surface().id() == *id) { return Some(w.scale as f32); }
+        if let Some(w) = self.map.as_ref().filter(|w| w.layer.wl_surface().id() == *id) { return Some(w.scale as f32); }
+        if let Some(b) = self.quick.iter().filter_map(|q| q.bar.as_ref()).find(|b| b.layer.wl_surface().id() == *id) { return Some(b.scale as f32); }
+        if let Some(w) = self.widedit.as_ref().and_then(|w| w.surfs.iter().find(|w| w.layer.wl_surface().id() == *id)) { return Some(w.scale as f32); }
         ps.into_iter().flatten().find(|p| p.layer.wl_surface().id() == *id).map(|p| p.scale as f32)
     }
 
@@ -21248,6 +21867,13 @@ impl App {
         // (the lock screen isn't one of the windows that wait for the screen's frame themselves:
         // some 80 times a second is as fast as its dots need)
         // (the lock screen draws its dots with its own frames: locking.rs)
+        // (the ones that keep their picture till something about it changes: now something has)
+        if self.lock.is_none() {
+            if self.clips_is(s) { self.clips_stale(); }
+            if self.quick.iter().filter_map(|q| q.bar.as_ref()).any(|b| b.layer.wl_surface() == s) { self.quick_gen += 1; }
+            if self.widedit.as_ref().is_some_and(|w| w.surfs.iter().any(|f| f.layer.wl_surface() == s)) { self.widedit_dirty(None); return; }
+            if self.icon_rename_panel().is_some_and(|p| p.layer.wl_surface() == s) { self.draw_icon_rename(); return; }
+        }
         if self.lock.is_some() {}
         else if self.picker.as_ref().is_some_and(|p| p.p.layer.wl_surface() == s) { self.draw_picker(); }
         // (the others: asked for the screen's next frame and drawn with it, as their own
@@ -21955,6 +22581,10 @@ impl LayerShellHandler for App {
             z.3 = true;
             return;
         }
+        if let Some(z) = self.frame_parts.iter().filter_map(|f| f.zone.as_ref()).find(|z| *z == layer) {
+            if hide_layer(z, &self.compositor, &mut self.pool) { z.commit(); }
+            return;
+        }
         if let Some(e) = self.mini_edit.as_mut().filter(|e| &e.layer == layer) { e.size = c.new_size; e.configured = true; self.draw_mini_edit(); return; }
         if let Some((i, k)) = self.bars.iter().enumerate().find_map(|(i, b)| b.minis.iter().position(|m| &m.layer == layer).map(|k| (i, k))) {
             let m = &mut self.bars[i].minis[k];
@@ -21996,6 +22626,13 @@ impl LayerShellHandler for App {
         if self.hud_configured(layer) { return; }
         if let Some(m) = self.morph.as_mut().filter(|m| &m.layer == layer) { m.configured = true; self.draw_morph(); return; }
         if let Some(p) = self.fall.as_mut().and_then(|f| f.parts.iter_mut().find(|p| &p.layer == layer)) { p.configured = true; self.draw_fall(None); return; }
+        // (a menu's journey out of its module of the bar)
+        let way = |p: &mut Panel| match p.way.dynm.as_mut().filter(|d| &d.layer == layer) { Some(d) => { d.ready(); true } None => false };
+        if self.launcher.as_mut().is_some_and(|l| way(&mut l.p)) { self.draw_launcher(); return; }
+        if self.notelist.as_mut().is_some_and(|n| way(&mut n.p)) { self.draw_notes(); return; }
+        if self.sound.as_mut().is_some_and(|n| way(&mut n.p)) { self.draw_sound(); return; }
+        if self.sysdrop.as_mut().is_some_and(|n| way(&mut n.p)) { self.draw_sys(); return; }
+        if self.playpop.as_mut().is_some_and(|n| way(&mut n.p)) { self.draw_playpop(); return; }
         if let Some(h) = &mut self.hub {
             if &h.p.cover == layer { fill_cover(&mut h.p, &c); return; }
             if let Some(d) = h.dynm.as_mut().filter(|d| &d.layer == layer) { d.ready(); self.draw_hub(); return; }
@@ -22313,10 +22950,10 @@ impl App {
         // (Quick access: what's typed, and in a note the arrows; not the arrows that go from tool to tool)
         else if self.quick.iter().any(|q| q.bar.as_ref().is_some_and(|b| self.kb_on.as_ref() == Some(b.layer.wl_surface()))) {
             let note = self.quick_tools.note.is_some() && self.quick.iter().filter_map(|q| q.bar.as_ref()).any(|b| b.expanded && self.quick_spec.tools.get(b.tool).is_some_and(|t| t == "notes"));
-            if note && (texty || matches!(e.keysym, Keysym::Up | Keysym::Down | Keysym::KP_Up | Keysym::KP_Down)) || e.keysym == Keysym::BackSpace || e.utf8.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) { self.quick_key(&e); }
+            if note && (texty || matches!(e.keysym, Keysym::Up | Keysym::Down | Keysym::KP_Up | Keysym::KP_Down)) || e.keysym == Keysym::BackSpace || self.quick_text_open() && texty || e.utf8.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) { self.quick_key(&e); }
         }
         else if self.widedit.as_ref().is_some_and(|w| !w.closing) { if let Some(w) = &mut self.widedit { w.e.again = true; } self.widedit_key(&e); }
-        else if e.keysym == Keysym::BackSpace && self.hub_filter(&e) {}
+        else if texty && !cc::hublook::find().is_empty() && self.hub_filter(&e) {}
         else if self.cal_takes(&e) { self.cal_key(&e); }
         else if matches!(e.keysym, Keysym::Up | Keysym::Down | Keysym::KP_Up | Keysym::KP_Down) && self.net_takes(&e) { self.net_nav(&e); }
         else if self.hub.as_ref().is_some_and(|h| h.tab == 8 && (h.tl.editing || h.tl.amount_on)) { self.tools_key(&e); }
@@ -22411,7 +23048,7 @@ impl App {
                     if self.text_drag.is_some() { let sf = e.surface.clone(); self.redraw_typing(&sf); }
                 }
                 PointerEventKind::Motion { .. } => if let Some((t, sc)) = self.text_drag.clone() {
-                    if typed::click(&t, e.position.0 as f32 * sc, true) { let sf = e.surface.clone(); self.redraw_typing(&sf); }
+                    if typed::drag(&t, e.position.0 as f32 * sc) { let sf = e.surface.clone(); self.redraw_typing(&sf); }
                 },
                 PointerEventKind::Release { button: 0x110, .. } => { self.text_drag = None; if let Some(h) = &mut self.hub { h.tl.pen.held = false; } self.quick_tools.pen.held = false; self.quick_tools.title.held = false; }
                 _ => {}
@@ -23184,6 +23821,13 @@ impl App {
                             hits.iter().find(|(a, z, h)| x >= *a && x <= *z && (!matches!(h, desk::Hit::Unpin(_) | desk::Hit::Pin(_)) || corner)).map(|t| (t.2, b.output.clone()))
                         });
                         self.task_dock = self.bars.iter().any(|b| b.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == id));
+                        // (which one, of the ones of its kind: the menu it opens comes out of that one)
+                        self.bar_hit = found.as_ref().map(|(h, _)| (Instant::now(), self.bars.iter().find_map(|b| {
+                            let own = b.hits.iter().filter(|t| t.2 == *h);
+                            if b.layer.wl_surface().id() == id { return own.clone().position(|t| x >= t.0 && x <= t.1).map(|n| (*h, n)); }
+                            let has = |m: &&Mini| m.shown && !m.tucked && m.configured && m.hits.iter().any(|t| t.2 == *h);
+                            b.minis.iter().filter(has).position(|m| m.layer.wl_surface().id() == id).map(|n| (*h, n + if b.hidden || b.tucked || !b.configured { 0 } else { own.count() }))
+                        })));
                         // (from a module of the dock: what opens, opens off the dock, at that module)
                         let dock_mod = if self.task_dock { self.dock_module_box(&id, x) } else { None };
                         if let Some((r, edge, cy)) = dock_mod { self.drop_from = Some((Instant::now(), r, edge, cy)); }
@@ -23292,6 +23936,7 @@ impl App {
                             Some((desk::Hit::Mic, _)) => { std::thread::spawn(|| audio::mute(true, None)); }
                             Some((desk::Hit::ShowDesk, _)) => self.show_desktop(),
                             Some((desk::Hit::Updates, out)) => { self.updates.check_now(); self.open_settings(&out, "about"); }
+                            Some((desk::Hit::Cat, _)) => { cat::poked(); self.draw_cats(); }
                             Some((desk::Hit::Shuffle, _)) => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
                             Some((desk::Hit::Title, out)) => self.toggle_launcher(&out, launcher::Kind::Windows),
                             Some((desk::Hit::Keyboard, _)) => self.next_layout(),
@@ -24486,6 +25131,23 @@ fn song_back_again(handle: &smithay_client_toolkit::reexports::calloop::LoopHand
 
 /// the player card (0) or the peek (1) drawn again for its song's line, 60 times a second at most
 /// (songline: a running wave, or a string coming to rest)
+/// what each lyrics widget on the lock screen is set to
+fn lock_lyrics(v: &serde_json::Value) -> Vec<&serde_json::Value> {
+    v["lock"]["items"].as_array().into_iter().flatten().filter(|w| w["type"] == "media" && matches!(w["face"].as_str(), Some("lyrics" | "simpleLyrics" | "karaoke"))).map(|w| &w["opts"]).collect()
+}
+/// the bongo cat's paws on their way: its next picture, 60 a second at most, till they rest. Only
+/// its own box of the bar is drawn again (island_step)
+fn cat_again(handle: &smithay_client_toolkit::reexports::calloop::LoopHandle<'static, App>) {
+    static WAIT: AtomicBool = AtomicBool::new(false);
+    if WAIT.swap(true, Ordering::Relaxed) { return; }
+    cat::set_waits(true);
+    let _ = handle.insert_source(Timer::from_duration(Duration::from_millis(16)), move |_, _, app: &mut App| {
+        WAIT.store(false, Ordering::Relaxed);
+        cat::set_waits(false);
+        app.draw_cats();
+        TimeoutAction::Drop
+    });
+}
 /// the bar's Now playing moves by itself (island_song): its next picture, 60 a second at most.
 /// Only its own boxes are drawn again (island_step), as for the bar's visualiser
 fn bar_song_again(handle: &smithay_client_toolkit::reexports::calloop::LoopHandle<'static, App>) {
@@ -25035,7 +25697,7 @@ impl App {
         }
         let p = match kind {
             1 => &self.settings_win.as_ref()?.p,
-            2 => { let l = self.launcher.as_ref()?; if l.start.is_some() { return None; } &l.p }
+            2 => { let l = self.launcher.as_ref()?; if l.start.is_some() || l.p.way.dynm.is_some() { return None; } &l.p }
             _ => &self.appimg_win.as_ref()?.p,
         };
         let (l, t) = *self.glass_at.get(&p.layer.wl_surface().id())?;
@@ -25100,8 +25762,8 @@ impl App {
         // and no journey, most often on a menu that moves by itself (snow, bubbles))
         let was = std::mem::replace(&mut self.in_frame, true);
         match kind {
-            0 => { if let Some(h) = &mut self.hub { h.dyn_from = None; h.dyn_want = false; } self.close_hub() }
-            1 => self.close_settings(), 2 => self.close_launcher(), _ => self.close_appimages(),
+            0 => { if let Some(h) = &mut self.hub { h.dyn_from = None; h.dyn_want = false; h.dyn_no = true; } self.close_hub() }
+            1 => self.close_settings(), 2 => { if let Some(l) = &mut self.launcher { l.p.way_off(); l.p.way.no = true; } self.close_launcher() } _ => self.close_appimages(),
         }
         self.in_frame = was;
         let Some(p) = self.menu_panel(kind) else { return };
@@ -25754,24 +26416,98 @@ mod media_place_test {
 /// grows out of when menus open the Dynamic way. The control center: the power button; gaming,
 /// the network: theirs on the taskbar; the calendar and the media page: the clock's and the
 /// media's mini bars. None: no such module on this screen now (the bar off, or tucked away)
-fn module_box(bars: &[Bar], output: &wl_output::WlOutput, tab: usize, island: Option<&island::Spec>) -> Option<[f32; 4]> {
+fn module_box(bars: &[Bar], output: &wl_output::WlOutput, o: &Origin, island: Option<&island::Spec>) -> Option<[f32; 4]> {
     let b = bars.iter().find(|b| &b.output == output)?;
+    // (the one it was opened from; taken off the bar since: the first that opens it)
+    if let Some((hit, n)) = o.hit { if let Some(r) = modules_of(b, island, |h| *h == hit).nth(n) { return Some(r); } }
+    modules_of(b, island, |h| (o.wants)(h)).next()
+}
+/// the modules of one bar and its mini bars that `is` says yes to, where they are on the screen
+fn modules_of<'a>(b: &'a Bar, island: Option<&'a island::Spec>, is: impl Fn(&desk::Hit) -> bool + Copy + 'a) -> impl Iterator<Item = [f32; 4]> + 'a {
     let (sw, sh) = (b.wall.size.0 as f32, b.wall.size.1 as f32);
-    if sw <= 0.0 { return None; }
-    let wants = |h: &desk::Hit| match tab { 0..=2 => matches!(h, desk::Hit::Power), 3 => matches!(h, desk::Hit::Gaming), 4 => matches!(h, desk::Hit::Clock), 5 => matches!(h, desk::Hit::Net | desk::Hit::Bt), 6 => matches!(h, desk::Hit::Media), 9 => matches!(h, desk::Hit::Convert), 10 => matches!(h, desk::Hit::Download), _ => false };
-    if !b.hidden && !b.tucked && b.configured {
-        if let Some((a, z, _)) = b.hits.iter().find(|(_, _, h)| wants(h)) {
-            let spec = island?;
-            let r = spec.place(sw, sh, b.width as f32);
+    let on = sw > 0.0 && !b.hidden && !b.tucked && b.configured;
+    let own = island.filter(|_| on).into_iter().flat_map(move |spec| {
+        let r = spec.place(sw, sh, b.width as f32);
+        b.hits.iter().filter(move |(_, _, h)| is(h)).map(move |(a, z, _)| {
             let long = ((*z - *a) as f32).max(8.0);
-            return Some(if spec.side != 0 { [r[0] + 3.0, r[1] + *a as f32, r[2] - 6.0, long] } else { [r[0] + *a as f32, r[1] + 3.0, long, r[3] - 6.0] });
+            if spec.side != 0 { [r[0] + 3.0, r[1] + *a as f32, r[2] - 6.0, long] } else { [r[0] + *a as f32, r[1] + 3.0, long, r[3] - 6.0] }
+        })
+    });
+    own.chain(b.minis.iter().filter(move |m| sw > 0.0 && m.shown && !m.tucked && m.configured && m.hits.iter().any(|(_, _, h)| is(h))).map(|m| [m.at.0 as f32, m.at.1 as f32, m.size.0 as f32, m.size.1 as f32]))
+}
+/// what opens each page of the control center
+fn tab_wants(tab: usize) -> fn(&desk::Hit) -> bool {
+    match tab {
+        0..=2 => |h| matches!(h, desk::Hit::Power), 3 => |h| matches!(h, desk::Hit::Gaming), 4 => |h| matches!(h, desk::Hit::Clock), 5 => |h| matches!(h, desk::Hit::Net | desk::Hit::Bt),
+        6 => |h| matches!(h, desk::Hit::Media), 9 => |h| matches!(h, desk::Hit::Convert), 10 => |h| matches!(h, desk::Hit::Download),
+        _ => |_| false,
+    }
+}
+
+/// a menu's journey out of its module or back into it: its surface made on the first frame, a frame
+/// of it drawn. Called with the menu's own picture made, before that's sent
+#[allow(clippy::too_many_arguments)]
+fn way_frame(p: &mut Panel, shm: &Shm, compositor: &CompositorState, layers: &LayerShell, qh: &QueueHandle<App>, bars: &[Bar], island: Option<&island::Spec>, blur: Option<&ExtBackgroundEffectManagerV1>, colors: &palette::Colors) {
+    if !p.way.on() { return; }
+    let closing = p.closing.is_some();
+    if p.way.dynm.is_none() {
+        let screen = bars.iter().find(|b| b.output == p.output).map_or((0, 0), |b| b.wall.size);
+        let from = module_box(bars, &p.output, &p.way.origin, island).or(if closing { p.way.from } else { None });
+        let Some(f) = from.filter(|_| screen.0 > 0 && p.zoom >= 1.0) else {
+            // (no module of the bar for it here: the usual way, from now)
+            p.way_off();
+            p.way.no = closing;
+            if closing { p.closing = Some(Instant::now()); } else { p.opened = Instant::now(); }
+            return;
+        };
+        let at = shadow::origin(&p.layer.link.borrow().place, (screen.0 as i32, screen.1 as i32), (0, 0, 0, 0));
+        // (a menu smaller than its surface: from its own box, not the clear room round it)
+        let (x, y, w, h) = p.within.unwrap_or((0.0, 0.0, p.size.0 as f32, p.size.1 as f32));
+        let card = [at.0 as f32 + x, at.1 as f32 + y, w, h];
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("way {} from {f:?} to {card:?}", if closing { "close" } else { "open" }); }
+        let bb = dynmenu::bbox(f, card, screen.0 as f32, screen.1 as f32);
+        let surface = compositor.create_surface(qh);
+        let layer = layers.create_layer_surface(qh, surface, Layer::Overlay, Some("monolith-native-dyn"), Some(&p.output));
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer.set_margin(bb[1], 0, 0, bb[0]);
+        layer.set_size(bb[2] as u32, bb[3] as u32);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        // (it takes no clicks: they go to what's under it)
+        if let Ok(r) = Region::new(compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
+        layer.commit();
+        p.way.from = Some(f);
+        let mut d = dynmenu::Dyn::new(layer, bb, f, card, p.scale, closing, draw::dyn_fast());
+        d.blur = p.blur.as_ref().and(blur).map(|m| m.get_background_effect(d.layer.wl_surface(), qh, ()));
+        p.way.dynm = Some(d);
+    }
+    let (sw, sh) = (p.size.0 as usize * p.scale.max(1) as usize, p.size.1 as usize * p.scale.max(1) as usize);
+    if let (Some((x, y, w, h)), None, Some(v)) = (p.within, &p.way.part, &p.still) {
+        let sc = p.scale.max(1) as f32;
+        let (x, y) = ((x * sc).round().max(0.0) as usize, (y * sc).round().max(0.0) as usize);
+        let (w, h) = (((w * sc).round() as usize).min(sw.saturating_sub(x)), ((h * sc).round() as usize).min(sh.saturating_sub(y)));
+        if v.len() >= sw * sh * 4 { p.way.part = Some(((y..y + h).flat_map(|r| v[(r * sw + x) * 4..(r * sw + x + w) * 4].iter().copied()).collect(), w, h)); }
+    }
+    let k = p.way.k;
+    let bx = p.within.unwrap_or((0.0, 0.0, p.size.0 as f32, p.size.1 as f32));
+    let r = draw::corner_now(p.blur_r as f32, bx.2, bx.3);
+    // (its panes in the picture's own coordinates, as that's cut to its box)
+    let mut glass = if finish::real() { realglass::menu(p.layer.wl_surface(), (bx.2, bx.3)).unwrap_or_default() } else { Vec::new() };
+    for g in &mut glass { g.x -= bx.0; g.y -= bx.1; if g.rows.1 > g.rows.0 { g.rows = (g.rows.0 - bx.1, g.rows.1 - bx.1); } }
+    if let (Some(d), Some(v)) = (&mut p.way.dynm, &p.still) {
+        if d.configured && k < 1.0 {
+            let c = colors.card().premultiply().to_color_u8();
+            let (v, w, h) = p.way.part.as_ref().map_or((v.as_slice(), sw, sh), |(v, w, h)| (v.as_slice(), *w, *h));
+            d.draw(shm, compositor, v, w, h, [c.red(), c.green(), c.blue(), c.alpha()], r, &glass);
         }
     }
-    for m in &b.minis {
-        if !m.shown || m.tucked || !m.configured || !m.hits.iter().any(|(_, _, h)| wants(h)) { continue; }
-        return Some([m.at.0 as f32, m.at.1 as f32, m.size.0 as f32, m.size.1 as f32]);
+    // (there: the menu's own surface has it with this frame, the journey's goes)
+    if !closing && k >= 1.0 {
+        let from = p.way.from;
+        p.way_off();
+        p.way.from = from;
+        p.opened = Instant::now() - Duration::from_secs(120);
     }
-    None
 }
 
 /// the side of the screen a menu comes out of (Where menus open → From the left edge…: 0 top,

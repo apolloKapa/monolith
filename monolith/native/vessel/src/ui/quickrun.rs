@@ -225,7 +225,7 @@ impl QuickRun {
             let mut cmd = shortcuts::self_command();
             cmd.push("--launch".into());
             cmd.push(e.id.clone());
-            let env: runners::Env = std::env::vars().collect();
+            let env: runners::Env = util::env_vars().collect();
             runners::detach(&cmd, &env).map(|c| (c, e.id.clone())).map_err(|x| x.to_string())
         } else {
             // (a log of this run's own: "Show log" once opened what another program said, #954)

@@ -97,9 +97,8 @@ pub fn top(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: &m
     let e = say(p, pm, e + cw(), y, "~", text, false, s);
     let e = say(p, pm, e + cw(), y, "monolith settings", text, true, s);
     let x = e + 2.0 * cw();
-    let q = crate::typed::fit_end(p, &st.query, PX * s, 360.0 * s).into_owned();
     let tid = crate::draw::mid("typed-find", 0);
-    let end = p.typed(pm, tid, &q, x * s, y * s, PX * s, text, 0) / s;
+    let end = p.typed_in(pm, tid, &st.query, x * s, y * s, PX * s, 360.0 * s, text, 0, false) / s;
     let ha = crate::typed::hint(tid, st.query.is_empty());
     let at = if st.query.is_empty() && !st.searching { say(p, pm, x, y, "type to search", crate::typed::faded(sub, ha), false, s) + cw() } else { end };
     Painter::pill_plain(pm, at * s, (y - 10.0) * s, cw() * s, 20.0 * s, 0.0, if st.searching { accent } else { alpha(text, 0.85) });
@@ -286,9 +285,13 @@ pub fn row(p: &mut Painter, pm: &mut PixmapMut, i: usize, r: &Row, at: (f32, f32
             let t = editing.clone().unwrap_or_else(|| v.as_str().unwrap_or("").to_string());
             let fw = (end - vx - 4.0 * cw).min(36.0 * cw);
             say(p, pm, vx, mid, "[", sub, false, s);
-            let shown = if t.is_empty() && editing.is_none() { p.fit(placeholder, PX * s, 0, fw * s) } else { crate::typed::fit_end(p, &t, PX * s, fw * s).into_owned() };
-            let e = say(p, pm, vx + cw, mid, &shown, if t.is_empty() { sub } else { text }, false, s);
-            if editing.is_some() { Painter::pill_plain(pm, e * s, (mid - 9.0) * s, cw * s, 18.0 * s, 0.0, accent); }
+            if editing.is_some() {
+                let e = p.typed_in(pm, crate::draw::mid("typed-term", i), &t, (vx + cw) * s, mid * s, PX * s, fw * s, text, 0, false) / s;
+                Painter::pill_plain(pm, e * s, (mid - 9.0) * s, cw * s, 18.0 * s, 0.0, if e > vx + cw + fw - 1.0 { alpha(accent, 0.6) } else { accent });
+            } else {
+            let shown = if t.is_empty() { p.fit(placeholder, PX * s, 0, fw * s) } else { crate::typed::fit_end(p, &t, PX * s, fw * s).into_owned() };
+            say(p, pm, vx + cw, mid, &shown, if t.is_empty() { sub } else { text }, false, s);
+            }
             say(p, pm, vx + fw + 2.0 * cw, mid, "]", sub, false, s);
             hits.push((vx, y, fw + 3.0 * cw, LINE, Hit::Field(i)));
         }

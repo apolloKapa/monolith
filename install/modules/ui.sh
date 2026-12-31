@@ -164,6 +164,11 @@ cleanup_terminal() {
         printf '\n%s%sThe install stopped.%s The last of what it did:\n\n' "$BOLD" "$C_RED" "$RESET"
         log_tail 20 | sed 's/^/  /'
         printf '\n%sEverything it printed: %s%s\n' "$DIM" "$PROG_LOG" "$RESET"
+        # (stopped after the shell was: it's back, the desktop isn't left without one)
+        if [ "${SHELL_WAS_RUNNING:-false}" = true ] && [ "${MONOLITH_STARTED:-false}" != true ] && declare -f shell_back >/dev/null && ! native_running; then
+            SHELL_WAS_RUNNING=false
+            shell_back >/dev/null 2>&1 || printf '\n%s\n' "Monolith's shell was stopped for this. Start it again with: monolith start"
+        fi
     fi
 }
 trap 'cleanup_terminal; pm_cleanup' EXIT

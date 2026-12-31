@@ -78,21 +78,48 @@ pub fn dim(sub: Color, text: Color) -> Color { lerp(sub, text, (0.9 - me().solid
 
 /// a piece with its soft shadow; `k`: how much of it is there yet
 pub fn piece(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, k: f32, s: f32) {
-    let r = crate::draw::corner_now(R, w, h);
+    // (in proportion to its size: with Roundness turned up a piece of one row was a pill)
+    let r = pane_r(w, h);
+    let cap = crate::draw::card_corner(R, w, h) * s;
     let me = me();
-    if me.blur && me.scene { frosted(pm, x, y, w, h, R, k, s); }
+    if me.blur && me.scene { crate::draw::capped(cap, || frosted(pm, x, y, w, h, R, k, s)); }
     // (see-through: the shadow would show through it)
-    let shade = Color::from_rgba(0.0, 0.0, 0.0, 0.035 * k * ((me.solid - 0.5) * 2.0).clamp(0.0, 1.0)).unwrap_or(Color::TRANSPARENT);
+    let shade = shade(k);
     let (ow, oc) = crate::draw::outline(p.colors.text, p.colors.accent);
     let (fill, line) = (alpha(fill(p), k), alpha(oc, k * me.solid.sqrt()));
     if shade.alpha() > 0.001 {
         // (six layers, each a little wider: laid together, a stretch they share only once)
-        let layers: [[f32; 5]; 6] = std::array::from_fn(|i| { let o = 1.0 + i as f32 * 2.5; [(x - o) * s, (y - o + 6.0) * s, (w + 2.0 * o) * s, (h + 2.0 * o) * s, if r > 0.0 { (r + o) * s } else { 0.0 }] });
+        let layers = shade_layers(x, y, w, h, r, s);
         // (not under the piece itself, where its own fill overwrites whatever is there)
-        let hides = Painter::outlined_hides(pm, x * s, y * s, w * s, h * s, R * s, fill, ow * s, line);
+        let hides = crate::draw::capped(cap, || Painter::outlined_hides(pm, x * s, y * s, w * s, h * s, R * s, fill, ow * s, line));
         crate::draw::exact(|| Painter::pills_stacked(pm, &layers, shade, hides.as_ref()));
     }
-    crate::prefs::boxed(pm, x, y, w, h, R, fill, ow, line, s);
+    crate::draw::capped(cap, || crate::prefs::boxed(pm, x, y, w, h, R, fill, ow, line, s));
+}
+
+/// a piece's shadow: how dark each of its layers is, and where they are (a corner of `r`)
+fn shade(k: f32) -> Color { Color::from_rgba(0.0, 0.0, 0.0, 0.035 * k * ((me().solid - 0.5) * 2.0).clamp(0.0, 1.0)).unwrap_or(Color::TRANSPARENT) }
+fn shade_layers(x: f32, y: f32, w: f32, h: f32, r: f32, s: f32) -> [[f32; 5]; 6] {
+    std::array::from_fn(|i| { let o = 1.0 + i as f32 * 2.5; [(x - o) * s, (y - o + 6.0) * s, (w + 2.0 * o) * s, (h + 2.0 * o) * s, if r > 0.0 { (r + o) * s } else { 0.0 }] })
+}
+/// how dark the pieces cut at `line` make what's round them, in the rows `y0` to `y1` (a byte a
+/// pixel; none: no shadow at all): where a piece really is and where it is as cut, the lighter of
+/// the two, so its other end, near as it may be, keeps its own
+fn shades(w: usize, y0: usize, y1: usize, boxes: &[[f32; 4]], line: f32, down: bool, s: f32) -> Vec<u8> {
+    let shade = shade(1.0);
+    let mut out = Vec::new();
+    if shade.alpha() <= 0.001 { return out; }
+    for b in boxes.iter().filter(|b| b[1] < line && b[1] + b[3] > line) {
+        let r = pane_r(b[2], b[3]);
+        let at = |y: f32| { let mut m = tiny_skia::Pixmap::new(w as u32, (y1 - y0) as u32)?; let mut l = shade_layers(b[0], y, b[2], b[3], r, s); for q in &mut l { q[1] -= y0 as f32; } crate::draw::exact(|| Painter::pills_stacked(&mut m.as_mut(), &l, shade, None)); Some(m) };
+        let (Some(real), Some(cut)) = (at(b[1]), at(if down { line } else { line - b[3] })) else { return out };
+        if out.is_empty() { out = vec![0; w * (y1 - y0)]; }
+        for ((o, a), c) in out.iter_mut().zip(real.data().chunks_exact(4)).zip(cut.data().chunks_exact(4)) {
+            let a = a[3].min(c[3]) as u32;
+            if a > 0 { *o = (*o as u32 + a - *o as u32 * a / 255) as u8; }
+        }
+    }
+    out
 }
 
 /// the forest under a piece, blurred
@@ -371,7 +398,13 @@ fn fill_path(pm: &mut PixmapMut, path: &tiny_skia::Path, c: Color, t: tiny_skia:
 #[derive(Default)]
 pub struct Isl { pub boxes: Vec<[f32; 4]>, key: PageKey, side: Vec<u8>, high: Vec<f32>, set: bool, wide: Vec<usize>, pub again: bool,
     /// its heights are those it had when it was last open (KNOWN), not yet seen to be right
-    known: bool }
+    known: bool,
+    /// whose first row each piece's is (preffold's slots), and the pieces kept in their columns
+    slots: Vec<usize>, held: Vec<bool>, kept: bool,
+    /// while rows come and go: how far along each height was found, and how it goes on from there
+    way: Vec<(f32, f32)>,
+    /// how many times over the page was drawn for the last picture
+    pub drawn: u32 }
 
 type PageKey = (&'static str, u32, Vec<usize>);
 // (what each page came out as, for the next time it's opened: without it a page was drawn three
@@ -391,7 +424,7 @@ fn named(r: &Row) -> bool {
 pub fn intro(r: &Row) -> bool {
     match r.ctl {
         Ctl::Head => !named(r),
-        Ctl::Custom(k) => k.starts_with("text:") || matches!(k, "ws:intro" | "menu:intro" | "login:intro" | "term:says"),
+        Ctl::Custom(k) => k.starts_with("text:") || matches!(k, "ws:intro" | "menu:intro" | "login:intro" | "boot:intro" | "term:says"),
         _ => false,
     }
 }
@@ -418,6 +451,8 @@ pub fn starts(rows: &[&'static Row]) -> Vec<usize> {
             let after = i == 1 && intro(rows[0]) && !ends(r);
             // (the update's state goes across the top, what's under it begins a piece)
             let after = after || i > 0 && matches!(rows[i - 1].ctl, Ctl::Custom("about:update"));
+            // (the boot animation's preview: under the switch and what's in place)
+            let after = after || i > 0 && matches!(r.ctl, Ctl::Custom("boot:stage"));
             let own = alone(r) && !rows.get(i.wrapping_sub(1)).is_some_and(|b| named(b));
             if out.is_empty() || named(r) || after || own || (lines && line(r)) { out.push(i); }
         }
@@ -428,20 +463,32 @@ pub fn starts(rows: &[&'static Row]) -> Vec<usize> {
 }
 
 /// the pieces as the page is drawn: each column's end so far, and the piece being drawn
-pub struct Lay { cols: [f32; 2], at: Option<usize>, from: f32, x: f32, w: f32, one: bool }
+pub struct Lay { cols: [f32; 2], at: Option<usize>, from: f32, x: f32, w: f32, one: bool,
+    /// how much of each piece there is: one whose rows all come or go together (preffold)
+    ks: Vec<f32>, bys: Vec<f32> }
 
 impl Lay {
     /// `narrow` measures what a part of a page takes in one column (a tall one goes across both)
-    pub fn new(isl: &mut Isl, tab: &'static str, rows: &[&'static Row], px: f32, pw: f32, start: f32, mut tall: impl FnMut(&str, f32) -> f32) -> Lay {
+    pub fn new(isl: &mut Isl, tab: &'static str, rows: &[&'static Row], px: f32, pw: f32, start: f32, folds: &crate::preffold::Folds, mut tall: impl FnMut(&str, f32) -> f32) -> Lay {
         let key = (tab, pw as u32, starts(rows));
         let one = pw < 860.0;
         let cw = (pw - GAP) / 2.0 - 2.0 * IN;
         isl.again = false;
         isl.boxes.clear();
-        let had = if isl.key != key { KNOWN.with(|k| k.borrow().get(&key).cloned()) } else { None };
+        let ends = |g: usize| key.2.get(g + 1).copied().unwrap_or(rows.len());
+        let ks: Vec<f32> = (0..key.2.len()).map(|g| folds.piece(key.2[g], ends(g))).collect();
+        let bys: Vec<f32> = (0..key.2.len()).map(|g| { let b = folds.by(key.2[g]); if (key.2[g]..ends(g)).all(|i| folds.by(i) == b) { b } else { 0.0 } }).collect();
+        // (rows came or went under a switch, the page still open: every piece stays in its column)
+        let mut held = if folds.keep && isl.key != key && isl.key.0 == key.0 && isl.key.1 == key.1 && isl.slots.len() == isl.side.len() && isl.set {
+            Some(key.2.iter().map(|a| isl.slots.iter().position(|q| *q == folds.slot(*a)).map(|o| (isl.side[o], isl.high[o]))).collect::<Vec<_>>())
+        } else { None };
+        let slots: Vec<usize> = key.2.iter().map(|a| folds.slot(*a)).collect();
+        let had = if isl.key != key && held.is_none() { KNOWN.with(|k| k.borrow().get(&key).cloned()) } else { None };
         if let Some((side, high)) = had {
             (isl.side, isl.high, isl.set, isl.known, isl.key) = (side, high, true, true, key);
             isl.wide.clear();
+            isl.held.clear();
+            isl.kept = false;
         } else if isl.key != key {
             isl.known = false;
             let n = key.2.len();
@@ -456,14 +503,34 @@ impl Lay {
             isl.high = vec![0.0; n];
             isl.set = false;
             isl.wide.clear();
+            isl.held.clear();
+            isl.kept = held.is_some();
+            isl.way.clear();
+            if let Some(h) = held.take() {
+                isl.held = h.iter().map(|x| x.is_some()).collect();
+                for (g, x) in h.into_iter().enumerate() { if let Some((side, high)) = x { isl.side[g] = side; isl.high[g] = high; } }
+                isl.set = isl.held.iter().all(|x| *x);
+            }
             isl.key = key;
         }
-        Lay { cols: [start; 2], at: None, from: start, x: px, w: pw, one }
+        isl.slots = slots;
+        // (how tall each is now, from how tall it was in the picture before: right, so the page
+        // is drawn once, not again and again to find out)
+        if folds.moving() { for (h, w) in isl.high.iter_mut().zip(&mut isl.way) { *h += w.1 * (folds.e() - w.0); w.0 = folds.e(); } }
+        isl.way.resize(isl.high.len(), (folds.e(), 0.0));
+        Lay { cols: [start; 2], at: None, from: start, x: px, w: pw, one, ks, bys }
     }
+    /// one starts at row `i`
+    pub fn begins(&self, isl: &Isl, i: usize) -> bool { isl.key.2.contains(&i) }
+    /// how much there is of the piece being drawn
+    pub fn part(&self) -> f32 { self.at.map_or(1.0, |g| self.ks[g]) }
+    /// and how much of it comes or goes from the beginning to the end
+    pub fn by(&self) -> f32 { self.at.map_or(0.0, |g| self.bys[g]) }
     /// the piece that starts at row `i`, if one does: its box (as tall as it was last time)
-    pub fn open(&mut self, isl: &mut Isl, i: usize, y: f32) -> Option<(f32, f32, f32, f32)> {
+    pub fn open(&mut self, isl: &mut Isl, i: usize, y: f32, folds: &mut crate::preffold::Folds) -> Option<(f32, f32, f32, f32)> {
         let g = isl.key.2.iter().position(|a| *a == i)?;
-        self.close(isl, y);
+        self.close(isl, y, folds);
+        folds.grew = 0.0;
         let side = if self.one { 2 } else { isl.side[g] };
         let half = (self.w - GAP) / 2.0;
         let (x, w, y) = match side {
@@ -475,28 +542,32 @@ impl Lay {
         Some((x, y, w, isl.high[g]))
     }
     /// the piece being drawn ends at `y`
-    fn close(&mut self, isl: &mut Isl, y: f32) {
+    fn close(&mut self, isl: &mut Isl, y: f32, folds: &mut crate::preffold::Folds) {
         let Some(g) = self.at.take() else { return };
-        let h = y - self.from + PAD.1;
-        if (isl.high[g] - h).abs() > 0.5 { isl.high[g] = h; isl.again = true; }
-        let end = self.from + h + GAP;
+        let k = self.ks[g];
+        let h = y - self.from + PAD.1 * k;
+        isl.way[g] = (folds.e(), folds.grew + PAD.1 * self.bys[g]);
+        if (isl.high[g] - h).abs() > if folds.moving() { 1.2 } else { 0.5 } { isl.again = true; }
+        isl.high[g] = h;
+        let end = self.from + h + GAP * k;
         match if self.one { 2 } else { isl.side[g] } { 2 => self.cols = [end; 2], c => self.cols[c as usize] = end }
     }
     /// a row of this piece has too little room for its words in one column: it goes across both
     pub fn tight(&mut self, isl: &mut Isl) { if let (Some(g), false) = (self.at, isl.set) { isl.wide.push(g); } }
     /// all drawn: where the page ends. The first time, now that every piece's height is known,
     /// each goes into the column that's shorter then, in their order
-    pub fn done(&mut self, isl: &mut Isl, y: f32) -> f32 {
-        self.close(isl, y);
+    pub fn done(&mut self, isl: &mut Isl, y: f32, folds: &mut crate::preffold::Folds) -> f32 {
+        self.close(isl, y, folds);
         if !isl.set {
-            for g in std::mem::take(&mut isl.wide) { isl.side[g] = 2; }
+            let held = |isl: &Isl, g: usize| isl.held.get(g).copied().unwrap_or(false);
+            for g in std::mem::take(&mut isl.wide) { if !held(isl, g) { isl.side[g] = 2; } }
             // (one alone between two that go across, or at the end: across too, not beside nothing)
             let n = isl.side.len();
-            for g in 0..n { if isl.side[g] != 2 && (g == 0 || isl.side[g - 1] == 2) && (g + 1 == n || isl.side[g + 1] == 2) { isl.side[g] = 2; } }
+            for g in 0..n { if !held(isl, g) && isl.side[g] != 2 && (g == 0 || isl.side[g - 1] == 2) && (g + 1 == n || isl.side[g + 1] == 2) { isl.side[g] = 2; } }
             let mut c = [0.0f32; 2];
             for g in 0..isl.side.len() {
                 if isl.side[g] == 2 { c = [c[0].max(c[1]) + isl.high[g] + GAP; 2]; continue; }
-                let n = (c[1] < c[0] - 0.5) as usize;
+                let n = if held(isl, g) { isl.side[g] as usize } else { (c[1] < c[0] - 0.5) as usize };
                 isl.side[g] = n as u8;
                 c[n] += isl.high[g] + GAP;
             }
@@ -504,12 +575,13 @@ impl Lay {
             isl.again = true;
         } else if !isl.again {
             isl.known = false;
-            KNOWN.with(|k| {
+            // (pieces held in their columns as rows came and went: the next time it's opened it's laid out afresh)
+            if !isl.kept { KNOWN.with(|k| {
                 let mut k = k.borrow_mut();
                 if k.get(&isl.key).is_some_and(|x| x.0 == isl.side && x.1 == isl.high) { return; }
                 if k.len() >= 128 { k.clear(); }
                 k.insert(isl.key.clone(), (isl.side.clone(), isl.high.clone()));
-            });
+            }); }
         } else if isl.known {
             // (not as it was: laid out from nothing, as a page never seen)
             KNOWN.with(|k| k.borrow_mut().remove(&isl.key));
@@ -559,6 +631,17 @@ pub fn tuck(pm: &mut PixmapMut, kept: Under, shape: &[u8], boxes: &[[f32; 4]], h
             Painter::pill(&mut m.as_mut(), b[0] * s, y * s - y0 as f32, b[2] * s, b[3] * s, R * s, Color::WHITE);
             for t in &mut there[((b[0] * s).floor().max(0.0) as usize).min(w)..(((b[0] + b[2]) * s).ceil() as usize).min(w)] { *t = true; }
         }
+        // (and their shadow, round the shape they have there. The page's own shadow is the whole
+        // piece's: straight down beside it and none at all in the corner cut out of it, a hard
+        // edge from the one to the other at both sides of every cut piece)
+        let dark = shades(w, y0, y1, boxes, line, down, s);
+        // (beside a cut piece there's its shadow alone; a piece that isn't cut has its columns)
+        let mut near = vec![false; if dark.is_empty() { 0 } else { w }];
+        if !near.is_empty() {
+            let cols = |b: &[f32; 4], o: f32| (((b[0] - o) * s).floor().max(0.0) as usize).min(w)..(((b[0] + b[2] + o) * s).ceil().max(0.0) as usize).min(w);
+            for b in boxes.iter().filter(|b| b[1] < line && b[1] + b[3] > line) { near[cols(b, 14.0)].fill(true); }
+            for b in boxes.iter().filter(|b| if down { b[1] >= line && b[1] < to } else { b[1] + b[3] <= line && b[1] + b[3] > from }) { near[cols(b, 0.0)].fill(false); }
+        }
         let data = pm.data_mut();
         for y in y0..y1 {
             let d = if down { (y as f32 + 0.5) / s - line } else { line - (y as f32 + 0.5) / s };
@@ -569,10 +652,14 @@ pub fn tuck(pm: &mut PixmapMut, kept: Under, shape: &[u8], boxes: &[[f32; 4]], h
             // more rows than any cut reaches)
             let kept = kept.row(y, w).unwrap_or(&shape[y * w * 4..(y + 1) * w * 4]);
             for x in 0..w {
-                let k = if there[x] { mask[x * 4 + 3] as i32 } else { fade };
+                let k = if there[x] { mask[x * 4 + 3] as i32 } else if near.get(x) == Some(&true) { 0 } else { fade };
                 if k >= 255 { continue; }
                 let i = (y * w + x) * 4;
-                for (o, b) in data[i..i + 4].iter_mut().zip(&kept[x * 4..x * 4 + 4]) { *o = (*b as i32 + (*o as i32 - *b as i32) * k / 255) as u8; }
+                let dk = dark.get((y - y0) * w + x).copied().unwrap_or(0) as i32;
+                for (c, (o, b)) in data[i..i + 4].iter_mut().zip(&kept[x * 4..x * 4 + 4]).enumerate() {
+                    let b = (*b as i32 * (255 - dk) + 127) / 255 + if c == 3 { dk } else { 0 };
+                    *o = (b + (*o as i32 - b) * k / 255) as u8;
+                }
             }
         }
     };
@@ -751,7 +838,7 @@ pub fn glass(st: &Prefs, wl: f32, hl: f32) -> Vec<crate::realglass::Pane> {
     }).collect()
 }
 /// their corners
-pub fn pane_r(w: f32, h: f32) -> f32 { crate::draw::corner_now(R, w, h).min(h / 2.0) }
+pub fn pane_r(w: f32, h: f32) -> f32 { crate::draw::capped(crate::draw::card_corner(R, w, h), || crate::draw::corner_now(R, w, h)).min(h / 2.0) }
 
 pub fn found_span(wl: f32) -> (f32, f32) {
     let (wx, ww) = column(wl);
@@ -884,13 +971,13 @@ mod tests {
 
     /// a page drawn: each row `high`, headings 42; where each piece came out
     fn drawn(isl: &mut Isl, rows: &[&'static Row], high: &[f32], w: f32) -> (Vec<(f32, f32, f32, f32)>, f32) {
-        let mut l = Lay::new(isl, "t", rows, 0.0, w, 0.0, |_, _| 0.0);
+        let mut l = Lay::new(isl, "t", rows, 0.0, w, 0.0, &Default::default(), |_, _| 0.0);
         let (mut y, mut out) = (0.0, Vec::new());
         for i in 0..rows.len() {
-            if let Some(b) = l.open(isl, i, y) { out.push(b); y = inside(b.0, b.1, b.2, b.3, rows[i]).2; }
+            if let Some(b) = l.open(isl, i, y, &mut Default::default()) { out.push(b); y = inside(b.0, b.1, b.2, b.3, rows[i]).2; }
             y += high[i];
         }
-        let end = l.done(isl, y);
+        let end = l.done(isl, y, &mut Default::default());
         (out, end)
     }
 

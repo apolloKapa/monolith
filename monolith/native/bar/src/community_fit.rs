@@ -161,7 +161,7 @@ pub fn place(rows: &[Value], was: &[(u32, u32)], here: &[Screen]) -> Vec<Value> 
         let boxes: Vec<Box4> = ids.iter().map(|i| {
             let r = &rows[*i];
             let (w, h) = seen(r);
-            let (bw, bh) = wspec::turned_box(w, h, wspec::rot(&r["opts"]));
+            let (bw, bh) = { let l = crate::wshape::Pose::of(&r["opts"]).lay(w, h); (l.bw, l.bh) };
             [(r["x"].as_f64().unwrap_or(0.0) as f32 * aw).clamp(0.0, (aw - bw).max(0.0)), (r["y"].as_f64().unwrap_or(0.0) as f32 * ah).clamp(0.0, (ah - bh).max(0.0)), bw, bh]
         }).collect();
         // the ones that touch, or nearly: one group, moved and sized as one
@@ -195,7 +195,7 @@ pub fn place(rows: &[Value], was: &[(u32, u32)], here: &[Screen]) -> Vec<Value> 
                 let (w, h) = seen(&rows[ids[i]]);
                 let (t, f) = (r["type"].as_str().unwrap_or("").to_string(), r["face"].as_str().unwrap_or("").to_string());
                 let (nw, nh) = wspec::clamp(&t, &f, w * z, h * z);
-                let (bw, bh) = wspec::turned_box(nw, nh, wspec::rot(&r["opts"]));
+                let (bw, bh) = { let l = crate::wshape::Pose::of(&r["opts"]).lay(nw, nh); (l.bw, l.bh) };
                 // (about its own middle: one kept bigger by its look's limits doesn't slide)
                 let (cx, cy) = (x + (boxes[i][0] - all[0] + boxes[i][2] / 2.0) * z, y + (boxes[i][1] - all[1] + boxes[i][3] / 2.0) * z);
                 let at = |c: f32, b: f32, m: f32| (((c - b / 2.0).clamp(0.0, (m - b).max(0.0)) / m) as f64 * 1e5).round() / 1e5;

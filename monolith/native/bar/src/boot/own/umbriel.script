@@ -1,0 +1,19 @@
+#: sky #0a0812 #151022
+#: +stars 130 0.7
+#: glow air 440 440 #b9a6e8 0.34
+#: pic _full 300 300 6.8 394.7
+#: <defs><radialGradient id="g" cx=".38" cy=".38" r=".7"><stop offset="0" stop-color="#efe8ff"/><stop offset="1" stop-color="#a893dc"/></radialGradient></defs><circle r="145" fill="url(#g)"/><g fill="#8f79c6" opacity=".35"><circle cx="-50" cy="-40" r="26"/><circle cx="30" cy="40" r="34"/><circle cx="-20" cy="62" r="16"/><circle cx="55" cy="-50" r="20"/><circle cx="-78" cy="26" r="14"/><circle cx="2" cy="-8" r="12"/></g>
+#: shade full _full 44 270,280,152 132.6,338.3,108
+#: only moon 0
+#: only wa 1
+#: only wb 2
+# A shadow crosses the full moon until only a crescent is left. Its windows light up
+fun Scene() { A.air = One("air"); A.full = All("full"); A.moon = One("moon"); A.wa = One("wa"); A.wb = One("wb"); }
+fun Act() {
+  q = Io(G(0.02, 0.78)) * 0.5 + G(0.02, 0.78) * 0.5; gone = 1 - Io(G(0.84, 0.16)); n = A.full.n - 1;
+  At(A.air, 7, 395, Step(1 - 0.4 * q));
+  if (P < 1) { for (i = 0; i < n; i++) Show(A.full[i], 0, 0, gone * Cl((i + 1.5 - q * (n + 1.5)) / 1.5)); Show(A.full[n], 0, 0, gone); }
+  Show(A.moon, 0, 0, G(0.74, 0.12));
+  o = G(0.86, 0.12); Show(A.wa, 0, (1 - Out3(o)) * 40, o); o = G(0.9, 0.1); Show(A.wb, 0, (1 - Out3(o)) * 40, o);
+  Done(1, 0.7);
+}

@@ -41,6 +41,27 @@
   ],
   "bar.battery.percent": true,
   "bar.bt.count": true,
+  "bar.cat.front": [
+    "keyboard",
+    "drums",
+    "none"
+  ],
+  "bar.cat.fur": [
+    "white",
+    "black",
+    "ginger",
+    "grey",
+    "accent",
+    "text"
+  ],
+  "bar.cat.kind": [
+    "mouse",
+    "keyboard",
+    "4k",
+    "7k",
+    "own"
+  ],
+  "bar.cat.sleeps": true,
   "bar.clock.date": true,
   "bar.clock.dateLayout": [
     "stacked",
@@ -183,6 +204,7 @@
           "convert",
           "download",
           "shuffle",
+          "bongocat",
           "about",
           "start",
           "taskbar",
@@ -208,6 +230,14 @@
       "scale": [
         0.6,
         1.6
+      ],
+      "offSide": [
+        0,
+        400
+      ],
+      "offEdge": [
+        0,
+        400
       ],
       "clear": true,
       "on": [
@@ -256,6 +286,7 @@
       "convert",
       "download",
       "shuffle",
+      "bongocat",
       "about",
       "start",
       "taskbar",
@@ -404,6 +435,7 @@
     "mageia",
     "mandriva",
     "manjaro",
+    "modos",
     "mx",
     "nixos",
     "nobara",
@@ -492,6 +524,7 @@
     "mageia",
     "mandriva",
     "manjaro",
+    "modos",
     "mx",
     "nixos",
     "nobara",
@@ -580,6 +613,7 @@
     "mageia",
     "mandriva",
     "manjaro",
+    "modos",
     "mx",
     "nixos",
     "nobara",
@@ -668,6 +702,7 @@
     "mageia",
     "mandriva",
     "manjaro",
+    "modos",
     "mx",
     "nixos",
     "nobara",
@@ -756,6 +791,7 @@
     "mageia",
     "mandriva",
     "manjaro",
+    "modos",
     "mx",
     "nixos",
     "nobara",
@@ -844,6 +880,7 @@
     "mageia",
     "mandriva",
     "manjaro",
+    "modos",
     "mx",
     "nixos",
     "nobara",
@@ -932,6 +969,7 @@
     "mageia",
     "mandriva",
     "manjaro",
+    "modos",
     "mx",
     "nixos",
     "nobara",
@@ -1020,6 +1058,7 @@
     "mageia",
     "mandriva",
     "manjaro",
+    "modos",
     "mx",
     "nixos",
     "nobara",
@@ -1108,6 +1147,7 @@
     "mageia",
     "mandriva",
     "manjaro",
+    "modos",
     "mx",
     "nixos",
     "nobara",
@@ -1726,6 +1766,7 @@
     "mageia",
     "mandriva",
     "manjaro",
+    "modos",
     "mx",
     "nixos",
     "nobara",
@@ -1879,6 +1920,7 @@
       "convert",
       "download",
       "shuffle",
+      "bongocat",
       "about",
       "start",
       "taskbar",
@@ -2111,18 +2153,34 @@
         "zigzag"
       ],
       "opts": {
-        "continuous": true,
-        "ringRound": true,
-        "shadowDistance": [
-          0.0,
-          100
-        ],
-        "showDate": true,
-        "showLabel": true,
+        "ringGap": {
+          "one": [
+            "0",
+            "2",
+            "4",
+            "6",
+            "8",
+            "12",
+            "16",
+            0,
+            2,
+            4,
+            6,
+            8,
+            12,
+            16
+          ]
+        },
         "penWidth": [
           8.0,
           40.0
         ],
+        "maxTile": [
+          32.0,
+          400.0
+        ],
+        "grain": true,
+        "clickOpens": true,
         "gradTo": {
           "colors": [
             "",
@@ -2136,6 +2194,62 @@
             "surface"
           ]
         },
+        "colorMode": [
+          "solid",
+          "gradient",
+          "digits"
+        ],
+        "gradFrom": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "discSize": [
+          1,
+          1024
+        ],
+        "blackWhite": true,
+        "showDate": true,
+        "ringRound": true,
+        "digit3": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "ringMirror": true,
+        "secondColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "tiltX": [
+          -60.0,
+          60.0
+        ],
+        "showSeconds": true,
         "digit1": {
           "colors": [
             "",
@@ -2162,6 +2276,19 @@
             "surface"
           ]
         },
+        "showDigits": true,
+        "ringAlways": true,
+        "lyricsStyle": [
+          "scroll",
+          "pop",
+          "slide",
+          "words",
+          "typewriter",
+          "mask",
+          "karaoke"
+        ],
+        "showAverage": true,
+        "goalLine": true,
         "digit2": {
           "colors": [
             "",
@@ -2175,191 +2302,8 @@
             "surface"
           ]
         },
-        "showGoal": true,
-        "restHeight": {
-          "one": [
-            "0",
-            "1",
-            "2",
-            "3",
-            "4",
-            "6",
-            "8",
-            "12",
-            0,
-            1,
-            2,
-            3,
-            4,
-            6,
-            8,
-            12
-          ]
-        },
-        "showNoLyrics": true,
-        "showSeconds": true,
-        "ringCard": true,
         "offDots": true,
-        "ringStyle": [
-          "bars",
-          "dots",
-          "wave",
-          "none"
-        ],
-        "showBars": true,
-        "sineWave": true,
-        "blurStrength": [
-          0,
-          1.0
-        ],
-        "gradFrom": {
-          "colors": [
-            "",
-            "text",
-            "accent",
-            "primary",
-            "secondary",
-            "tertiary",
-            "white",
-            "black",
-            "surface"
-          ]
-        },
-        "lyricsStyle": [
-          "scroll",
-          "pop",
-          "slide",
-          "words",
-          "typewriter",
-          "mask",
-          "karaoke"
-        ],
-        "colorMode": [
-          "solid",
-          "gradient",
-          "digits"
-        ],
-        "digit3": {
-          "colors": [
-            "",
-            "text",
-            "accent",
-            "primary",
-            "secondary",
-            "tertiary",
-            "white",
-            "black",
-            "surface"
-          ]
-        },
-        "lyricsColor": {
-          "colors": [
-            "",
-            "text",
-            "accent",
-            "primary",
-            "secondary",
-            "tertiary",
-            "white",
-            "black",
-            "surface"
-          ]
-        },
-        "showDigits": true,
         "glitch": true,
-        "dotTone": [
-          "dark",
-          "light"
-        ],
-        "ringBars": {
-          "any": [
-            {
-              "one": [
-                "16",
-                "24",
-                "32",
-                "48",
-                "64",
-                "96",
-                "128",
-                "180",
-                16,
-                24,
-                32,
-                48,
-                64,
-                96,
-                128,
-                180
-              ]
-            },
-            [
-              1,
-              256
-            ]
-          ]
-        },
-        "discSize": [
-          1,
-          1024
-        ],
-        "showWeek": true,
-        "barSpacing": {
-          "one": [
-            "0",
-            "1",
-            "2",
-            "3",
-            "4",
-            "6",
-            "8",
-            "10",
-            "12",
-            "16",
-            "20",
-            0,
-            1,
-            2,
-            3,
-            4,
-            6,
-            8,
-            10,
-            12,
-            16,
-            20
-          ]
-        },
-        "ringGap": {
-          "one": [
-            "0",
-            "2",
-            "4",
-            "6",
-            "8",
-            "12",
-            "16",
-            0,
-            2,
-            4,
-            6,
-            8,
-            12,
-            16
-          ]
-        },
-        "lyricsCover": [
-          "off",
-          "blur",
-          "picture"
-        ],
-        "ringAlways": true,
-        "ringStart": [
-          "top",
-          "right",
-          "bottom",
-          "left"
-        ],
         "roundness": {
           "one": [
             "0",
@@ -2374,7 +2318,13 @@
             0.5
           ]
         },
-        "barColor2": {
+        "anchor": [
+          "bottom",
+          "top",
+          "middle"
+        ],
+        "continuous": true,
+        "barColor": {
           "colors": [
             "",
             "text",
@@ -2386,25 +2336,15 @@
             "black"
           ]
         },
-        "smoothing": {
-          "one": [
-            "0",
-            "40",
-            "70",
-            "120",
-            "200",
-            0,
-            40,
-            70,
-            120,
-            200
-          ]
-        },
-        "edgeFade": true,
-        "rotation": [
-          0.0,
-          360
+        "ringStart": [
+          "top",
+          "right",
+          "bottom",
+          "left"
         ],
+        "showBars": true,
+        "showWeek": true,
+        "lyricsVignette": true,
         "barWidth": {
           "one": [
             "2",
@@ -2437,105 +2377,6 @@
             7
           ]
         },
-        "font": {
-          "family": true
-        },
-        "lyricsVignette": true,
-        "spinSpeed": {
-          "one": [
-            "0",
-            "0.5",
-            "1",
-            "2",
-            "4",
-            "13.33",
-            "18",
-            0,
-            0.5,
-            1,
-            2,
-            4,
-            13.33,
-            18
-          ]
-        },
-        "spinDir": [
-          "cw",
-          "ccw"
-        ],
-        "ringMirror": true,
-        "ringWidth": {
-          "any": [
-            {
-              "one": [
-                "0.3",
-                "0.6",
-                "0.85",
-                "1",
-                0.3,
-                0.6,
-                0.85,
-                1
-              ]
-            },
-            [
-              0.1,
-              64
-            ]
-          ]
-        },
-        "showCover": true,
-        "showGrooves": true,
-        "ringTurns": true,
-        "lyricsOffset": [
-          -3.0,
-          3.0
-        ],
-        "radius": [
-          -1,
-          100.0
-        ],
-        "barColor": {
-          "colors": [
-            "",
-            "text",
-            "accent",
-            "primary",
-            "secondary",
-            "tertiary",
-            "white",
-            "black"
-          ]
-        },
-        "shadowColor": {
-          "colors": [
-            "",
-            "text",
-            "accent",
-            "primary",
-            "secondary",
-            "tertiary",
-            "white",
-            "black",
-            "surface"
-          ]
-        },
-        "gradDir": [
-          "down",
-          "up",
-          "right",
-          "left",
-          "downRight",
-          "upLeft",
-          "upRight",
-          "downLeft"
-        ],
-        "lyricsAlignment": [
-          "left",
-          "center",
-          "right"
-        ],
-        "showDiff": true,
         "lineThickness": [
           3.0,
           16.0
@@ -2544,65 +2385,12 @@
           0.0,
           4.0
         ],
-        "anchor": [
-          "bottom",
-          "top",
-          "middle"
+        "showDiff": true,
+        "lyricsAlignment": [
+          "left",
+          "center",
+          "right"
         ],
-        "barCount": {
-          "one": [
-            "0",
-            "8",
-            "12",
-            "16",
-            "24",
-            "32",
-            "48",
-            "64",
-            "96",
-            "128",
-            "160",
-            0,
-            8,
-            12,
-            16,
-            24,
-            32,
-            48,
-            64,
-            96,
-            128,
-            160
-          ]
-        },
-        "showTopApp": true,
-        "frame": {
-          "any": [
-            [
-              "",
-              "on",
-              "off"
-            ],
-            true
-          ]
-        },
-        "heightScale": {
-          "one": [
-            "0.4",
-            "0.6",
-            "0.8",
-            "1",
-            "1.25",
-            "1.5",
-            0.4,
-            0.6,
-            0.8,
-            1,
-            1.25,
-            1.5
-          ]
-        },
-        "dynamicOpacity": true,
         "fillOpacity": {
           "one": [
             "0",
@@ -2619,132 +2407,7 @@
             0.4
           ]
         },
-        "fullAt": {
-          "one": [
-            "goal",
-            "2",
-            "4",
-            "6",
-            "8",
-            "10",
-            "12",
-            2,
-            4,
-            6,
-            8,
-            10,
-            12
-          ]
-        },
-        "goalLine": true,
-        "blackWhite": true,
-        "secondColor": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "iconSize": [
-          20.0,
-          100.0
-        ],
-        "clickOpens": true,
-        "showAverage": true,
-        "opacity": [
-          0.05,
-          1.0
-        ],
-        "tileBorder": true,
-        "apps": {
-          "one": [
-            "0",
-            "1",
-            "2",
-            "3",
-            "4",
-            "5",
-            0,
-            1,
-            2,
-            3,
-            4,
-            5,
-            "6",
-            "8",
-            6,
-            8
-          ]
-        },
-        "shadow": [
-          "",
-          "off",
-          "soft",
-          "strong",
-          "glow",
-          "hard"
-        ],
-        "showTimes": true,
-        "hour12": true,
-        "showIcons": true,
-        "labels": true,
-        "tileShape": [
-          "",
-          "squircle",
-          "rounded",
-          "circle",
-          "hexagon",
-          "none"
-        ],
-        "format": [
-          "png",
-          "jpg",
-          "webp",
-          "avif",
-          "bmp",
-          "pdf",
-          "tiff",
-          "mp3",
-          "m4a",
-          "ogg",
-          "opus",
-          "flac",
-          "wav",
-          "mp4",
-          "webm",
-          "mkv",
-          "mov",
-          "gif"
-        ],
-        "cornerSmoothing": [
-          0.0,
-          1.0
-        ],
-        "bgOpacity": [
-          0.0,
-          1.0
-        ],
-        "tileColor": {
-          "colors": [
-            "",
-            "text",
-            "accent",
-            "primary",
-            "secondary",
-            "tertiary",
-            "white",
-            "black"
-          ]
-        },
-        "tileOpacity": [
-          0.0,
-          1.0
-        ],
+        "dynamicOpacity": true,
         "columns": {
           "one": [
             "0",
@@ -2771,14 +2434,173 @@
             12
           ]
         },
-        "gap": [
-          0.0,
-          100.0
+        "gradDir": [
+          "down",
+          "up",
+          "right",
+          "left",
+          "downRight",
+          "upLeft",
+          "upRight",
+          "downLeft"
         ],
-        "tileRadius": [
-          0.0,
-          50.0
+        "spinSpeed": {
+          "one": [
+            "0",
+            "0.5",
+            "1",
+            "2",
+            "4",
+            "13.33",
+            "18",
+            0,
+            0.5,
+            1,
+            2,
+            4,
+            13.33,
+            18
+          ]
+        },
+        "spinDir": [
+          "cw",
+          "ccw"
         ],
+        "ringTurns": true,
+        "ringWidth": {
+          "any": [
+            {
+              "one": [
+                "0.3",
+                "0.6",
+                "0.85",
+                "1",
+                0.3,
+                0.6,
+                0.85,
+                1
+              ]
+            },
+            [
+              0.1,
+              64
+            ]
+          ]
+        },
+        "showCover": true,
+        "showGrooves": true,
+        "showLabel": true,
+        "ringStyle": [
+          "bars",
+          "dots",
+          "wave",
+          "none"
+        ],
+        "shadowDistance": [
+          0.0,
+          100
+        ],
+        "ringBars": {
+          "any": [
+            {
+              "one": [
+                "16",
+                "24",
+                "32",
+                "48",
+                "64",
+                "96",
+                "128",
+                "180",
+                16,
+                24,
+                32,
+                48,
+                64,
+                96,
+                128,
+                180
+              ]
+            },
+            [
+              1,
+              256
+            ]
+          ]
+        },
+        "edgeFade": true,
+        "showNoLyrics": true,
+        "barCount": {
+          "one": [
+            "0",
+            "8",
+            "12",
+            "16",
+            "24",
+            "32",
+            "48",
+            "64",
+            "96",
+            "128",
+            "160",
+            0,
+            8,
+            12,
+            16,
+            24,
+            32,
+            48,
+            64,
+            96,
+            128,
+            160
+          ]
+        },
+        "shadowColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "lyricsCover": [
+          "off",
+          "blur",
+          "picture"
+        ],
+        "barSpacing": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "6",
+            "8",
+            "10",
+            "12",
+            "16",
+            "20",
+            0,
+            1,
+            2,
+            3,
+            4,
+            6,
+            8,
+            10,
+            12,
+            16,
+            20
+          ]
+        },
+        "ringCard": true,
         "labelColor": {
           "colors": [
             "",
@@ -2791,20 +2613,115 @@
             "black"
           ]
         },
-        "maxTile": [
-          32.0,
-          400.0
-        ],
-        "background": {
-          "any": [
-            [
-              "blur",
-              "normal",
-              "clear"
-            ],
-            true
+        "lyricsColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
           ]
         },
+        "lyricsOffset": [
+          -3.0,
+          3.0
+        ],
+        "tileShape": [
+          "",
+          "squircle",
+          "rounded",
+          "circle",
+          "hexagon",
+          "none"
+        ],
+        "heightScale": {
+          "one": [
+            "0.4",
+            "0.6",
+            "0.8",
+            "1",
+            "1.25",
+            "1.5",
+            0.4,
+            0.6,
+            0.8,
+            1,
+            1.25,
+            1.5
+          ]
+        },
+        "bgOpacity": [
+          0.0,
+          1.0
+        ],
+        "sineWave": true,
+        "smoothing": {
+          "one": [
+            "0",
+            "40",
+            "70",
+            "120",
+            "200",
+            0,
+            40,
+            70,
+            120,
+            200
+          ]
+        },
+        "restHeight": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "6",
+            "8",
+            "12",
+            0,
+            1,
+            2,
+            3,
+            4,
+            6,
+            8,
+            12
+          ]
+        },
+        "barColor2": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black"
+          ]
+        },
+        "rotation": [
+          0.0,
+          360
+        ],
+        "tileColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black"
+          ]
+        },
+        "scenery": true,
         "accentColor": {
           "colors": [
             "",
@@ -2818,6 +2735,141 @@
             "surface"
           ]
         },
+        "showTimes": true,
+        "frame": {
+          "any": [
+            [
+              "",
+              "on",
+              "off"
+            ],
+            true
+          ]
+        },
+        "tiltY": [
+          -60.0,
+          60.0
+        ],
+        "tileBorder": true,
+        "apps": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            "6",
+            "8",
+            6,
+            8
+          ]
+        },
+        "fullAt": {
+          "one": [
+            "goal",
+            "2",
+            "4",
+            "6",
+            "8",
+            "10",
+            "12",
+            2,
+            4,
+            6,
+            8,
+            10,
+            12
+          ]
+        },
+        "showTopApp": true,
+        "showGoal": true,
+        "hour12": true,
+        "showIcons": true,
+        "font": {
+          "family": true
+        },
+        "dotTone": [
+          "dark",
+          "light"
+        ],
+        "tileRadius": [
+          0.0,
+          50.0
+        ],
+        "radius": [
+          -1,
+          100.0
+        ],
+        "opacity": [
+          0.05,
+          1.0
+        ],
+        "format": [
+          "png",
+          "jpg",
+          "webp",
+          "avif",
+          "bmp",
+          "pdf",
+          "tiff",
+          "mp3",
+          "m4a",
+          "ogg",
+          "opus",
+          "flac",
+          "wav",
+          "mp4",
+          "webm",
+          "mkv",
+          "mov",
+          "gif"
+        ],
+        "tileOpacity": [
+          0.0,
+          1.0
+        ],
+        "background": {
+          "any": [
+            [
+              "blur",
+              "normal",
+              "clear"
+            ],
+            true
+          ]
+        },
+        "gap": [
+          0.0,
+          100.0
+        ],
+        "shadow": [
+          "",
+          "off",
+          "soft",
+          "strong",
+          "glow",
+          "hard"
+        ],
+        "iconSize": [
+          20.0,
+          100.0
+        ],
+        "cornerSmoothing": [
+          0.0,
+          1.0
+        ],
+        "labels": true,
+        "blurStrength": [
+          0,
+          1.0
+        ],
         "mainColor": {
           "colors": [
             "",
@@ -2843,9 +2895,7 @@
             "black",
             "surface"
           ]
-        },
-        "scenery": true,
-        "grain": true
+        }
       }
     }
   },
@@ -3325,6 +3375,8 @@
     "yellow",
     "edgerunners"
   ],
+  "theme.darkaero.bubbles": true,
+  "theme.darkaero.rays": true,
   "theme.effects.edge": true,
   "theme.effects.grain": true,
   "theme.fluid.waves": true,
@@ -3896,18 +3948,34 @@
         "zigzag"
       ],
       "opts": {
-        "continuous": true,
-        "ringRound": true,
-        "shadowDistance": [
-          0.0,
-          100
-        ],
-        "showDate": true,
-        "showLabel": true,
+        "ringGap": {
+          "one": [
+            "0",
+            "2",
+            "4",
+            "6",
+            "8",
+            "12",
+            "16",
+            0,
+            2,
+            4,
+            6,
+            8,
+            12,
+            16
+          ]
+        },
         "penWidth": [
           8.0,
           40.0
         ],
+        "maxTile": [
+          32.0,
+          400.0
+        ],
+        "grain": true,
+        "clickOpens": true,
         "gradTo": {
           "colors": [
             "",
@@ -3921,6 +3989,62 @@
             "surface"
           ]
         },
+        "colorMode": [
+          "solid",
+          "gradient",
+          "digits"
+        ],
+        "gradFrom": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "discSize": [
+          1,
+          1024
+        ],
+        "blackWhite": true,
+        "showDate": true,
+        "ringRound": true,
+        "digit3": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "ringMirror": true,
+        "secondColor": {
+          "colors": [
+            "black",
+            "white",
+            "text",
+            "primary",
+            "accent",
+            "secondary",
+            "tertiary",
+            "surface"
+          ]
+        },
+        "tiltX": [
+          -60.0,
+          60.0
+        ],
+        "showSeconds": true,
         "digit1": {
           "colors": [
             "",
@@ -3947,6 +4071,19 @@
             "surface"
           ]
         },
+        "showDigits": true,
+        "ringAlways": true,
+        "lyricsStyle": [
+          "scroll",
+          "pop",
+          "slide",
+          "words",
+          "typewriter",
+          "mask",
+          "karaoke"
+        ],
+        "showAverage": true,
+        "goalLine": true,
         "digit2": {
           "colors": [
             "",
@@ -3960,191 +4097,8 @@
             "surface"
           ]
         },
-        "showGoal": true,
-        "restHeight": {
-          "one": [
-            "0",
-            "1",
-            "2",
-            "3",
-            "4",
-            "6",
-            "8",
-            "12",
-            0,
-            1,
-            2,
-            3,
-            4,
-            6,
-            8,
-            12
-          ]
-        },
-        "showNoLyrics": true,
-        "showSeconds": true,
-        "ringCard": true,
         "offDots": true,
-        "ringStyle": [
-          "bars",
-          "dots",
-          "wave",
-          "none"
-        ],
-        "showBars": true,
-        "sineWave": true,
-        "blurStrength": [
-          0,
-          1.0
-        ],
-        "gradFrom": {
-          "colors": [
-            "",
-            "text",
-            "accent",
-            "primary",
-            "secondary",
-            "tertiary",
-            "white",
-            "black",
-            "surface"
-          ]
-        },
-        "lyricsStyle": [
-          "scroll",
-          "pop",
-          "slide",
-          "words",
-          "typewriter",
-          "mask",
-          "karaoke"
-        ],
-        "colorMode": [
-          "solid",
-          "gradient",
-          "digits"
-        ],
-        "digit3": {
-          "colors": [
-            "",
-            "text",
-            "accent",
-            "primary",
-            "secondary",
-            "tertiary",
-            "white",
-            "black",
-            "surface"
-          ]
-        },
-        "lyricsColor": {
-          "colors": [
-            "",
-            "text",
-            "accent",
-            "primary",
-            "secondary",
-            "tertiary",
-            "white",
-            "black",
-            "surface"
-          ]
-        },
-        "showDigits": true,
         "glitch": true,
-        "dotTone": [
-          "dark",
-          "light"
-        ],
-        "ringBars": {
-          "any": [
-            {
-              "one": [
-                "16",
-                "24",
-                "32",
-                "48",
-                "64",
-                "96",
-                "128",
-                "180",
-                16,
-                24,
-                32,
-                48,
-                64,
-                96,
-                128,
-                180
-              ]
-            },
-            [
-              1,
-              256
-            ]
-          ]
-        },
-        "discSize": [
-          1,
-          1024
-        ],
-        "showWeek": true,
-        "barSpacing": {
-          "one": [
-            "0",
-            "1",
-            "2",
-            "3",
-            "4",
-            "6",
-            "8",
-            "10",
-            "12",
-            "16",
-            "20",
-            0,
-            1,
-            2,
-            3,
-            4,
-            6,
-            8,
-            10,
-            12,
-            16,
-            20
-          ]
-        },
-        "ringGap": {
-          "one": [
-            "0",
-            "2",
-            "4",
-            "6",
-            "8",
-            "12",
-            "16",
-            0,
-            2,
-            4,
-            6,
-            8,
-            12,
-            16
-          ]
-        },
-        "lyricsCover": [
-          "off",
-          "blur",
-          "picture"
-        ],
-        "ringAlways": true,
-        "ringStart": [
-          "top",
-          "right",
-          "bottom",
-          "left"
-        ],
         "roundness": {
           "one": [
             "0",
@@ -4159,7 +4113,13 @@
             0.5
           ]
         },
-        "barColor2": {
+        "anchor": [
+          "bottom",
+          "top",
+          "middle"
+        ],
+        "continuous": true,
+        "barColor": {
           "colors": [
             "",
             "text",
@@ -4171,25 +4131,15 @@
             "black"
           ]
         },
-        "smoothing": {
-          "one": [
-            "0",
-            "40",
-            "70",
-            "120",
-            "200",
-            0,
-            40,
-            70,
-            120,
-            200
-          ]
-        },
-        "edgeFade": true,
-        "rotation": [
-          0.0,
-          360
+        "ringStart": [
+          "top",
+          "right",
+          "bottom",
+          "left"
         ],
+        "showBars": true,
+        "showWeek": true,
+        "lyricsVignette": true,
         "barWidth": {
           "one": [
             "2",
@@ -4222,105 +4172,6 @@
             7
           ]
         },
-        "font": {
-          "family": true
-        },
-        "lyricsVignette": true,
-        "spinSpeed": {
-          "one": [
-            "0",
-            "0.5",
-            "1",
-            "2",
-            "4",
-            "13.33",
-            "18",
-            0,
-            0.5,
-            1,
-            2,
-            4,
-            13.33,
-            18
-          ]
-        },
-        "spinDir": [
-          "cw",
-          "ccw"
-        ],
-        "ringMirror": true,
-        "ringWidth": {
-          "any": [
-            {
-              "one": [
-                "0.3",
-                "0.6",
-                "0.85",
-                "1",
-                0.3,
-                0.6,
-                0.85,
-                1
-              ]
-            },
-            [
-              0.1,
-              64
-            ]
-          ]
-        },
-        "showCover": true,
-        "showGrooves": true,
-        "ringTurns": true,
-        "lyricsOffset": [
-          -3.0,
-          3.0
-        ],
-        "radius": [
-          -1,
-          100.0
-        ],
-        "barColor": {
-          "colors": [
-            "",
-            "text",
-            "accent",
-            "primary",
-            "secondary",
-            "tertiary",
-            "white",
-            "black"
-          ]
-        },
-        "shadowColor": {
-          "colors": [
-            "",
-            "text",
-            "accent",
-            "primary",
-            "secondary",
-            "tertiary",
-            "white",
-            "black",
-            "surface"
-          ]
-        },
-        "gradDir": [
-          "down",
-          "up",
-          "right",
-          "left",
-          "downRight",
-          "upLeft",
-          "upRight",
-          "downLeft"
-        ],
-        "lyricsAlignment": [
-          "left",
-          "center",
-          "right"
-        ],
-        "showDiff": true,
         "lineThickness": [
           3.0,
           16.0
@@ -4329,65 +4180,12 @@
           0.0,
           4.0
         ],
-        "anchor": [
-          "bottom",
-          "top",
-          "middle"
+        "showDiff": true,
+        "lyricsAlignment": [
+          "left",
+          "center",
+          "right"
         ],
-        "barCount": {
-          "one": [
-            "0",
-            "8",
-            "12",
-            "16",
-            "24",
-            "32",
-            "48",
-            "64",
-            "96",
-            "128",
-            "160",
-            0,
-            8,
-            12,
-            16,
-            24,
-            32,
-            48,
-            64,
-            96,
-            128,
-            160
-          ]
-        },
-        "showTopApp": true,
-        "frame": {
-          "any": [
-            [
-              "",
-              "on",
-              "off"
-            ],
-            true
-          ]
-        },
-        "heightScale": {
-          "one": [
-            "0.4",
-            "0.6",
-            "0.8",
-            "1",
-            "1.25",
-            "1.5",
-            0.4,
-            0.6,
-            0.8,
-            1,
-            1.25,
-            1.5
-          ]
-        },
-        "dynamicOpacity": true,
         "fillOpacity": {
           "one": [
             "0",
@@ -4404,132 +4202,7 @@
             0.4
           ]
         },
-        "fullAt": {
-          "one": [
-            "goal",
-            "2",
-            "4",
-            "6",
-            "8",
-            "10",
-            "12",
-            2,
-            4,
-            6,
-            8,
-            10,
-            12
-          ]
-        },
-        "goalLine": true,
-        "blackWhite": true,
-        "secondColor": {
-          "colors": [
-            "black",
-            "white",
-            "text",
-            "primary",
-            "accent",
-            "secondary",
-            "tertiary",
-            "surface"
-          ]
-        },
-        "iconSize": [
-          20.0,
-          100.0
-        ],
-        "clickOpens": true,
-        "showAverage": true,
-        "opacity": [
-          0.05,
-          1.0
-        ],
-        "tileBorder": true,
-        "apps": {
-          "one": [
-            "0",
-            "1",
-            "2",
-            "3",
-            "4",
-            "5",
-            0,
-            1,
-            2,
-            3,
-            4,
-            5,
-            "6",
-            "8",
-            6,
-            8
-          ]
-        },
-        "shadow": [
-          "",
-          "off",
-          "soft",
-          "strong",
-          "glow",
-          "hard"
-        ],
-        "showTimes": true,
-        "hour12": true,
-        "showIcons": true,
-        "labels": true,
-        "tileShape": [
-          "",
-          "squircle",
-          "rounded",
-          "circle",
-          "hexagon",
-          "none"
-        ],
-        "format": [
-          "png",
-          "jpg",
-          "webp",
-          "avif",
-          "bmp",
-          "pdf",
-          "tiff",
-          "mp3",
-          "m4a",
-          "ogg",
-          "opus",
-          "flac",
-          "wav",
-          "mp4",
-          "webm",
-          "mkv",
-          "mov",
-          "gif"
-        ],
-        "cornerSmoothing": [
-          0.0,
-          1.0
-        ],
-        "bgOpacity": [
-          0.0,
-          1.0
-        ],
-        "tileColor": {
-          "colors": [
-            "",
-            "text",
-            "accent",
-            "primary",
-            "secondary",
-            "tertiary",
-            "white",
-            "black"
-          ]
-        },
-        "tileOpacity": [
-          0.0,
-          1.0
-        ],
+        "dynamicOpacity": true,
         "columns": {
           "one": [
             "0",
@@ -4556,14 +4229,173 @@
             12
           ]
         },
-        "gap": [
-          0.0,
-          100.0
+        "gradDir": [
+          "down",
+          "up",
+          "right",
+          "left",
+          "downRight",
+          "upLeft",
+          "upRight",
+          "downLeft"
         ],
-        "tileRadius": [
-          0.0,
-          50.0
+        "spinSpeed": {
+          "one": [
+            "0",
+            "0.5",
+            "1",
+            "2",
+            "4",
+            "13.33",
+            "18",
+            0,
+            0.5,
+            1,
+            2,
+            4,
+            13.33,
+            18
+          ]
+        },
+        "spinDir": [
+          "cw",
+          "ccw"
         ],
+        "ringTurns": true,
+        "ringWidth": {
+          "any": [
+            {
+              "one": [
+                "0.3",
+                "0.6",
+                "0.85",
+                "1",
+                0.3,
+                0.6,
+                0.85,
+                1
+              ]
+            },
+            [
+              0.1,
+              64
+            ]
+          ]
+        },
+        "showCover": true,
+        "showGrooves": true,
+        "showLabel": true,
+        "ringStyle": [
+          "bars",
+          "dots",
+          "wave",
+          "none"
+        ],
+        "shadowDistance": [
+          0.0,
+          100
+        ],
+        "ringBars": {
+          "any": [
+            {
+              "one": [
+                "16",
+                "24",
+                "32",
+                "48",
+                "64",
+                "96",
+                "128",
+                "180",
+                16,
+                24,
+                32,
+                48,
+                64,
+                96,
+                128,
+                180
+              ]
+            },
+            [
+              1,
+              256
+            ]
+          ]
+        },
+        "edgeFade": true,
+        "showNoLyrics": true,
+        "barCount": {
+          "one": [
+            "0",
+            "8",
+            "12",
+            "16",
+            "24",
+            "32",
+            "48",
+            "64",
+            "96",
+            "128",
+            "160",
+            0,
+            8,
+            12,
+            16,
+            24,
+            32,
+            48,
+            64,
+            96,
+            128,
+            160
+          ]
+        },
+        "shadowColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
+          ]
+        },
+        "lyricsCover": [
+          "off",
+          "blur",
+          "picture"
+        ],
+        "barSpacing": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "6",
+            "8",
+            "10",
+            "12",
+            "16",
+            "20",
+            0,
+            1,
+            2,
+            3,
+            4,
+            6,
+            8,
+            10,
+            12,
+            16,
+            20
+          ]
+        },
+        "ringCard": true,
         "labelColor": {
           "colors": [
             "",
@@ -4576,20 +4408,115 @@
             "black"
           ]
         },
-        "maxTile": [
-          32.0,
-          400.0
-        ],
-        "background": {
-          "any": [
-            [
-              "blur",
-              "normal",
-              "clear"
-            ],
-            true
+        "lyricsColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black",
+            "surface"
           ]
         },
+        "lyricsOffset": [
+          -3.0,
+          3.0
+        ],
+        "tileShape": [
+          "",
+          "squircle",
+          "rounded",
+          "circle",
+          "hexagon",
+          "none"
+        ],
+        "heightScale": {
+          "one": [
+            "0.4",
+            "0.6",
+            "0.8",
+            "1",
+            "1.25",
+            "1.5",
+            0.4,
+            0.6,
+            0.8,
+            1,
+            1.25,
+            1.5
+          ]
+        },
+        "bgOpacity": [
+          0.0,
+          1.0
+        ],
+        "sineWave": true,
+        "smoothing": {
+          "one": [
+            "0",
+            "40",
+            "70",
+            "120",
+            "200",
+            0,
+            40,
+            70,
+            120,
+            200
+          ]
+        },
+        "restHeight": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "6",
+            "8",
+            "12",
+            0,
+            1,
+            2,
+            3,
+            4,
+            6,
+            8,
+            12
+          ]
+        },
+        "barColor2": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black"
+          ]
+        },
+        "rotation": [
+          0.0,
+          360
+        ],
+        "tileColor": {
+          "colors": [
+            "",
+            "text",
+            "accent",
+            "primary",
+            "secondary",
+            "tertiary",
+            "white",
+            "black"
+          ]
+        },
+        "scenery": true,
         "accentColor": {
           "colors": [
             "",
@@ -4603,6 +4530,141 @@
             "surface"
           ]
         },
+        "showTimes": true,
+        "frame": {
+          "any": [
+            [
+              "",
+              "on",
+              "off"
+            ],
+            true
+          ]
+        },
+        "tiltY": [
+          -60.0,
+          60.0
+        ],
+        "tileBorder": true,
+        "apps": {
+          "one": [
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            "6",
+            "8",
+            6,
+            8
+          ]
+        },
+        "fullAt": {
+          "one": [
+            "goal",
+            "2",
+            "4",
+            "6",
+            "8",
+            "10",
+            "12",
+            2,
+            4,
+            6,
+            8,
+            10,
+            12
+          ]
+        },
+        "showTopApp": true,
+        "showGoal": true,
+        "hour12": true,
+        "showIcons": true,
+        "font": {
+          "family": true
+        },
+        "dotTone": [
+          "dark",
+          "light"
+        ],
+        "tileRadius": [
+          0.0,
+          50.0
+        ],
+        "radius": [
+          -1,
+          100.0
+        ],
+        "opacity": [
+          0.05,
+          1.0
+        ],
+        "format": [
+          "png",
+          "jpg",
+          "webp",
+          "avif",
+          "bmp",
+          "pdf",
+          "tiff",
+          "mp3",
+          "m4a",
+          "ogg",
+          "opus",
+          "flac",
+          "wav",
+          "mp4",
+          "webm",
+          "mkv",
+          "mov",
+          "gif"
+        ],
+        "tileOpacity": [
+          0.0,
+          1.0
+        ],
+        "background": {
+          "any": [
+            [
+              "blur",
+              "normal",
+              "clear"
+            ],
+            true
+          ]
+        },
+        "gap": [
+          0.0,
+          100.0
+        ],
+        "shadow": [
+          "",
+          "off",
+          "soft",
+          "strong",
+          "glow",
+          "hard"
+        ],
+        "iconSize": [
+          20.0,
+          100.0
+        ],
+        "cornerSmoothing": [
+          0.0,
+          1.0
+        ],
+        "labels": true,
+        "blurStrength": [
+          0,
+          1.0
+        ],
         "mainColor": {
           "colors": [
             "",
@@ -4628,9 +4690,7 @@
             "black",
             "surface"
           ]
-        },
-        "scenery": true,
-        "grain": true
+        }
       }
     }
   },
@@ -4660,7 +4720,5 @@
   "windows.opacityUnfocused": [
     0.3,
     1
-  ],
-  "theme.darkaero.bubbles": true,
-  "theme.darkaero.rays": true
+  ]
 }

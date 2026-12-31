@@ -22,7 +22,7 @@ pub fn steam_roots() -> Vec<String> {
 
 /// the environment for anything Vessel starts: without the AppImage's own paths
 pub fn host_env() -> Env {
-    let mut env: Env = std::env::vars().collect();
+    let mut env: Env = util::env_vars().collect();
     for key in ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "VESSEL_BSDTAR"] {
         env.remove(key);
     }
@@ -454,12 +454,29 @@ pub fn keep_prefixes(s: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+/// does Wine, Proton or a tool for them make something of this name at the top of a prefix?
+fn of_a_prefix(name: &str) -> bool {
+    const THEIRS: &[&str] = &["pfx", "drive_c", "dosdevices", "version", "tracked_files", "config_info", "creation_sync_guard", "gstreamer-1.0",
+        "shadercache", ".update-timestamp", ".windows-serial", ".directory"];
+    THEIRS.contains(&name) || [".reg", ".log", ".lock", ".cache", ".dxvk-cache", ".reg.bak", ".reg.old"].iter().any(|e| name.ends_with(e))
+}
+
+/// is the game itself in its prefix (an installer put it there)?
+pub fn lives_in_prefix(e: &Entry, s: &Settings) -> bool {
+    let exe = util::expanduser(&e.exe);
+    e.runner != "native" && exe.starts_with('/') && util::within(&util::resolve(&exe), &util::resolve(&prefix_of(e, s)))
+}
+
 /// may this entry's prefix folder be deleted with it? (`lib`: the library, read just now.) Why not, if not
 pub fn prefix_deletable(e: &Entry, lib: &[Entry], s: &Settings) -> Result<(), String> {
     let pfx = util::resolve(&prefix_of(e, s));
     if [util::home(), util::expanduser(&s.prefix_root), util::expanduser(&s.games_root)].iter()
         .any(|keep| util::within(&util::resolve(keep), &pfx)) {
         return Err("other things are in that folder too".into());
+    }
+    // (any folder can be picked as a prefix, one with other things in it too: those would all go)
+    if let Some(x) = util::listdir(&pfx).into_iter().find(|n| !of_a_prefix(n)) {
+        return Err(format!("other things are in that folder too ({x})"));
     }
     for x in lib.iter().filter(|x| x.id != e.id) {
         let uses = x.runner != "native" && util::within(&util::resolve(&prefix_of(x, s)), &pfx);
@@ -1009,15 +1026,33 @@ pub fn build_command(e: &Entry, s: &Settings, target: Option<&str>, extra: Optio
 pub fn start_process(e: &Entry, s: &Settings, target: Option<&str>, extra: Option<&[String]>, tool: bool,
                      log_name: Option<&str>) -> Result<Child, LaunchError> {
     let l = build_command(e, s, target, extra, tool)?;
+    // (its drive isn't connected: a new, empty prefix was made in its place, and the game started without its
+    // saves and wrote new ones where the drive goes)
+    if e.runner != "native" && e.last_played > 0 {
+        let pfx = prefix_of(e, s);
+        if !util::within(&pfx, &util::home()) && !isdir(&pfx) && !isdir(&util::dirname(&pfx)) {
+            return Err(LaunchError(format!("Its prefix, with its saves, isn't there: {pfx}. Connect its drive, or pick another prefix in its settings.")));
+        }
+    }
     if e.runner == "proton" {
         fs::create_dir_all(prefix_of(e, s))?;
     } else if e.runner == "wine" {
         fs::create_dir_all(&l.env["WINEPREFIX"])?;
     }
     // (beside the last log, which stays until this start really runs, #957)
-    let mut log = store::new_log(log_name.unwrap_or(&e.id))?;
-    write!(log.file, "# {}\n# {}\n# in {}\n\n", util::ctime(util::now_secs()), util::shlex_join(&l.cmd), l.cwd)?;
-    log.file.flush()?;
+    // (no room for one, or a drive that can only be read: no reason for the game not to start)
+    let log = store::new_log(log_name.unwrap_or(&e.id)).and_then(|mut log| {
+        write!(log.file, "# {}\n# {}\n# in {}\n\n", util::ctime(util::now_secs()), util::shlex_join(&l.cmd), l.cwd)?;
+        log.file.flush()?;
+        Ok(log)
+    });
+    let log = match log {
+        Ok(l) => l,
+        Err(x) => {
+            eprintln!("vessel: no log of {} this time: {x}", e.name);
+            store::NewLog::nowhere()?
+        }
+    };
     let (out, err) = (log.file.try_clone()?, log.file.try_clone()?);
     let mut c = Command::new(&l.cmd[0]);
     c.args(&l.cmd[1..]).env_clear().envs(&l.env).current_dir(&l.cwd)
@@ -1130,6 +1165,12 @@ pub fn prefix_procs(e: &Entry, s: &Settings) -> Vec<i32> {
     let root = prefix_root(e, s);
     let me = std::process::id().to_string();
     pids().into_iter().filter(|d| *d != me && in_prefix(&environ(d), &root)).filter_map(|d| d.parse().ok()).collect()
+}
+
+/// is a program without a prefix running, whoever started it (a menu shortcut, a Vessel that has quit)? Its
+/// output goes into its log
+pub fn native_runs(e: &Entry) -> bool {
+    e.runner == "native" && !e.id.is_empty() && pids().iter().filter_map(|p| p.parse().ok()).any(|p| log_owner(p).as_deref() == Some(e.id.as_str()))
 }
 
 /// who has a prefix in use
@@ -1544,6 +1585,13 @@ mod tests {
         for x in [entry("x", &dir("p/e")), entry("x", &dir("link")), entry("x", &dir("p/e/more")), inside] {
             assert!(prefix_deletable(&e, &[x.clone()], &s).is_err(), "{x:?}");
         }
+        // what Wine and Proton put there is no reason to keep it, anything else in it is
+        for f in ["pfx/drive_c/x", "version", "pfx.lock", "user.reg", "tracked_files", "winetricks.log"] {
+            util::scratch::put(&join(&e.prefix, f), "x");
+        }
+        assert!(prefix_deletable(&e, &[], &s).is_ok());
+        util::scratch::put(&join(&e.prefix, "Photos/a.jpg"), "x");
+        assert!(prefix_deletable(&e, &[], &s).unwrap_err().contains("Photos"));
         // home, all prefixes, the games folder, everything
         for p in [h.dir.clone(), dir("Games/Vessel/prefixes"), dir("Games"), "/".into()] {
             assert!(prefix_deletable(&entry("e", &p), &[], &s).is_err(), "{p}");

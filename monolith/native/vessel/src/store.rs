@@ -56,6 +56,8 @@ pub fn read_json(path: &str) -> Option<Value> {
 pub fn write_json(path: &str, value: &Value) -> std::io::Result<()> {
     fs::create_dir_all(util::dirname(path))?;
     let text = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
+    // (a link, into a folder of dotfiles or a synced one, stays one: what it points to is written)
+    let path = &if fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) { util::resolve(path) } else { path.to_string() };
     // beside it first, then swapped in: a crash or a full disk leaves the old one as it was. (A name of
     // its own each time: two Vessels writing at once took each other's away)
     let tmp = format!("{path}.{}-{}.tmp", std::process::id(), util::random_hex(6));
@@ -614,8 +616,16 @@ pub fn new_log(name: &str) -> std::io::Result<NewLog> {
 }
 
 impl NewLog {
+    /// where no log can be written (a full or read-only drive): the game starts all the same
+    pub fn nowhere() -> std::io::Result<NewLog> {
+        Ok(NewLog { file: fs::OpenOptions::new().write(true).open("/dev/null")?, tmp: String::new(), path: String::new() })
+    }
+
     /// its program runs: this is its log now, in the last one's place
     pub fn started(mut self) -> std::io::Result<()> {
+        if self.tmp.is_empty() {
+            return Ok(());
+        }
         fs::rename(&self.tmp, &self.path)?;
         self.tmp.clear();
         Ok(())
@@ -623,6 +633,9 @@ impl NewLog {
 
     /// its program never ran: the last log stays, with this start and why it failed at its end
     pub fn failed(self, why: &str) {
+        if self.tmp.is_empty() {
+            return;
+        }
         let tried = fs::read_to_string(&self.tmp).unwrap_or_default();
         if let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).mode(0o600).open(&self.path) {
             private(&self.path, 0o600);
@@ -729,6 +742,17 @@ pub fn remove_file(folder: &str, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_linked_file_stays_a_link() {
+        let h = util::scratch::home();
+        let (real, link) = (join(&h.dir, "dots/library.json"), join(&h.dir, "library.json"));
+        util::scratch::put(&real, "{}");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_json(&link, &serde_json::json!({"a": 1})).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(read_json(&real), Some(serde_json::json!({"a": 1})));
+    }
 
     #[test]
     fn passwords() {

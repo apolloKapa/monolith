@@ -26,6 +26,10 @@ pub fn corner() -> (bool, bool) {
 /// how long it stays (capture.previewTime, 2 s at least)
 pub fn stay() -> f32 { crate::prefs::load()["capture"]["previewTime"].as_f64().unwrap_or(6.0).max(2.0) as f32 }
 
+/// it isn't being drawn any more (main.rs shot_watch): its next frame never came, or it was never
+/// given its place on the screen
+pub fn stuck(configured: bool, since: std::time::Duration) -> bool { since.as_millis() > if configured { 200 } else { 3000 } }
+
 /// whether a shot shows it at all (capture.preview; off: a notification)
 pub fn on() -> bool { crate::prefs::load()["capture"]["preview"].as_bool() != Some(false) }
 
@@ -112,6 +116,12 @@ pub fn act(hit: Hit, file: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_card_nobody_draws_is_noticed() {
+        use std::time::Duration;
+        assert!(!super::stuck(true, Duration::from_millis(17)) && super::stuck(true, Duration::from_millis(250)));
+        assert!(!super::stuck(false, Duration::from_millis(900)) && super::stuck(false, Duration::from_secs(4)));
+    }
     /// (a look at it: the card drawn to $SHOT_PNG at the Roundness in $HOME's settings)
     #[test]
     #[ignore]

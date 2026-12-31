@@ -1,0 +1,72 @@
+global.FIT = 1;
+Window.SetBackgroundTopColor(0.039, 0.039, 0.039); Window.SetBackgroundBottomColor(0.039, 0.039, 0.039);
+fun Setup() {
+  global.GX = CX - 630 * U; global.TOP = (ART_H - 900 * U) / 2; global.GY = TOP + 250 * U + (330 * U - GH) / 2; global.TX = CX - 320 * U;
+  global.BARE = 1; global.LINES = 0; global.WAIT = 0; global.HEARD = ""; global.LONG = 0; global.WAS = 0;
+  o = Pic("off");
+  for (i = 0; i < KN; i++) S.k[i] = Pic("b" + i);
+  for (i = 0; i < BN; i++) { S.o[i] = Spr(o, 1); Put(S.o[i], GX + BX[i], GY + BY[i]); S.o[i].SetOpacity(1); S.b[i] = Spr(S.k[BK[i]], 2); Put(S.b[i], GX + BX[i], GY + BY[i]); }
+  S.name = New("name", 2); Put(S.name, GX - 2 * U, TOP + 612 * U); S.name.SetOpacity(1);
+  global.ITONE = Image("tone.png"); global.IBONE = Image("bone.png");
+  S.track = Spr(IBONE.Tile(Sz(950 * U), Sz(6 * U)), 2); Put(S.track, TX, TOP + 626 * U); S.track.SetOpacity(0.12);
+  S.bar = Spr(NULL, 3); Put(S.bar, TX, TOP + 626 * U);
+  S.cursor = Spr(ITONE.Tile(Sz(14 * U), Sz(26 * U)), 3);
+  S.logo = New("logo", 20); Put(S.logo, CX - LW / 2, TOP + 430 * U - LH / 2);
+  g = Image("cover.png"); S.cover = Spr(g.Tile(Sz(1330 * U), Sz(480 * U)), 18); Put(S.cover, GX - 30 * U, TOP + 200 * U);
+  Row("started the kernel");
+}
+# a line comes in at the bottom, the oldest goes
+fun Row(text) {
+  if (LINES >= 10) {
+    for (r = 0; r < 9; r++) global.TEXTS[r] = TEXTS[r + 1];
+    for (r = 0; r < 9; r++) global.TIMES[r] = TIMES[r + 1];
+    global.LINES = 9;
+  }
+  global.TEXTS[LINES] = String(text) + "";
+  t = Math.Int(T * 100); s = Math.Int(t / 100); c = t - s * 100;
+  if (c < 10) c = "0" + c;
+  global.TIMES[LINES] = s + "." + c + " s";
+  global.LINES = LINES + 1;
+  global.STALE = 1;
+}
+fun Lines() {
+  global.STALE = 0;
+  for (r = 0; r < LINES; r++) {
+    y = TOP + (269 + r * 33) * U;
+    Say("ok" + r, "ok", TX + FCMS * 2, y, 0.55, 1, 4);
+    Say("l" + r, TEXTS[r], TX + FCMS * 7, y, 0.80, 1, 40);
+    t = String(TIMES[r]);
+    Say("t" + r, t, TX + 950 * U - t.Length() * FCMS, y, 0.42, 1, 12);
+  }
+  global.BARE_X = TX + FCMS * 2 + LABELW; global.BARE_Y = TOP + (269 + LINES * 33 - 22) * U;
+}
+# what the start says it's doing, as it says it: the kernel's and systemd's own names
+fun Status(text) {
+  t = String(text);
+  n = t.Length();
+  for (i = 0; i < n; i++) { if (t.CharAt(i) == "." && i > 0) { e = t.SubString(i, n); if (e == ".service" || e == ".mount" || e == ".swap" || e == ".socket" || e == ".target") { t = String(t.SubString(0, i)); break; } } }
+  if (t == HEARD || t == "") return;
+  global.HEARD = t;
+  global.NEXT[WAIT] = t;
+  global.WAIT = WAIT + 1;
+}
+fun Draw() {
+  # (many at once: a few of them a picture, so each is seen to go by)
+  if (WAIT > 0 && F % 3 == 0) {
+    n = 1 + Math.Int(WAIT / 8);
+    for (i = 0; i < n; i++) Row(NEXT[i]);
+    for (i = n; i < WAIT; i++) global.NEXT[i - n] = NEXT[i];
+    global.WAIT = WAIT - n;
+  }
+  if (STALE && E < 0.45) Lines();
+  a = Math.Int(P * BN * 1.02);
+  if (a != WAS) { for (i = Math.Max(0, Math.Min(a, WAS) - 1); i < Math.Min(BN, Math.Max(a, WAS) + 1); i++) S.b[i].SetOpacity(i < a); global.WAS = a; }
+  w = Math.Int(950 * U * P * K);
+  if (w != LONG) { global.LONG = w; if (w > 0) { S.bar.SetImage(ITONE.Tile(w, Sz(6 * U))); S.bar.SetOpacity(1); } else S.bar.SetOpacity(0); }
+  Put(S.cursor, TX + FCMS * 2, TOP + (269 + LINES * 33 - 13) * U);
+  S.cursor.SetOpacity(!PW && E == 0 && T - Math.Int(T) < 0.55);
+  if (E > 0) {
+    S.cover.SetZ(950); S.logo.SetZ(952);
+    S.cover.SetOpacity(Io(E * 2.2)); S.logo.SetOpacity(Io((E - 0.35) * 1.7));
+  }
+}

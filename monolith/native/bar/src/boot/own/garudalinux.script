@@ -1,0 +1,23 @@
+#: sky #0a0512 #180a2b
+#: +glow 0 400 560 560 #a468f5 0.3
+#: wing _l -1
+#: wing _r 1
+#: round l _l 26 0.149,0.62
+#: round r _r 26 0.851,0.62
+#: along tr all 56 0.47,0.45 0.58,0.33 0.6,0.43 0.8,0.43 0.96,0.43 0.86,0.28 0.75,0.165 0.6,0.165 0.44,0.165 0.24,0.36 0.045,0.56 0.18,0.7 0.32,0.835 0.47,0.835 0.61,0.835 0.72,0.73 0.8,0.64 0.55,0.64 0.3,0.64
+#: glow tip 90 90 #e2c8ff 0.8
+#: dots core #ffffff 6
+#: pic rise 3 36
+#: <path d="M0-17V17" stroke="#b98af8" stroke-width="2"/>
+# The eagle Garuda opens its wings of light while sparks fly along the lines of the logo
+fun Scene() { A.l = All("l"); A.r = All("r"); A.tr = All("tr"); A.tip = One("tip"); A.core = One("core"); A.rise = One("rise"); }
+fun Act() {
+  for (i = 0; i < 22; i++) { c = Wrap(R[i] + T * 0.16, 1); At(A.rise, (R[i + 4] - 0.5) * WIDE, 940 - c * 980, 0.3 * Math.Sin(c * Math.Pi)); }
+  w = Out3(G(0.25, 0.75)); a = Step(1 - E * 0.45);
+  Upto(A.l, 0, 0, w, a, 4); Upto(A.r, 0, 0, w, a, 4);
+  q = Io(G(0, 0.86)); z = 1 - G(0.84, 0.1);
+  if (E < 1) Upto(A.tr, 0, 0, q, 1, 1.5);
+  for (i = 2; i >= 0; i--) { Way("tr", q - i * 0.025); At(A.tip, VX, VY, 0.8 * z * (1 - i * 0.28)); }
+  At(A.core, VX, VY, z);
+  Done(1, 0.7);
+}

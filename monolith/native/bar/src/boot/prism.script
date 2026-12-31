@@ -1,0 +1,79 @@
+Window.SetBackgroundTopColor(0.024, 0.024, 0.031); Window.SetBackgroundBottomColor(0.024, 0.024, 0.031);
+fun Setup() {
+  global.SL = 190 / 800; global.HWAS = 0; global.OPENED = 0; global.TURN = 0;
+  S.ground = Wide("ground", 0); S.ground.SetY(OY);
+  S.mdull = New("mdull", 1); S.mglass = New("mglass", 1.1); Put(S.mdull, GX, FLOOR); Put(S.mglass, GX, FLOOR);
+  S.mfan = New("mfan", 1.2); Put(S.mfan, OUX, FLOOR);
+  S.dull = New("dull", 2); S.glass = New("glass", 2.1); Put(S.dull, GX, GY); Put(S.glass, GX, GY);
+  global.ISPLIT = Pic("split"); S.split = Spr(ISPLIT, 3); Put(S.split, GX, GY);
+  for (i = 0; i < 2; i++) { global.IFAN[i] = Pic("fan" + (i + 1)); S.fan[i] = Spr(IFAN[i], 4 + i * 0.1); }
+  global.IBEAM = Pic("beam"); S.beam = Spr(IBEAM, 5); Put(S.beam, 0, BEY);
+  for (i = 0; i < 3; i++) S.swell[i] = New("swell", 5.1);
+  S.in = New("in", 5.5); S.out = New("out", 5.6); S.tip = New("in", 5.7);
+  Put(S.in, IX - FI, IY - FI); Put(S.out, OUX - FO, OUY - FO);
+  for (i = 0; i < 14; i++) { S.dw[i] = New("dw", 5.8); S.r1[i] = Rnd(i + 3); S.r2[i] = Rnd(i + 40); }
+  for (i = 0; i < 26; i++) { v = Rnd(i + 7) * 1.7 - 0.85; j = Math.Int((v + 1) * 3); S.dc[i] = New("d" + j, 5.8); S.v[i] = v; S.q1[i] = Rnd(i + 90); S.q2[i] = Rnd(i + 140); }
+  S.halo = New("halo", 1.5); S.logo = New("logo", 7); S.white = New("white", 8);
+  Put(S.halo, GX - PAD, GY - PAD); Put(S.logo, GX, GY); Put(S.white, GX, GY);
+}
+fun Draw() {
+  head = Out3(I / 0.42); pas = Io((I - 0.26) / 0.28); open = Out5((I - 0.42) / 0.85); wake = Io((I - 0.3) / 0.4);
+  off = 1 - Io((E - 0.42) * 2.1);
+  # the glass wakes when the light gets to it
+  S.ground.SetOpacity(Step(I * 6));
+  Fade(S.dull, Cl(I * 6) * (wake < 1)); Fade(S.glass, wake); Fade(S.mdull, Cl(I * 6)); Fade(S.mglass, wake * (1 - E * 0.5));
+  # the beam
+  w = Math.Int(IBEAM.GetWidth() * head);
+  if (w != BWAS && w > 0) { global.BWAS = w; S.beam.SetImage(IBEAM.Tile(w, IBEAM.GetHeight())); }
+  S.beam.SetOpacity(off * (w > 0));
+  hx = IX * head;
+  Put(S.tip, hx - FI, IY - SL * (IX - hx) - FI); Fade(S.tip, (1 - Io((I - 0.34) / 0.2)) * Cl(I * 8) * 0.8);
+  for (i = 0; i < 3; i++) {
+    c = (T * 0.55 + i / 3) % 1;
+    if (OFF) c = 1 - c;
+    x = IX * c;
+    Put(S.swell[i], x - 90 * U, IY - SL * (IX - x) - 30 * U);
+    Fade(S.swell[i], off * wake * Cl(c * 6) * Cl((1 - c) * 6) * (x < hx));
+  }
+  pop = 0.25 * Math.Sin(Cl((I - 0.36) / 0.4) * Math.Pi);
+  Near(S.in, off * wake * (0.72 + pop + 0.05 * Math.Sin(T * 2.3)), 0.02);
+  Near(S.out, off * open * (0.62 + pop + 0.06 * Math.Sin(T * 3)), 0.02);
+  # through it
+  w = Math.Int(ISPLIT.GetWidth() * pas);
+  if (w != SWAS && w > 0) { global.SWAS = w; S.split.SetImage(ISPLIT.Tile(w, ISPLIT.GetHeight())); }
+  Near(S.split, off * (w > 0) * (0.90 + 0.10 * Math.Sin(T * 2.1)), 0.02);
+  # and out: every colour, wider the further the start is
+  half = (Mix(0.13, 0.62, Io(P)) + 0.010 * Math.Sin(T * 1.3)) * open / 2 + 0.03 * Io(E * 1.5);
+  th = 2 * FH * Math.Tan(half) / Math.Tan(0.3795) * K;
+  for (i = 0; i < 2; i++) {
+    was = S.fh[i];
+    # (one of the two at a time, and only when it shows)
+    if (!was || (F % 4 == i * 2 && Math.Abs(th - was) > 1 + was * 0.006) || (open < 1 && OPENED != open && F % 2 == i)) {
+      h = Math.Max(2, Math.Int(th + 0.5));
+      w = IFAN[i].GetWidth();
+      p = IFAN[i].Scale(w, h);
+      if (open < 0.62 && open > 0) p = p.Tile(Math.Max(2, Math.Int(w * open * 1.6)), h);
+      S.fan[i].SetImage(p);
+      S.fan[i].SetX(OX + OUX * K); S.fan[i].SetY(Math.Int(OY + OUY * K - h / 2));
+      S.fh[i] = h;
+      global.OPENED = open;
+    }
+  }
+  flow = 0.5 + 0.5 * Math.Sin(T * 1.5);
+  Near(S.fan[0], off * (open > 0) * 0.95 * (1 - 0.72 * flow), 0.02); Near(S.fan[1], off * (open > 0) * 0.95 * (0.28 + 0.72 * flow), 0.02);
+  Fade(S.mfan, off * open * (0.15 + 0.85 * Io(P)));
+  # dust, seen only where there's light
+  for (i = 0; i < 14; i++) {
+    c = (S.r1[i] + T * (0.012 + 0.02 * S.r2[i])) % 1; x = IX * c;
+    Put(S.dw[i], x, IY - SL * (IX - x) + (S.r2[i] * 2 - 1) * 24 * U + 5 * U * Math.Sin(T * 0.7 + i) - 3 * U);
+    Fade(S.dw[i], off * wake * (x < hx) * (1 - Math.Abs(S.r2[i] * 2 - 1) * 0.8) * (0.45 + 0.4 * Math.Sin(T * 2 + i * 3)));
+  }
+  for (i = 0; i < 26; i++) {
+    c = (S.q1[i] + T * (0.02 + 0.03 * S.q2[i])) % 1; d = c * 700 * U + 20 * U;
+    Put(S.dc[i], OUX + d, OUY + d * Math.Tan(S.v[i] * half) + 4 * U * Math.Sin(T * 0.9 + i) - 3 * U);
+    Fade(S.dc[i], off * open * (d < 1280 * U * open) * Cl((1 - c) * 5) * Cl(c * 8) * (0.5 + 0.45 * Math.Sin(T * 2 + i * 3)));
+  }
+  Near(S.halo, 0.9 * Math.Sin(Cl(E * 1.15) * Math.Pi) + (E >= 1) * 0.0 + Io((E - 0.6) * 2.5) * (0.32 + 0.12 * Math.Sin(T * 2.2)), 0.02);
+  Fade(S.logo, Io((E - 0.12) * 1.7));
+  Fade(S.white, 0.75 * Math.Sin(Cl((E - 0.05) / 0.75) * Math.Pi));
+}

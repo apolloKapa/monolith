@@ -1,0 +1,19 @@
+#: sky #140a10 #24101b
+#: +glow 0 400 600 600 #f08fb0 0.24
+#: round o all 34 0.5,0.5 5
+#: pics pa 8 46 46
+#: <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd3e0"/><stop offset="1" stop-color="#e86f98"/></linearGradient></defs><path transform="rotate({0:315}) scale(1.1 {0.6:1.1})" d="M0 19C-24 6-20-18-4-15Q0-11 4-15C20-18 24 6 0 19z" fill="url(#g)"/>
+#: pics pb 8 36 36
+#: <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1f5"/><stop offset="1" stop-color="#f3a7c0"/></linearGradient></defs><path transform="rotate({0:315}) scale({0.85:0.4} 0.85)" d="M0 19C-24 6-20-18-4-15Q0-11 4-15C20-18 24 6 0 19z" fill="url(#g)"/>
+# Nobara means wild rose: petals whirl in on the wind and the logo opens out of them
+fun Scene() { A.o = All("o"); A.pa = All("pa"); A.pb = All("pb"); }
+fun Act() {
+  if (E < 1) Upto(A.o, 0, 0, Io(G(0.34, 0.66)), 1, 2);
+  for (i = 0; i < 48; i++) {
+    q = Cl(P * 1.5 + 0.1 - R[i + 3] * 0.5); fall = Cl(E * 1.2 - R[i] * 0.2);
+    d = Mix(820, 60 + 190 * Math.Sqrt(R[i + 7]), Io(q)) + 470 * Io((P - 0.5) * 2) * (0.35 + R[i + 21]) * 0.8;
+    a = R[i + 11] * 6.283 + q * 5.6 + T * 0.35; o = A.pa; if (i % 2) o = A.pb;
+    At(o[Math.Int(Wrap(a * 2 + i + T, 6.283) * 1.273) % 8], Math.Cos(a) * d, 400 + Math.Sin(a) * d * 0.78 + fall * fall * 190, Cl(q * 5) * (1 - 0.5 * fall) * 0.95);
+  }
+  Done(1, 0.4);
+}

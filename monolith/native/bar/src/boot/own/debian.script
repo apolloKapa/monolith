@@ -1,0 +1,23 @@
+#: sky #0e0508 #1b070d
+#: +glow 0 400 560 560 #e0305a 0.2
+#: along br all 60 0.535,1.0 0.30,0.885 0.175,0.72 0.12,0.5 0.14,0.29 0.25,0.11 0.44,0.025 0.65,0.055 0.80,0.17 0.865,0.34 0.83,0.5 0.73,0.62 0.59,0.655 0.475,0.61 0.415,0.5 0.42,0.385 0.5,0.305 0.6,0.29 0.68,0.34 0.68,0.45 0.62,0.54 0.55,0.52
+#: dots red #e0305a 1.5 3 4.5
+#: dots pink #ff8fa8 2.5
+#: glow tip 110 110 #ff5c82 0.9
+#: dots wet #ffe3ea 8
+# One stroke of a wet brush paints the swirl, from its tail to the middle
+fun Scene() { A.br = All("br"); A.red = All("red"); A.pink = One("pink"); A.tip = One("tip"); A.wet = One("wet"); }
+fun Act() {
+  q = 0.5 * P + 0.5 * Io(P);
+  if (E < 1) Upto(A.br, 0, 0, q, 1, 1.5);
+  for (i = 0; i < 56; i++) {
+    born = i / 56; age = (q - born) * 3.4;
+    if (age > 0 && age < 1) {
+      Way("br", born); a = R[i] * 6.283; d = Out3(age) * (30 + 110 * R[i + 4]); o = A.red[i % 3]; if (i % 4 == 0) o = A.pink;
+      At(o, VX + Math.Cos(a) * d, VY + Math.Sin(a) * d + age * age * 34, 0.85 * (1 - age));
+    } else At(NULL, 0, 0, 0);
+  }
+  Way("br", q); on = Cl((1 - P) * 20);
+  At(A.tip, VX, VY, on); At(A.wet, VX, VY, on);
+  Done(1, 0.7);
+}

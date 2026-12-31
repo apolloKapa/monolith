@@ -1,0 +1,54 @@
+#: sky #0b0912 #120f1d
+#: +glow 0 400 420 420 #a79bdc 0.2
+#: cells 19
+#: band l all 40 up
+#: text ta 19 #a79bdc >>> Emerging (1 of 31) sys-devel/gcc
+#: text tb 19 #a79bdc >>> Unpacking source...
+#: text tc 19 #a79bdc cc -O2 -pipe -march=native -c main.c
+#: text td 19 #a79bdc static int __init start_kernel(void)
+#: text te 19 #a79bdc { setup_arch(&command_line); }
+#: text tf 19 #a79bdc for (i = 0; i < nr_cpus; i++)
+#: text tg 19 #a79bdc ld -r -o built-in.o main.o sched.o
+#: text th 19 #a79bdc * Checking checksums... [ ok ]
+#: text ch 24 #d5ccff {
+#: text ch 24 #d5ccff }
+#: text ch 24 #d5ccff ;
+#: text ch 24 #d5ccff <
+#: text ch 24 #d5ccff =
+#: text ch 24 #d5ccff *
+#: text ch 24 #d5ccff &
+#: text ch 24 #d5ccff #
+#: text ch 24 #d5ccff 0
+#: text ch 24 #d5ccff 1
+#: text ch 24 #d5ccff if
+#: text ch 24 #d5ccff ->
+#: pic scan 370 2
+#: <rect x="-180" y="-1" width="360" height="2" fill="#efeaff" opacity=".6"/>
+#: glow light 260 24 #d5ccff 0.4
+# The logo is compiled from source: every sign of the code flies out of the text into its place
+fun Scene() {
+  A.t[0] = One("ta"); A.t[1] = One("tb"); A.t[2] = One("tc"); A.t[3] = One("td"); A.t[4] = One("te"); A.t[5] = One("tf"); A.t[6] = One("tg"); A.t[7] = One("th");
+  A.ch = All("ch"); A.l = All("l"); A.scan = One("scan"); A.light = One("light");
+}
+fun Act() {
+  dim = 0.3 * (1 - E * 0.75) * Cl(I * 3);
+  for (s = 0; s < 2; s++) for (i = 0; i < 25; i++) if (!Rests(i)) {
+    o = A.t[(i * 5 + s * 3) % 8]; d = o.w / KU; x = d - WIDE / 2 + 70; if (s) x = 0 - x;
+    At(o, x, Wrap(i * 36 - T * 70, 900), dim * (0.4 + 0.6 * R[i + s * 9]));
+  }
+  # (once the light has gone over a sign, the logo itself is there)
+  far = Io((P - 0.22) / 0.78); y = Mix(592, 208, far);
+  for (i = 0; i < GN; i++) {
+    f = Cl((P - i / GN * 0.7) / 0.2);
+    if (f <= 0 || GY[i] > y + 12 || P >= 1) At(NULL, 0, 0, 0);
+    else {
+      q = 1 - Io(f); d = q * (430 + 260 * R[i % 200 + 5]); if (R[i % 200] < 0.5) d = 0 - d;
+      j = i * 7; if (f < 1) j += Math.Int(T * 14);
+      At(A.ch[j % 12], GX[i] + d, GY[i] - q * (R[i % 200 + 2] - 0.35) * 560 + Math.Sin(q * 3.1) * 60, f * 4);
+    }
+  }
+  if (E < 1) Upto(A.l, 0, 0, far, 1, 1);
+  on = P > 0.22 && P < 1;
+  At(A.light, 0, y, on); At(A.scan, 0, y, on);
+  Done(1, 0.7);
+}

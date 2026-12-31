@@ -1,0 +1,129 @@
+# The engine under every logo's own animation. A scene says anew in each picture what's where, from
+# P, E and T alone; this keeps a sprite for each thing it says, in their order from back to front, and
+# tells Plymouth only what changed. x is from the middle, y from the top, in 900ths of the height.
+fun All(n) {
+  for (i = 0; i < LN[n]; i++) {
+    p = Load("o_" + n + i);
+    # (a ground goes from edge to edge)
+    w = p.GetWidth(); if (w >= ART_W - 2 && w * K < W) w = W; else w = Math.Int(w * K) + (K != 1);
+    if (w != p.GetWidth() || K != 1) p = p.Scale(w, Math.Int(p.GetHeight() * K) + (K != 1));
+    L[n][i].p = p; L[n][i].w = p.GetWidth() / 2; L[n][i].h = p.GetHeight() / 2;
+    L[n][i].x = LX[n][i]; L[n][i].y = LY[n][i];
+    global.KEYS = KEYS + 1; L[n][i].k = KEYS;
+  }
+  L[n].n = LN[n];
+  return L[n];
+}
+# a light that stands has the sky in it: on a screen of another shape it's stretched as the sky is
+fun Stand(n) {
+  o = One(n); p = Load("o_" + n + 0);
+  a = ART_W / 2 + o.x * U - p.GetWidth() / 2; b = o.y * U - p.GetHeight() / 2;
+  o.sx = Math.Int(a * W / ART_W + 0.5); w = Math.Int((a + p.GetWidth()) * W / ART_W + 0.5) - o.sx;
+  o.sy = Math.Int(b * SKYH / ART_H + 0.5); h = Math.Int((b + p.GetHeight()) * SKYH / ART_H + 0.5) - o.sy; o.sy += SKYY;
+  if (p.GetWidth() != w || p.GetHeight() != h) p = p.Scale(w, h);
+  o.p = p; o.s = Sprite(); o.s.SetImage(p); o.s.SetX(o.sx); o.s.SetY(o.sy); o.s.SetZ(STANDS * 0.01 - 0.9); o.s.SetOpacity(0);
+  global.STANDS = STANDS + 1;
+  return o;
+}
+fun Glow(o, v) { Fade(o.s, Step(v)); }
+fun One(n) { All(n); return L[n][0]; }
+fun Next() {
+  global.N = N + 1;
+  if (!Q[N]) { Q[N].s = Sprite(); Q[N].s.SetZ(N * 0.5); Q[N].s.SetOpacity(0); Q[N].a = 0; Q[N].k = 0; Q[N].t = 0; }
+}
+# one thing: its middle at x, y, as clear as a
+fun At(o, x, y, a) {
+  Next();
+  q = Q[N];
+  if (a < 0.004 || !o) { if (q.a) { q.s.SetOpacity(0); q.a = 0; } return; }
+  if (q.k != o.k) { q.s.SetImage(o.p); q.k = o.k; q.t = 0; }
+  q.s.SetX(Math.Int(BX + (x + SX) * KU - o.w + 0.5)); q.s.SetY(Math.Int(OY + (y + SY) * KU - o.h + 0.5));
+  v = Math.Min(a, 1);
+  if (q.a != v && (v == 1 || Math.Abs(q.a - v) > 0.011)) { q.s.SetOpacity(v); q.a = v; }
+}
+# scenery, the i-th: stays where it was in this picture, if the computer can't keep up
+fun Rests(i) { if (LAZY && (F + i) % 2) { Next(); return 1; } return 0; }
+# at its own place, so far from it
+fun Show(o, dx, dy, a) { At(o, o.x + dx, o.y + dy, a); }
+# grown by sx, sy and turned by r about a point of the logo
+fun Turn(o, dx, dy, a, sx, sy, r, px, py) {
+  if (a < 0.004 || sx < 0.01 || sy < 0.01) { At(o, 0, 0, 0); return; }
+  x = (px - 0.5) * 370; y = 215 + py * 370;
+  c = Math.Cos(r); s = Math.Sin(r);
+  vx = (o.x - x) * sx; vy = (o.y - y) * sy;
+  x += vx * c - vy * s + dx; y += vx * s + vy * c + dy;
+  w = Math.Max(2, Math.Int(o.w * 2 * sx + 0.5)); h = Math.Max(2, Math.Int(o.h * 2 * sy + 0.5));
+  z = Math.Int(Math.Abs(r) / 0.012 + 0.5) * 0.012; if (r < 0) z = 0 - z;
+  if (Math.Abs(w - o.w * 2) < 1.5 && Math.Abs(h - o.h * 2) < 1.5 && z == 0) { At(o, x, y, a); return; }
+  Next();
+  q = Q[N];
+  if (q.t != o.k || q.w != w || q.h != h || q.r != z) {
+    p = o.p;
+    if (w != o.w * 2 || h != o.h * 2) p = p.Scale(w, h);
+    if (z != 0) p = p.Rotate(z);
+    q.s.SetImage(p); q.t = o.k; q.w = w; q.h = h; q.r = z; q.k = 0;
+  }
+  q.s.SetX(Math.Int(BX + (x + SX) * KU - w / 2 + 0.5)); q.s.SetY(Math.Int(OY + (y + SY) * KU - h / 2 + 0.5));
+  v = Math.Min(a, 1);
+  if (q.a != v && (v == 1 || Math.Abs(q.a - v) > 0.011)) { q.s.SetOpacity(v); q.a = v; }
+}
+# one of a row of pictures, z of the way through it
+fun Frame(o, z) { i = Math.Int(z * o.n); if (i < 0) i = 0; if (i > o.n - 1) i = o.n - 1; return o[i]; }
+# pictures one after another, as far as f. (soft: how many are half there)
+fun Upto(o, dx, dy, f, a, soft) { g = f * (o.n + soft); for (i = 0; i < o.n; i++) Show(o[i], dx, dy, a * Cl((g - i) / soft)); }
+# where a way is, q along it
+fun Way(n, q) { g = Cl(q) * 40; i = Math.Min(39, Math.Int(g)); g -= i; global.VX = Mix(WX[n][i], WX[n][i + 1], g); global.VY = Mix(WY[n][i], WY[n][i + 1], g); }
+
+fun G(from, long) { return Cl((P - from) / long); }
+fun Inn(v) { c = Cl(v); return c * c; }
+fun Back(v) { x = Cl(v) - 1; return 1 + 2.7 * x * x * x + 1.7 * x * x; }
+# (e to a power, near enough: Plymouth has none)
+fun Exp(v) { x = 1 + v / 64; for (i = 0; i < 6; i++) x = x * x; return x; }
+fun Spring(v) { if (v <= 0) return 0; if (v >= 1) return 1; return 1 - Exp(0 - 6 * v) * Math.Cos(v * 15) * (1 - v); }
+fun Drop(v) {
+  c = Cl(v);
+  if (c < 0.3636) return 7.5625 * c * c;
+  if (c < 0.7273) { c -= 0.5455; return 7.5625 * c * c + 0.75; }
+  if (c < 0.9091) { c -= 0.8182; return 7.5625 * c * c + 0.9375; }
+  c -= 0.9545; return Math.Min(1, 7.5625 * c * c + 0.9844);
+}
+fun Wrap(v, m) { w = v % m; if (w < 0) w += m; return w; }
+
+fun Setup() {
+  global.L = 0; global.Q = 0; global.A = 0; global.L["on"] = 1; global.Q["on"] = 1; global.A["on"] = 1;
+  global.N = 0; global.NWAS = 0; global.KEYS = 0; global.SX = 0; global.SY = 0;
+  global.KU = K * U; global.BX = OX + CX * K; global.WIDE = W / KU;
+  p = Load("o_sky0"); h = Sz(p.GetHeight()); y = OY; if (OY > 2) { h = H; y = 0; }
+  if (p.GetWidth() != W || p.GetHeight() != h) p = p.Scale(W, h);
+  global.SKYH = h; global.SKYY = y; global.STANDS = 1;
+  S.sky = Spr(p, 0 - 1); S.sky.SetX(0); S.sky.SetY(y); S.sky.SetOpacity(1);
+  A.all = One("all"); A.white = One("white"); A.halo = One("halo");
+  # (numbers by chance, the same ones every time. Not at the top of a script: its i would be everyone's)
+  global.R = 0; global.R["on"] = 1;
+  for (i = 0; i < 300; i++) R[i] = Rnd(i);
+  S.pw = New("o_pw0", 899); Put(S.pw, CX - 620 * U, 646 * U); global.PWK = 0;
+  Scene();
+}
+# how most of them end: a flash of light, then a slow glow
+fun Done(glow, flash) {
+  f = Math.Sin(Cl(E * 1.2) * Math.Pi);
+  Show(A.halo, 0, 0, glow * Math.Max(f * 0.95, Io((E - 0.4) * 2) * (0.5 + 0.14 * Math.Sin(T * 2.2))));
+  Show(A.all, 0, 0, E * 6);
+  Show(A.white, 0, 0, f * flash);
+}
+fun Snow(o, n, a, fall) {
+  for (i = 0; i < n; i++) if (!Rests(i)) {
+    d = 0.4 + R[i] * 0.9;
+    At(o[Math.Int(R[i] * o.n)], Wrap(R[i + 90] * WIDE + Math.Sin(T * 0.7 + i) * 26 * d - T * 14 * d, WIDE) - WIDE / 2, Wrap(R[i + 40] * 900 + T * fall * d, 900), a * d);
+  }
+}
+fun Draw() {
+  global.N = 0;
+  Act();
+  for (i = N + 1; i <= NWAS; i++) if (Q[i].a) { Q[i].s.SetOpacity(0); Q[i].a = 0; }
+  global.NWAS = N;
+  # a shade behind what it asks; and a shutdown that ends in the dark
+  if (PW) global.PWK = Math.Min(1, PWK + 0.12); else global.PWK = Math.Max(0, PWK - 0.12);
+  S.pw.SetOpacity(Io(PWK));
+  if (OFF) S.shut.SetOpacity(Cl((0.45 - Cl(1 - T / 1.3) * 1.3) / 0.4));
+}

@@ -247,6 +247,7 @@ fn run_window(paths: Vec<String>, installer: Option<instance::Install>, listener
     }
     // new GE-Proton releases, a little after start and every few hours (if Settings say so)
     net::watch_ge(wake.clone());
+    launcher::end_on_signals();
     let (launcher, lrx) = launcher::Launcher::new();
     let app = Rc::new(RefCell::new(ui::app::VesselApp::new(launcher, lrx, rx, wake.clone())));
     app.borrow_mut().pending_paths = paths;
@@ -282,7 +283,8 @@ fn run_window(paths: Vec<String>, installer: Option<instance::Install>, listener
 
 fn main() {
     appimage();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // (a name that isn't text, out of an old archive, ended Vessel here without a word: it's said now)
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let first = args.first().map(|s| s.as_str()).unwrap_or("");
     if !["-h", "--help", "-v", "--version", "--render-icon"].contains(&first) {
         shortcuts::migrate_from_hangar();

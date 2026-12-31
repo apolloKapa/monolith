@@ -1,0 +1,40 @@
+#: sky #030605 #06100b
+#: +glow 0 400 420 420 #62a884 0.3
+#: apart a
+#: hoop _h a 0,1
+#: fan h _h 72 0.5,0.5 0
+#: dots far #8fd6b2 1.2 2 2.8
+#: dots near #ffffff 1.6
+#: pic hole 250 250
+#: <circle r="122" fill="#010302"/>
+#: pics ring 9 700 700
+#: <circle r="{185:345}" fill="none" stroke="#c8f5dc" stroke-width="{4:1}"/>
+# Stars spiral into a black hole. Its two rings race round it, slow down and lock
+fun Scene() { A.a = All("a"); A.h = All("h"); A.far = All("far"); A.near = One("near"); A.hole = One("hole"); A.ring = All("ring"); }
+fun Act() {
+  v = 1 - E * 0.8;
+  for (i = 0; i < 90; i++) {
+    c = Wrap(R[i] + T * (0.12 + 0.1 * R[i + 4]), 1); if (OFF) c = 1 - c;
+    d = 1 - c; d = 70 + 900 * d * Math.Sqrt(d); a = R[i + 9] * 6.283 + c * c * 7; o = A.far[i % 3]; if (i % 4 == 0) o = A.near;
+    At(o, Math.Cos(a) * d, 400 + Math.Sin(a) * d * 0.92, (0.2 + 0.8 * c) * Cl(c * 8) * v);
+  }
+  At(A.hole, 0, 400, 1 - E);
+  s = 1 - Out3(P); there = G(0.93, 0.05);
+  if (E < 1) {
+    # the rings: one whole ring, seen only where an arc is; the faster, the longer its tail
+    ma = Wrap(2.3562 + s * 20.1, 6.2832); mb = Wrap(5.4978 - s * 23.9, 6.2832); on = Cl(P * 7); tail = 0.05 + 1.6 * Cl(s * 1.4);
+    for (i = 0; i < A.h.n; i++) {
+      a = 0;
+      if (there < 1) {
+        b = (i + 0.5) * 0.087266;
+        d = Wrap(b - ma + 3.1416, 6.2832) - 3.1416; c = 0.06; if (d > 0) c = tail; a = Cl((1.36 + c * (d > 0) - Math.Abs(d)) / c);
+        d = Wrap(b - mb + 3.1416, 6.2832) - 3.1416; c = 0.06; if (d < 0) c = tail; a = Math.Max(a, Cl((1.36 + c * (d < 0) - Math.Abs(d)) / c) * 0.8);
+      }
+      Show(A.h[i], 0, 0, a * on * (1 - there * there));
+    }
+    Show(A.a[0], 0, 0, there); Show(A.a[1], 0, 0, there);
+    g = Back(G(0.55, 0.4)); Turn(A.a[2], 0, 0, G(0.55, 0.1), g, g, 0, 0.5, 0.5);
+  }
+  z = Cl(E * 1.3); At(Frame(A.ring, Out3(z)), 0, 400, 0.7 * (1 - z) * (z > 0));
+  Done(1, 0.7);
+}

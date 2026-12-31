@@ -586,4 +586,6 @@ The emoji search's short names and tags (`:sob:`, `:thumbsup:`) come from GitHub
 
 The capture menu's text reader uses the [PP-OCR](https://github.com/PaddlePaddle/PaddleOCR) models by the PaddlePaddle authors (Apache License 2.0), downloaded from their Hugging Face pages at first use; their letter lists are in `monolith/native/bar/src/ocr`.
 
+Bongo Cat was drawn by StrayRogue and became a meme through DitzyFlama; it isn't Monolith's, and neither of them endorses it. Its pictures (`monolith/shell/assets/bongocat`) are from [bongocat-osu](https://github.com/kuroni/bongocat-osu) by kuroni and [Bongo-Cat-Mver](https://github.com/MMmmmoko/Bongo-Cat-Mver) by MMmmmoko (MIT), and [BongoCat](https://github.com/ayangweb/BongoCat) by ayangweb (Apache License 2.0), each with its license beside them.
+
 The login screen theme is based on [Qylock](https://github.com/Darkkal44/qylock) by Darkkal44, licensed under the GNU GPL-3.0.

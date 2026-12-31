@@ -87,6 +87,71 @@ pub fn rest() -> u64 {
     0
 }
 
+/// how many times code read once was let go of, how much in all (kB), the longest one (µs)
+static CODE_RESTS: AtomicU64 = AtomicU64::new(0);
+static CODE_KB: AtomicU64 = AtomicU64::new(0);
+static CODE_US: AtomicU64 = AtomicU64::new(0);
+
+/// Program code that was read once and isn't needed again, let go of (coderest.rs): the kB it
+/// went down by. Starting up runs the graphics driver's and its compiler's code (LLVM: 33 MB of
+/// the 68 a task manager counted as Bedrock's from files on the owner's computer), read once and
+/// never again. A few milliseconds of looking through the address space: `code_tick` does it on
+/// a thread of its own, so no frame ever waits for it
+pub fn code_rest() -> u64 {
+    if !ON.load(Ordering::Relaxed) {
+        return 0;
+    }
+    let t = std::time::Instant::now();
+    let kb = crate::coderest::rest();
+    CODE_US.fetch_max(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+    CODE_RESTS.fetch_add(1, Ordering::Relaxed);
+    CODE_KB.fetch_add(kb, Ordering::Relaxed);
+    kb
+}
+use crate::coderest::file_kb;
+
+thread_local! {
+    /// (when code was last let go of, and what was counted from files once things had settled after)
+    static CODE: std::cell::Cell<(Option<std::time::Instant>, Option<u64>)> = const { std::cell::Cell::new((None, None)) };
+    static BORN: std::time::Instant = std::time::Instant::now();
+}
+/// (on its own thread, behind everything else: the loop goes on meanwhile)
+pub fn code_rest_aside() {
+    let _ = std::thread::Builder::new().name("code-rest".into()).spawn(|| {
+        code_rest();
+    });
+}
+/// At a quiet turn of the loop: half a minute after the start (what starting up needed), then
+/// when what's counted from files has grown by 8 MB over what it settled at, once a minute at most
+fn code_tick(now: std::time::Instant) {
+    let (last, base) = CODE.get();
+    let Some(last) = last else {
+        if BORN.with(|b| b.elapsed().as_secs()) >= 30 {
+            code_rest_aside();
+            CODE.set((Some(now), None));
+        }
+        return;
+    };
+    let since = now.duration_since(last).as_secs();
+    if since < 20 {
+        return;
+    }
+    let Some(base) = base else {
+        CODE.set((Some(last), Some(file_kb())));
+        return;
+    };
+    if since < 60 {
+        return;
+    }
+    if file_kb() >= base + 8192 {
+        code_rest_aside();
+        CODE.set((Some(now), None));
+    } else {
+        // (looked at again in a minute)
+        CODE.set((Some(now), Some(base)));
+    }
+}
+
 thread_local! {
     /// (the main loop's: when the apps' buffers were last looked at, when free memory was last
     /// handed back, whether anything happened since)
@@ -129,6 +194,9 @@ pub fn tick(busy: bool) {
         dirty = false;
         rest();
     }
+    if !busy {
+        code_tick(now);
+    }
     TICK.set(Some((looked, rested, dirty)));
 }
 
@@ -143,7 +211,8 @@ fn kb_of(text: &str, key: &str) -> u64 {
 /// allocator holds from the system, `used` what's in use of it, `free` what's free inside it,
 /// `big` buffers with memory of their own; `threads`; `rests` times free memory went back and
 /// `given_back` how much (`rest_us` the longest one took, microseconds); `buffers_let_go` the apps'
-/// buffers not read for a while; `glass` the pictures kept of what's behind glass (`glass_kb` on
+/// buffers not read for a while; `code_rests` times code read once was let go of, `code_let_go_kb`
+/// how much in all, `code_rest_us` the longest one; `glass` the pictures kept of what's behind glass (`glass_kb` on
 /// the graphics card, `glass_draws` times one was drawn again)
 pub fn report() -> serde_json::Value {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -154,6 +223,7 @@ pub fn report() -> serde_json::Value {
         "threads": kb_of(&status, "Threads"), "tuned": ON.load(Ordering::Relaxed),
         "rests": RESTS.load(Ordering::Relaxed), "given_back": GIVEN.load(Ordering::Relaxed), "rest_us": REST_US.load(Ordering::Relaxed),
         "buffers_let_go": POOLS.load(Ordering::Relaxed), "buffers_let_go_kb": POOL_KB.load(Ordering::Relaxed),
+        "code_rests": CODE_RESTS.load(Ordering::Relaxed), "code_let_go_kb": CODE_KB.load(Ordering::Relaxed), "code_rest_us": CODE_US.load(Ordering::Relaxed),
     });
     // (the pictures kept for glass and see-through windows, behind.rs: the graphics card's memory)
     let glass = crate::behind::kept();

@@ -24,7 +24,7 @@ pub enum Hit {
     // converter
     Kind(usize), From(usize), To(usize), Swap, Amount, CopyResult, Other(usize),
     // notes
-    NewNote, Note(usize), NoteBack, NotePin, NoteDelete, NoteTitle, NoteText, NotesTo(usize), HistTo(usize),
+    NewNote, Note(usize), NoteBack, NotePin, NoteDelete, NoteAsk(usize), NoteErase, NoteKeep, NoteTitle, NoteText, NotesTo(usize), HistTo(usize),
     // timer
     Preset(u32), Add(u32), Less, More, Start, Pause, Stop,
     // the timer or the stopwatch (true); the stopwatch: start/pause, a lap, reset, copy the time, copy
@@ -51,6 +51,8 @@ pub struct State {
     pub kind: usize, pub from: usize, pub to: usize, pub amount: String,
     /// the note open, where you're writing in it
     pub note: Option<String>, pub pen: crate::notetext::Pen,
+    /// the note in the list whose bin was pressed: it asks whether to erase it for good
+    pub asking: Option<String>,
     /// writing its title, at the top, and where in it
     pub titling: bool, pub title: crate::notetext::Pen,
     pub mins: u32,
@@ -130,7 +132,7 @@ pub fn run_text(ms: f64, laps: &[f64]) -> String {
 impl Default for State {
     fn default() -> State {
         let v = crate::prefs::load();
-        State { expr: String::new(), result: String::new(), sci: v["quick"]["calcSci"].as_bool() == Some(true), deg: true, ans: "0".into(), said: String::new(), notes_top: 0, hist_top: 0,
+        State { asking: None, expr: String::new(), result: String::new(), sci: v["quick"]["calcSci"].as_bool() == Some(true), deg: true, ans: "0".into(), said: String::new(), notes_top: 0, hist_top: 0,
             kind: 0, from: 0, to: 1, amount: "1".into(), note: None, pen: Default::default(), titling: false, title: Default::default(), mins: 20, graph: 0, typing: false, draw: Default::default(),
             sw: Stopwatch::default(), sw_mode: false, show_hist: false, hist: history() }
     }
@@ -270,18 +272,19 @@ pub fn compute(x: &str, deg: bool, ans: &str) -> String {
 pub fn press(st: &mut State, k: &str) -> Option<String> {
     match k {
         "C" => { st.expr.clear(); st.result.clear(); }
-        "⌫" => { st.expr.pop(); }
+        "⌫" => { crate::typed::edit(&mut st.expr, crate::Keysym::BackSpace, None, false, false, None, 200); }
         "=" => {
             let r = compute(&st.expr, st.deg, &st.ans);
             if !r.is_empty() { st.result = r.clone(); st.said = st.expr.clone(); if r != "Error" { st.ans = r.clone(); return Some(r); } }
         }
-        "sin" | "cos" | "tan" | "ln" | "log" | "asin" | "acos" | "atan" | "abs" | "fact" => { st.expr.push_str(k); st.expr.push('('); }
-        "√" => st.expr.push_str("√("),
-        "x²" => st.expr.push_str("^2"),
-        "xʸ" => st.expr.push('^'),
+        "sin" | "cos" | "tan" | "ln" | "log" | "asin" | "acos" | "atan" | "abs" | "fact" => { crate::typed::insert(&mut st.expr, &format!("{k}("), 200); }
+        "√" => { crate::typed::insert(&mut st.expr, "√(", 200); }
+        "x²" => { crate::typed::insert(&mut st.expr, "^2", 200); }
+        "xʸ" => { crate::typed::insert(&mut st.expr, "^", 200); }
         "1/x" => st.expr = format!("1/({})", st.expr),
         "±" => st.expr = match wrapped_neg(&st.expr) { Some(inner) => inner.to_string(), None => format!("-({})", st.expr) },
-        _ => st.expr.push_str(k),
+        // (where the caret is, in place of what's selected)
+        _ => { crate::typed::insert(&mut st.expr, k, 200); }
     }
     None
 }
@@ -294,12 +297,12 @@ pub fn calc_history() -> Vec<(String, String)> {
 
 fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
-struct Ink { text: Color, sub: Color, accent: Color, on_accent: Color, container: Color, high: Color, control: Color, acc_box: Color, on_acc_box: Color }
+struct Ink { text: Color, sub: Color, accent: Color, on_accent: Color, container: Color, high: Color, control: Color, acc_box: Color, on_acc_box: Color, danger: Color }
 fn ink(p: &Painter) -> Ink {
     let c = &p.colors;
     Ink { text: c.text, sub: c.m("on_surface_variant", (160, 160, 160), 1.0), accent: c.accent, on_accent: c.m("on_primary", (0, 0, 0), 1.0),
         container: c.m("surface_container", (5, 5, 5), 1.0), high: c.m("surface_container_high", (26, 26, 26), 1.0), control: c.m("surface_container_highest", (42, 42, 42), 1.0),
-        acc_box: c.m("primary_container", (60, 60, 80), 1.0), on_acc_box: c.m("on_primary_container", (230, 230, 240), 1.0) }
+        acc_box: c.m("primary_container", (60, 60, 80), 1.0), on_acc_box: c.m("on_primary_container", (230, 230, 240), 1.0), danger: c.m("error", (255, 180, 171), 1.0) }
 }
 
 fn rbox(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, extra: f32, col: Color, s: f32) {
@@ -316,8 +319,14 @@ fn cut(p: &mut Painter, t: &str, px: f32, k: u8, room: f32, s: f32) -> String {
 /// a chip: its label on a pill, lit when picked or pointed at; returns its width
 #[allow(clippy::too_many_arguments)]
 fn chip(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, h: f32, label: &str, on: bool, lit: bool, ik: &Ink, s: f32) -> f32 {
+    chip_in(p, pm, 0, x, y, h, label, on, lit, ik, s)
+}
+/// the same in one of several rows with the same words (the converter's From and To): `row` is
+/// what tells them apart, or both lit up the one picked last
+#[allow(clippy::too_many_arguments)]
+fn chip_in(p: &mut Painter, pm: &mut PixmapMut, row: usize, x: f32, y: f32, h: f32, label: &str, on: bool, lit: bool, ik: &Ink, s: f32) -> f32 {
     let w = text_w(p, label, 12.0, 0, s) + 22.0;
-    let (k, q) = (stir::lit(&format!("chip{label}"), lit), stir::to(&format!("chipon{label}"), on as u8 as f32, 200.0, OUT_CUBIC));
+    let (k, q) = (stir::lit(&format!("chip{row}{label}"), lit), stir::to(&format!("chipon{row}{label}"), on as u8 as f32, 200.0, OUT_CUBIC));
     let g = if lit { stir::give() } else { 1.0 };
     rbox(pm, x + w * (1.0 - g) / 2.0, y + h * (1.0 - g) / 2.0, w * g, h * g, 0.0, lerp(lerp(ik.control, ik.high, k), ik.acc_box, q), s);
     p.text_k(pm, label, (x + 11.0) * s, (y + h / 2.0) * s, 12.0 * s, lerp(ik.text, ik.on_acc_box, q), 0);
@@ -332,7 +341,7 @@ fn chips(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, labels: &[
         let cw = text_w(p, l, 12.0, 0, s) + 22.0;
         if cx + cw > x + w && cx > x { cx = x; cy += h + 6.0; }
         let hh = hit(i);
-        chip(p, pm, cx, cy, h, l, i == on, hover == Some(&hh), ik, s);
+        chip_in(p, pm, if matches!(hh, Hit::To(_)) { 1 } else { 0 }, cx, cy, h, l, i == on, hover == Some(&hh), ik, s);
         hits.push((cx, cy, cw, h, hh));
         cx += cw + 6.0;
     }
@@ -392,8 +401,9 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, s: f32, tool: &str, cb: (f32, 
         if tool == "notes" && a < 1.0 { notes_box(p, &mut lm, (0.0, 0.0, cb.2, cb.3), s); }
         let room = (0.0, 0.0, cb.2, cb.3);
         match tool {
-            "calc" => calc(p, &mut lm, s, room, st, hover, &mut hits),
-            "convert" => conv(p, &mut lm, s, room, st, hover, &mut hits),
+            // (their fields' text is pressed where this picture is laid)
+            "calc" => crate::typed::laid_at((cb.0 * s).round(), (cb.1 * s).round(), || calc(p, &mut lm, s, room, st, hover, &mut hits)),
+            "convert" => crate::typed::laid_at((cb.0 * s).round(), (cb.1 * s).round(), || conv(p, &mut lm, s, room, st, hover, &mut hits)),
             "notes" => notes(p, &mut lm, s, room, st, d, hover, &mut hits),
             "timer" => timer(p, &mut lm, s, room, st, d, hover, &mut hits),
             "usage" => usage(p, &mut lm, s, room, st, d, hover, &mut hits),
@@ -448,10 +458,11 @@ fn calc(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f3
     // the display: the sum, and the answer (or what it comes to so far, fainter)
     let dy = y + 38.0;
     rbox(pm, x, dy, w, 96.0, 4.0, ik.container, s);
-    let ex = cut(p, if st.expr.is_empty() { " " } else { &st.expr }, 16.0, 0, w - 28.0, s);
-    let ew = text_w(p, &ex, 16.0, 0, s);
-    p.text_k(pm, &ex, (x + w - 14.0 - ew) * s, (dy + 22.0) * s, 16.0 * s, ik.sub, 0);
-    Painter::pill(pm, (x + w - 13.0) * s, (dy + 12.0) * s, 2.0 * s, 20.0 * s, 1.0 * s, ik.accent);
+    // (it ends at the right; what's typed goes where the caret is)
+    let room = w - 28.0;
+    let ew = text_w(p, &st.expr, 16.0, 0, s).min(room);
+    let at = p.typed_in(pm, crate::draw::mid("typed-sum", 0), &st.expr, (x + w - 14.0 - ew) * s, (dy + 22.0) * s, 16.0 * s, room * s, ik.sub, 0, true) / s;
+    Painter::pill(pm, (at + 1.0) * s, (dy + 12.0) * s, 2.0 * s, 20.0 * s, 1.0 * s, ik.accent);
     let live = compute(&st.expr, st.deg, &st.ans);
     let pending = !live.is_empty() && live != "Error" && live != st.result && st.expr != st.said;
     let big = if pending { format!("= {live}") } else if st.result.is_empty() { "0".into() } else { st.result.clone() };
@@ -523,9 +534,10 @@ fn conv(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f3
     let names: Vec<&str> = units.iter().map(|u| u.0).collect();
     // the amount (typed), and swap
     rbox(pm, x, yy, w - 50.0, 44.0, 4.0, ik.container, s);
-    let am = if st.amount.is_empty() { "0" } else { &st.amount };
-    let aw = p.text_k(pm, am, (x + 14.0) * s, (yy + 22.0) * s, 18.0 * s, ik.text, 5) / s;
-    Painter::pill(pm, (aw + 2.0) * s, (yy + 12.0) * s, 2.0 * s, 20.0 * s, 1.0 * s, ik.accent);
+    let (am, room) = (if st.amount.is_empty() { "0" } else { &st.amount }, w - 50.0 - 28.0 - 60.0);
+    let at = if st.amount.is_empty() { p.text_k(pm, am, (x + 14.0) * s, (yy + 22.0) * s, 18.0 * s, ik.text, 5) } else { p.typed_in(pm, crate::draw::mid("typed-amount", 1), am, (x + 14.0) * s, (yy + 22.0) * s, 18.0 * s, room * s, ik.text, 5, true) } / s;
+    let aw = x + 14.0 + text_w(p, am, 18.0, 5, s).min(room);
+    Painter::pill(pm, (at + 2.0) * s, (yy + 12.0) * s, 2.0 * s, 20.0 * s, 1.0 * s, ik.accent);
     p.text_k(pm, names.get(st.from).copied().unwrap_or(""), (aw + 12.0) * s, (yy + 22.0) * s, 13.0 * s, ik.sub, 0);
     hits.push((x, yy, w - 50.0, 44.0, Hit::Amount));
     rbox(pm, x + w - 44.0, yy, 44.0, 44.0, 0.0, if hover == Some(&Hit::Swap) { ik.control } else { ik.high }, s);
@@ -606,7 +618,7 @@ fn note_title(n: &crate::toolspage::Note) -> String {
 fn ago(ms: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let m = now.saturating_sub(ms) / 60_000;
-    if m < 1 { "just now".into() } else if m < 60 { format!("{m} min ago") } else if m < 1440 { format!("{} h ago", m / 60) } else { format!("{} days ago", m / 1440) }
+    if m < 1 { "just now".into() } else if m < 60 { format!("{m} min ago") } else if m < 1440 { format!("{} h ago", m / 60) } else if m < 2880 { crate::i18n::tr("yesterday").into() } else { format!("{} days ago", m / 1440) }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -649,7 +661,9 @@ fn notes(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
                 // (its place in the list changed: it goes there)
                 let ny = stir::to(&format!("note{}", n.id), row, 320.0, crate::draw::SPRING);
                 row += 60.0;
-                let lit = hover == Some(&hh);
+                let (ask, erase, keep) = (Hit::NoteAsk(i), Hit::NoteErase, Hit::NoteKeep);
+                let sure = st.asking.as_deref() == Some(n.id.as_str());
+                let lit = hover == Some(&hh) || hover == Some(&ask);
                 let k = stir::lit(&format!("noteh{}", n.id), lit);
                 let g = if lit { stir::give() } else { 1.0 };
                 let mut fill = lerp(ik.high, ik.control, k);
@@ -657,13 +671,40 @@ fn notes(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
                 let glow = stir::glow(&n.id);
                 if glow > 0.0 { fill = lerp(fill, ik.accent, 0.38 * glow); }
                 rbox(pm, x + 8.0 + (w - 16.0) * (1.0 - g) / 2.0, ny + 27.0 * (1.0 - g), (w - 16.0) * g, 54.0 * g, 0.0, fill, s);
-                if n.pinned { glyph_f(p, pm, "keep", x + w - 30.0, ny + 18.0, 16.0, ik.accent, s, true); }
-                let t = cut(p, &note_title(n), 13.0, 5, w - 64.0, s);
+                // the bin at its end; pressed, it asks: Delete (for good) or Keep it
+                let q = stir::to(&format!("noteq{}", n.id), sure as u8 as f32, 200.0, OUT_CUBIC);
+                let (dw, kw) = (text_w(p, "Delete", 12.0, 0, s) + 46.0, text_w(p, "Keep it", 12.0, 0, s) + 28.0);
+                let ans = dw + kw + 6.0;
+                let e = crate::draw::pad_in(crate::draw::theme_corner(54.0, 0.0), w - 16.0, 54.0, 10.0);
+                let end = x + w - 8.0 - e;
+                if q < 0.99 {
+                    let (bx, by) = (end - 32.0, ny + 11.0);
+                    let b = stir::lit(&format!("noteb{}", n.id), hover == Some(&ask));
+                    if b > 0.01 { rbox(pm, bx, by, 32.0, 32.0, 0.0, alpha(ik.danger, 0.16 * b * (1.0 - q)), s); }
+                    glyph_f(p, pm, "delete", bx + 16.0, by + 16.0, 18.0, alpha(lerp(ik.sub, ik.danger, b), (0.55 + 0.45 * k.max(b)) * (1.0 - q)), s, false);
+                    if !sure { hits.push((bx, by, 32.0, 32.0, ask)); }
+                }
+                if q > 0.01 {
+                    let from = 12.0 * (1.0 - q);
+                    let (kx, dx) = (end - kw + from, end - kw - 6.0 - dw + from);
+                    for (bx, bw, label, hh, main) in [(dx, dw, "Delete", erase, true), (kx, kw, "Keep it", keep, false)] {
+                        let b = stir::lit(&format!("noteans{main}"), hover == Some(&hh));
+                        rbox(pm, bx, ny + 11.0, bw, 32.0, 0.0, alpha(if main { lerp(alpha(ik.danger, 0.2), alpha(ik.danger, 0.34), b) } else { alpha(ik.text, 0.09 + 0.08 * b) }, q), s);
+                        if main { glyph_f(p, pm, "delete", bx + 18.0, ny + 27.0, 16.0, alpha(ik.danger, q), s, true); }
+                        p.text_k(pm, label, (bx + if main { 32.0 } else { 14.0 }) * s, (ny + 27.0) * s, 12.0 * s, alpha(if main { ik.danger } else { ik.text }, q), 0);
+                        if sure { hits.push((bx, ny + 11.0, bw, 32.0, hh)); }
+                    }
+                }
+                if n.pinned { glyph_f(p, pm, "keep", x + w - 62.0, ny + 27.0, 16.0, alpha(ik.accent, 1.0 - q), s, true); }
+                // (what's left of the row for its words: up to the pin and the bin, or the two answers)
+                let room = w - 28.0 - 16.0 - (40.0f32 + if n.pinned { 26.0 } else { 0.0 }).max(ans * q);
+                let t = cut(p, &note_title(n), 13.0, 5, room, s);
                 p.text_k(pm, &t, (x + 20.0) * s, (ny + 18.0) * s, 13.0 * s, ik.text, 5);
                 // (its first line, or the one after when that's what it goes by)
                 let first = n.content.lines().filter(|l| !l.trim().is_empty()).nth(if n.title.trim().is_empty() { 1 } else { 0 }).unwrap_or("");
-                let line = cut(p, &format!("{}{}", ago(n.updated), if first.is_empty() { String::new() } else { format!("  ·  {first}") }), 11.0, 0, w - 48.0, s);
-                p.text_k(pm, &line, (x + 20.0) * s, (ny + 37.0) * s, 11.0 * s, ik.sub, 0);
+                let line = if sure { crate::i18n::tr("Erase this note for good?").to_string() } else { format!("{}{}", ago(n.updated), if first.is_empty() { String::new() } else { format!("  ·  {first}") }) };
+                let line = cut(p, &line, 11.0, 0, room, s);
+                p.text_k(pm, &line, (x + 20.0) * s, (ny + 37.0) * s, 11.0 * s, lerp(ik.sub, ik.danger, q), 0);
             }
         }
         Some(n) => {

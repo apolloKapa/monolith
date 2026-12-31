@@ -245,8 +245,9 @@ fn highlight_of(sh: &Sh, e: &Entry) -> Option<Color32> {
 fn entry_icons(sh: &Sh, e: &Entry) -> Vec<String> {
     let mut v = if e.is_dir { places::folder_icons(&e.path) } else { mime::db().icon_names(&e.mime) };
     // (an icon of its own: first)
+    // (a name out of the icon sets is marked "!": looked for in every set, see icons::in_chain)
     if let Some(own) = sh.marks.get(&e.path).and_then(|m| m.icon.clone()) {
-        v.insert(0, own);
+        v.insert(0, if own.starts_with('/') { own } else { format!("!{own}") });
     }
     v
 }
@@ -2144,7 +2145,8 @@ fn clash_row(ui: &mut Ui, sh: &mut Sh, t: &Theme, i: usize, c: &mut crate::app::
     let (said, colour) = match c.choice {
         Conflict::KeepBoth => (trf("The one coming is named “{}”", &[&c.both_name]), t.dim),
         Conflict::Skip => (tr("The one coming is left where it is").to_string(), t.dim),
-        Conflict::Replace if c.there.as_ref().is_some_and(|e| e.is_dir) => (tr("The folders are joined: files with the same name are replaced (only once each new one is whole)").to_string(), t.error),
+        Conflict::Replace if c.there.as_ref().is_some_and(|e| e.is_dir) && c.from.as_ref().is_some_and(|e| e.is_dir) => (tr("The folders are joined: files with the same name are replaced for good (only once each new one is whole)").to_string(), t.error),
+        Conflict::Replace if !c.trash => (tr("There is no trash on that drive: the one there is deleted for good once the new one is in").to_string(), t.error),
         Conflict::Replace => (tr("The one there goes to the trash once the new one is in").to_string(), t.error),
     };
     ui.label(egui::RichText::new(said).size(12.0).color(colour));
@@ -3064,6 +3066,7 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
                     | switch(ui, &t, &mut s.status_bytes, tr("The size in bytes too"), tr("1.2 MB (1 234 567 bytes)"), s.status_size)
                     | switch(ui, &t, &mut s.status_type, tr("Type"), tr("What kind of file it is"), true)
                     | switch(ui, &t, &mut s.status_date, tr("Date"), tr("When it was changed"), true)
+                    | switch(ui, &t, &mut s.status_folder, tr("The open folder's size"), tr("Everything in it, all the way down. A big folder takes a moment to add up"), s.status_size)
                 {
                     acts.push(Action::Save);
                 }
@@ -4729,6 +4732,20 @@ impl App {
                 (0, f) => files_said(f),
                 (d, f) => format!("{}, {}", folders_said(d), files_said(f)),
             };
+            // (how much is here (monolith #130): the files on show added up; with Settings → Status
+            // bar → The open folder's size, everything in the folder all the way down, as the list's
+            // Size column counts a folder ("> ": more than it could count or read))
+            if st.status_size {
+                let whole = pane.place.dir().filter(|_| st.status_folder).map(|d| (d.to_path_buf(), std::fs::metadata(d).map(|m| std::os::unix::fs::MetadataExt::mtime(&m)).unwrap_or(0)));
+                match whole {
+                    Some((d, mtime)) => match self.sh.sizes.get(&d, mtime) {
+                        Some(total) => s.push_str(&format!("  ·  {}{}", if total.more || total.missed { "> " } else { "" }, size_of(total.bytes))),
+                        None => s.push_str("  ·  …"),
+                    },
+                    None if files > 0 => s.push_str(&format!("  ·  {}", size_of(pane.shown.iter().map(|&i| &pane.entries[i]).filter(|e| !e.is_dir).map(|e| e.size).sum()))),
+                    None => {}
+                }
+            }
             if hidden > 0 && pane.filter.is_empty() {
                 s.push_str(&format!("  ·  {}", trf("{} hidden", &[&hidden])));
             }
@@ -4780,6 +4797,14 @@ impl App {
                 self.sh.jobs_open = !self.sh.jobs_open;
             }
         } else {
+            // (in the Trash with something in it: emptying it is one click away, not only in the
+            // right-click menu (monolith #123))
+            if pane.place == Place::Trash && !pane.entries.is_empty() {
+                if ui.add(egui::Button::new(egui::RichText::new(tr("Empty the trash…")).size(12.0).color(t.error)).small()).clicked() {
+                    self.sh.act(Action::EmptyTrashAsk);
+                }
+                ui.add_space(8.0);
+            }
             ui.label(egui::RichText::new(free).size(12.0).color(t.dim));
             ui.add_space(8.0);
             ui.spacing_mut().slider_width = 84.0;
@@ -6081,6 +6106,21 @@ impl App {
                         }
                     });
                 }
+                Dialog::Closing => {
+                    ui.label(egui::RichText::new(tr("Something is still being done here")).size(15.0));
+                    ui.label(egui::RichText::new(tr("Closed now, it would stop part way.")).color(t.dim));
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Close when it's done")).clicked() || enter {
+                            answer = Some(Some(Conflict::KeepBoth));
+                        }
+                        if danger(ui, tr("Stop it and close")) {
+                            answer = Some(Some(Conflict::Replace));
+                        }
+                        if ui.button(tr("Cancel")).clicked() {
+                            answer = Some(None);
+                        }
+                    });
+                }
                 Dialog::ClearRecent => {
                     ui.label(egui::RichText::new(tr("Clear Recent?")).size(15.0));
                     ui.label(egui::RichText::new(tr("The list of what was opened lately is emptied (other apps share it). The files stay where they are.")).color(t.dim));
@@ -6180,16 +6220,21 @@ impl App {
                         }
                     }
                     ui.checkbox(&mut r.ext_too, tr("Change the endings too (.jpg, .txt…)"));
-                    let (new, said) = crate::rename::new_names_said(&rm.paths, &rm.names, &rm.rule);
-                    let problems = crate::rename::problems(&rm.paths, &new);
-                    let changed = rm.names.iter().zip(&new).filter(|(a, b)| a != b).count();
+                    let key = format!("{:?}", rm.rule);
+                    if rm.made.as_ref().is_none_or(|m| m.rule != key) {
+                        let (new, said) = crate::rename::new_names_said(&rm.paths, &rm.names, &rm.rule);
+                        let problems = crate::rename::problems(&rm.paths, &new);
+                        rm.made = Some(crate::app::RenameMade { rule: key, new, said, problems });
+                    }
+                    let crate::app::RenameMade { new, said, problems, .. } = rm.made.as_ref().unwrap();
+                    let changed = rm.names.iter().zip(new).filter(|(a, b)| a != b).count();
                     let bad = problems.iter().filter(|p| p.is_some()).count();
                     ui.add_space(2.0);
                     egui::Frame::new().fill(t.bg).corner_radius(round(&t, 40.0)).inner_margin(10).show(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(230.0).auto_shrink([false, true]).show(ui, |ui| {
                             // (two even columns: the name now, and the new one)
                             let col = ((ui.available_width() - 34.0) / 2.0).max(60.0);
-                            for (i, ((old, n), p)) in rm.names.iter().zip(&new).zip(&problems).enumerate() {
+                            for (i, ((old, n), p)) in rm.names.iter().zip(new).zip(problems).enumerate() {
                                 let (row, _) = ui.allocate_exact_size(vec2(col * 2.0 + 34.0, 22.0), Sense::hover());
                                 let cy = row.center().y;
                                 line(ui, pos2(row.left(), cy), old, 13.0, t.dim, col, Align2::LEFT_CENTER);
@@ -6836,6 +6881,8 @@ impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let t = std::time::Instant::now();
         self.0.frame(ui);
+        self.0.closing(ui.ctx());
+        crate::winsize::frame(ui.ctx(), self.0.pick.is_some());
         self.0.drag_out(ui.ctx());
         self.0.forward_copies(ui.ctx());
         fps::frame(t);

@@ -1,0 +1,25 @@
+#: sky #07061a #150f35
+#: +glow 0 870 900 120 #8f8fff 0.3
+#: +stars 130 0.6
+#: <circle cy="1730" r="880" fill="#0d0a26" stroke="#a7a7ff" stroke-opacity=".7" stroke-width="3"/>
+#: fan s all 44 0.5,0.66 -3.4216
+#: along _w all 2 -1.6,1.55 -0.7,1.2 0,0.78 0.32,0.4 0.585,0.06 0.8,0.32 0.97,0.62 0.98,0.84 0.7,0.9 0.3,0.91 0.07,0.91
+#: pics ship 24 64 64
+#: <g transform="rotate({0:345})"><path d="M26 0Q8-11-16-8V8Q8 11 26 0z" fill="#f4f2ff"/><path d="M-20-13h9v6h-9zM-20 7h9v6h-9z" fill="#7f3fbf"/></g>
+#: glow blaze 80 80 #ffe9c8 0.8
+#: glow warm 26 26 #ffd9a0 0.8
+#: glow cold 24 24 #8f8fff 0.8
+# A rocket leaves the planet and its trail opens into the sails
+fun Scene() { A.s = All("s"); A.ship = All("ship"); A.blaze = One("blaze"); A.warm = One("warm"); A.cold = One("cold"); }
+fun Act() {
+  q = Io(G(0, 0.8)); on = Cl((q - 0.37) / 0.63); a = 1 - G(0.76, 0.08);
+  if (E < 1) Upto(A.s, 0, 0, on, 1, 1.5);
+  for (j = 30; j > 0; j--) {
+    c = q - j * 0.012;
+    if (c > 0 && a > 0) { Way("_w", c); o = A.cold; if (j < 8) o = A.warm; At(o, VX, VY, 0.7 * (1 - j / 31) * a); } else At(NULL, 0, 0, 0);
+  }
+  Way("_w", q - 0.012); x = VX; y = VY; Way("_w", q);
+  if (q > 0.02 && q < 0.999) A.turn = Math.ATan2(VY - y, VX - x);
+  At(A.blaze, VX, VY, a); At(A.ship[Math.Int(Wrap(A.turn / 6.2832, 1) * 24 + 0.5) % 24], VX, VY, a);
+  Done(1, 0.7);
+}

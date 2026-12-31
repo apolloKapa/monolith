@@ -918,6 +918,12 @@ pub fn edge_line(p: &Painter, spec: &Spec) -> Option<(Color, f32)> {
     let has = match spec.style.as_str() { "modular" => false, "solid" => true, _ => picked };
     (has && w > 0.0 && c.alpha() > 0.003).then_some((c, w))
 }
+/// a glass bar's bright edge (Liquid glass), for what comes out of the bar to carry on round itself where
+/// the bar has no outline: the bar's glass is open there, and its edge stopped at both sides of a
+/// notification that had none. Light, not a colour: notify::draw_line lays it as the glass does (GLOW)
+pub fn glass_line(p: &Painter, spec: &Spec) -> Option<(Color, f32)> {
+    (crate::draw::look().liquid && spec.style != "modular" && bar_fill(&p.colors, spec).alpha() <= 0.995).then_some((Color::WHITE, crate::notify::GLOW_W))
+}
 /// a line `wpx` wide along the inside of whatever's drawn on the bar's surface so far (its
 /// background, any shape), as far as it goes: the edges marked `solid` (top, bottom, left, right)
 /// are the screen's own, the shape carries on past them, so no line runs along them. Worked out
@@ -1204,6 +1210,12 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
         "convert" => glyph(p, pm, "swap_horiz", false, text, Hit::Convert, hits),
         "download" => glyph(p, pm, "download", false, text, Hit::Download, hits),
         "shuffle" => glyph(p, pm, "shuffle", false, text, Hit::Shuffle, hits),
+        // (the bongo cat: taps along with your keys, cat.rs. In Settings' preview it sits still, a paw down)
+        "bongocat" => {
+            let w = crate::cat::module(p, pm, x, mid, s, mh, d.bar_id == usize::MAX);
+            hits.push((x / s, (x + w) / s, Hit::Cat));
+            w
+        }
         // (the system's logo: a click shows what this computer is (#98))
         "about" => {
             let w = 32.0 * s;
@@ -2140,10 +2152,10 @@ thread_local! { static OPENINGS: std::cell::RefCell<Vec<(f32, f32)>> = const { s
 /// where cards of its own glass hang from the bar drawn next (from and to in its picture, px)
 pub fn set_openings(o: Vec<(f32, f32)>) { OPENINGS.with(|c| *c.borrow_mut() = o); }
 
-/// the island's background: `wf` long from `x0`, `hf` tall, hanging from its edge of the canvas
+/// the island's background: `wf` long from `x0`, `hf` tall from `y0`, hanging from its edge of the canvas
 /// (its ears each end, inside `wf`). The bar's own, and the one it has while it grows or shrinks
 /// to a new length (main.rs, the bar's morph): the same picture, so nothing changes look on the way
-pub fn island_bg(pm: &mut PixmapMut, spec: &Spec, x0: f32, wf: f32, hf: f32, s: f32, fill: Color) {
+pub fn island_bg(pm: &mut PixmapMut, spec: &Spec, (x0, y0): (f32, f32), wf: f32, hf: f32, s: f32, fill: Color) {
     let (w, h) = (pm.width(), pm.height());
     let r = bar_round(hf / s) * s;
     // (whole pixels: the body's side and the ear beside it meet at one, with no seam between)
@@ -2159,19 +2171,20 @@ pub fn island_bg(pm: &mut PixmapMut, spec: &Spec, x0: f32, wf: f32, hf: f32, s: 
         // drawn after it were taken for another picture and came out flat)
         let was = crate::finish::glass_canvas_now();
         crate::finish::glass_canvas(w, h);
-        let gy = if spec.bottom { 0.0 } else { -2.0 * r };
+        let gy = if spec.bottom { y0 } else { y0 - 2.0 * r };
         let ears = (e >= 1.0).then_some(crate::finish::Ears { e, edge: if spec.bottom { hf } else { 2.0 * r }.round(), up: !spec.bottom });
         crate::draw::capped(r.max(0.0), || { crate::finish::glass_eared(pm, x0, gy, wf, hf + 2.0 * r, r, 1.0, None, ears); });
         let open = OPENINGS.with(|o| o.borrow().clone());
-        if !open.is_empty() { crate::finish::open_rim(pm, &open, (hf / 2.0).round(), if spec.bottom { 0.0 } else { hf }); }
+        if !open.is_empty() { crate::finish::open_rim(pm, &open, (y0 + hf / 2.0).round(), if spec.bottom { y0 } else { y0 + hf }); }
         crate::finish::glass_canvas_back(was);
     }
     // (its corners on the edge two radii past it: a smooth corner's curve runs on further than one
     // radius, and its end dipped into the top rows beside each ear, a sliver the outline then
     // went round, a little V each end)
-    if spec.bottom { rbox(pm, bx, 0.0, bw, hf + 2.0 * r, r, fill); } else { rbox(pm, bx, -2.0 * r, bw, hf + 2.0 * r, r, fill); }
-    ear_px(pm, x0, if spec.bottom { hf - e } else { 0.0 }, e.ceil(), false, !spec.bottom, fill);
-    ear_px(pm, x0 + wf - e.ceil(), if spec.bottom { hf - e } else { 0.0 }, e.ceil(), true, !spec.bottom, fill);
+    if spec.bottom { rbox(pm, bx, y0, bw, hf + 2.0 * r, r, fill); } else { rbox(pm, bx, y0 - 2.0 * r, bw, hf + 2.0 * r, r, fill); }
+    let ey = if spec.bottom { y0 + hf - e } else { y0 };
+    ear_px(pm, x0, ey, e.ceil(), false, !spec.bottom, fill);
+    ear_px(pm, x0 + wf - e.ceil(), ey, e.ceil(), true, !spec.bottom, fill);
 }
 
 /// the bar, with its background or (`bg` false) only what's on it: a style change crossfades
@@ -2211,7 +2224,7 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
             // (one shape, its edge's corners past the surface: drawn twice, a see-through fill darkened)
             // (Liquid glass: the same shape as glass bending the wallpaper, its ears frosted, the
             // fill a tint over it)
-            island_bg(&mut pm, spec, 0.0, wf, hf, s, fill);
+            island_bg(&mut pm, spec, (0.0, 0.0), wf, hf, s, fill);
         }
         "fill" if short(spec) => {
             let r = fill_r() * s;

@@ -705,7 +705,7 @@ mod tests {
     fn the_settings_icons_are_known() {
         assert!(super::ICONS.windows(2).all(|w| w[0].0 < w[1].0), "in order, for the search");
         let rows = crate::prefs_data::ROWS.iter().chain(crate::prefs::CUSTOM.iter());
-        let missing: Vec<&str> = rows.map(|r| r.icon).filter(|i| !i.is_empty() && super::ICONS.binary_search_by(|(k, _)| (*k).cmp(i)).is_err()).collect();
+        let missing: Vec<&str> = rows.map(|r| r.icon).filter(|i| !i.is_empty() && *i != crate::cat::MODULE && super::ICONS.binary_search_by(|(k, _)| (*k).cmp(i)).is_err()).collect();
         assert!(missing.is_empty(), "{missing:?}");
     }
 

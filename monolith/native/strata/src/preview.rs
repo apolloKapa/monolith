@@ -262,7 +262,12 @@ pub fn read(e: &Entry, hidden: bool, live: &dyn Fn() -> bool) -> Raw {
                 return Raw::Nothing(tr("Too big to show here: Enter opens it").into());
             }
             // (passed over while it was read: not decoded)
-            match read_while(path, 200 << 20, live).filter(|_| live()).and_then(|b| crate::thumbs::decode(&b)) {
+            // (a kind the readers here can't read: by a tool that can, #131)
+            let img = read_while(path, 200 << 20, live).filter(|_| live()).and_then(|b| crate::thumbs::decode(&b)).or_else(|| {
+                let tmp = tmp_png(path);
+                crate::thumbs::picture_tools(path, &tmp, None).into_iter().find_map(|mut c| if live() { frame_while(&mut c, &tmp, live) } else { None })
+            });
+            match img {
                 Some(img) => {
                     let natural = (img.width(), img.height());
                     let facts = vec![(tr("Size").into(), format!("{} × {}", img.width(), img.height()))];

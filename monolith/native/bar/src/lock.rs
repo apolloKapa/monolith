@@ -523,7 +523,7 @@ pub fn who(p: &mut Painter, pm: &mut PixmapMut, s: f32, v: &Who) -> Vec<(f32, f3
     if !v.checking { Painter::pill(pm, caret + if v.typed > 0 { 2.0 * s } else { 0.0 }, (mid - 10.0) * s, 1.5 * s, 20.0 * s, 0.0, text); }
     let hint_a = crate::typed::hint(crate::draw::mid("typed-lock", 0), v.typed == 0);
     if hint_a > 0.01 {
-        let hint = if !v.message.is_empty() { v.message.to_string() } else if v.checking { "Checking…".into() } else { format!("{}  ·  password", v.user) };
+        let hint = if !v.message.is_empty() { v.message.to_string() } else if v.checking { "Checking…".into() } else { crate::i18n::trf("{}  ·  password", &[&v.user]) };
         crate::stir::words(p, pm, "lhint", &hint, tx + 4.0, mid, 15.0, alpha(if v.message.is_empty() { sub } else { danger }, hint_a), 0, 0.0, false, s);
     }
     // the arrow

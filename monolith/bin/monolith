@@ -7,6 +7,7 @@
 #   monolith record-menu                      the capture overlay, set to video
 #   monolith wallpaper [next]                 the next wallpaper (the playlist's, else a random one)
 #   monolith wallpaper set <file>             that picture or video as the wallpaper
+#   monolith wallpaper logo                   wallpapers with your system's logo, made into your wallpapers folder
 #   monolith profile [name]                   switch to a saved profile (no name: list them)
 #   monolith capture-in <seconds> [screen]    the capture overlay after a countdown
 #   monolith edit-image <file>                a picture in the screenshot editor
@@ -39,6 +40,8 @@
 #   monolith rollback [--yes]                     the version from before the last update again (and back, the same way)
 #   monolith new wm                               Monolith on this PC's other desktops too (a menu; their shells removed or kept)
 #   monolith login-password off | on | status     the login screen (SDDM) lets you in with Enter alone, or asks for your password again
+#   monolith boot-animation [off]                put the boot animation picked in Settings in place (Plymouth; asks first), or take it out again
+#   monolith boot-animation disable|enable       Plymouth shows nothing when this computer starts, or does again (all of it stays in place)
 #   monolith login-theme                          Monolith's login screen theme for the SDDM you have (asks first; only the theme)
 #   monolith strata install | remove              Strata, the file manager: installed (folders open in it) or taken out
 #   monolith snapshot [take | back NAME | delete NAME]  the system as it is now, kept (Btrfs, ZFS)
@@ -84,7 +87,10 @@ proc_cmd() {
 }
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 niri_conf="${XDG_CONFIG_HOME:-$HOME/.config}/niri"
-shots="$HOME/Pictures/Screenshots"
+# (your Pictures folder as this system names it: "Imágenes" on a Spanish one)
+shots_dir() { local d; d=$(xdg-user-dir PICTURES 2>/dev/null); case "$d" in /*) [ "${d%/}" != "${HOME%/}" ] || d= ;; *) d= ;; esac; printf '%s/Screenshots' "${d:-$HOME/Pictures}"; }
+# (the wallpapers folder when none is set, as the picker finds it: wallpick.rs dir())
+walls_dir() { local d; d=$(shots_dir); d="${d%/Screenshots}/Wallpapers"; if [ ! -e "$d" ] && [ -d "$HOME/Pictures/Wallpapers" ]; then d="$HOME/Pictures/Wallpapers"; fi; printf '%s' "$d"; }
 
 # what Monolith builds into ~/.local/bin (wooz on Gentoo) found when the session's PATH lacks it
 # (niri started without systemd, from a bash whose .bashrc stops at its first line when not interactive)
@@ -429,6 +435,9 @@ rock_portals() {
         printf '%s\n' "# Made by Monolith: screen sharing on Bedrock (xdg-desktop-portal-wlr, Monolith's picker)." \
             "[preferred]" "default=gtk" "org.freedesktop.impl.portal.ScreenCast=wlr" "org.freedesktop.impl.portal.Screenshot=wlr" \
             "org.freedesktop.impl.portal.Secret=gnome-keyring" "org.freedesktop.impl.portal.Inhibit=none" > "$c/xdg-desktop-portal/bedrock-portals.conf"
+        # (Strata's file picker is on, on the desktops used before: here too, in the words Strata's switch takes back)
+        grep -qs '^org\.freedesktop\.impl\.portal\.FileChooser=strata' "$c"/xdg-desktop-portal/*portals.conf &&
+            printf '%s\n' "# added by Strata:" "org.freedesktop.impl.portal.FileChooser=strata;gtk;" >> "$c/xdg-desktop-portal/bedrock-portals.conf"
     fi
     # (apps' global shortcuts (#66): Bedrock answers for them itself. The portal finds it by
     # this file, and by a line in the one above: added to one Monolith made before, not to yours)
@@ -666,7 +675,7 @@ first_login() {
     on_hyprland || on_mango || on_drift || on_sway || on_umbriel || niri_first
     if [ ! -e "$state/wallpapers.seeded" ] && [ -d /etc/monolith/wallpapers ]; then
         dir=$("$(native_bin)" get wallpaper.dir 2>/dev/null | tr -d '"')
-        case "$dir" in /*) ;; *) dir="$HOME/Pictures/Wallpapers" ;; esac
+        case "$dir" in /*) ;; *) dir=$(walls_dir) ;; esac
         # (wallpapers.part: a copy that didn't finish, so the pictures there may be its own)
         if [ -e "$state/wallpapers.part" ] || [ -z "$(find "$dir" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \) 2>/dev/null | head -n 1)" ]; then
             touch "$state/wallpapers.part" 2>/dev/null
@@ -1209,7 +1218,7 @@ case "$1" in
         if native_up && [ $full = 1 ]; then exec "$(native_bin)" msg capture photo screen save; fi
         # --full alone (or the shell not running): the compositor's own, saved and copied
         if ! on_hyprland && ! on_mango && ! on_drift && ! on_sway && ! on_umbriel; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
-        mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
+        shots=$(shots_dir); mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
         # (a name not taken: two in the same second had the same one, #32)
         if [ -e "$f" ]; then i=2; while [ -e "${f%.png} ($i).png" ]; do i=$((i+1)); done; f="${f%.png} ($i).png"; fi
         if [ $full = 1 ]; then
@@ -1394,6 +1403,14 @@ sys.exit(0 if it and all("clicker toggle" in str(i.get("action", "")).replace(ch
             b="$(native_bin)" || { echo "monolith wallpaper set: Monolith's shell isn't installed" >&2; exit 1; }
             exec "$b" msg wallpaper set "$1"
         fi
+        # (your system's logo, in five looks, made into your wallpapers folder)
+        if [ "${2:-}" = logo ]; then
+            b="$(native_bin)" || { echo "monolith wallpaper logo: Monolith's shell isn't installed" >&2; exit 1; }
+            LC_ALL=C grep -qa 'logo-walls' "$b" || { echo "monolith wallpaper logo: this needs a newer Monolith (monolith update)" >&2; exit 1; }
+            dir=$("$b" get wallpaper.dir 2>/dev/null | tr -d '"')
+            case "$dir" in /*) ;; "~"*) dir="$HOME${dir#"~"}" ;; *) dir=$(walls_dir) ;; esac
+            exec "$b" logo-walls "$dir"
+        fi
         ipc wallpaper "${2:-next}" ${3:+"$3"} ;;
     profile) if [ -n "$2" ]; then ipc profile apply "$2"; else ipc profile list; fi ;;
     # (seconds as a number: "abc" failed its sleep and took the picture at once)
@@ -1560,10 +1577,18 @@ sys.exit(0 if it and all("clicker toggle" in str(i.get("action", "")).replace(ch
         for f in monolith-bar bedrock start-bedrock; do
             [ ! -f "$old/bin/$f" ] || { cp -p "$bins/$f" "$tmp/bin/$f" 2>/dev/null; cp -p "$old/bin/$f" "$bins/.$f.next" || { rm -f "$bins"/.*.next; rm -rf "$tmp"; echo "It couldn't be copied (a full disk?). Nothing was changed." >&2; exit 1; }; }
         done
-        cp -p "$old/next.json" "$tmp/next.json" 2>/dev/null
-        # (what other parts keep in there, the shells Monolith replaced, stays where it is)
-        [ -d "$home_now/replaced" ] && mv "$home_now/replaced" "$old/share/replaced"
+        cp -p "$HOME/.config/monolith/next.json" "$tmp/next.json" 2>/dev/null
         mv "$home_now" "$tmp/share" && mv "$old/share" "$home_now" || { [ -d "$home_now" ] || mv "$tmp/share" "$home_now"; rm -f "$bins"/.*.next; echo "It couldn't be swapped. Nothing was changed." >&2; exit 1; }
+        # (what other parts keep in there, the shells Monolith replaced, stays where it is)
+        [ -d "$tmp/share/replaced" ] && [ ! -e "$home_now/replaced" ] && mv "$tmp/share/replaced" "$home_now/replaced"
+        # (the record of what's installed: with the newer one's in it, the look for updates said "up to
+        # date". One kept before the record was kept too: no commit known, so the newest is offered)
+        rec="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/version"
+        [ -f "$rec" ] && cp -p "$rec" "$tmp/version" 2>/dev/null
+        if [ -s "$old/version" ]; then cp -p "$old/version" "$rec"
+        elif [ -f "$rec" ]; then sed -e "s/^MONOLITH_VERSION=.*/MONOLITH_VERSION=\"$to\"/" -e 's/^MONOLITH_COMMIT=.*/MONOLITH_COMMIT=""/' "$rec" > "$rec.new" && mv -f "$rec.new" "$rec"; fi
+        # (a newer version may have written your settings its own way: the ones from then are still here)
+        kept_settings=""; [ -f "$old/next.json" ] && ! cmp -s "$old/next.json" "$HOME/.config/monolith/next.json" && cp -p "$old/next.json" "$tmp/next-$to.json" && kept_settings="$old/next-$to.json"
         for f in monolith-bar bedrock start-bedrock; do [ ! -f "$bins/.$f.next" ] || mv -f "$bins/.$f.next" "$bins/$f"; done
         rm -rf "$old" && mv "$tmp" "$old"
         # (8.1.3 and older don't know this command, and nothing led forward again (#115): it's given to
@@ -1575,6 +1600,7 @@ sys.exit(0 if it and all("clicker toggle" in str(i.get("action", "")).replace(ch
         fi
         printf '%s\n' "$to" > "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/rolled-back"
         echo "Monolith $to is back."
+        [ -z "$kept_settings" ] || echo "Your settings are the ones you have now. Those from when $to was replaced: $kept_settings"
         if running; then exec "$home_now/bin/monolith" restart; fi ;;
     # another desktop in this one's place (the shell asks, closes your windows, opens them again there)
     switch)
@@ -1613,6 +1639,15 @@ sys.exit(0 if it and all("clicker toggle" in str(i.get("action", "")).replace(ch
         if packaged; then echo "Monolith is part of this system's configuration here (NixOS): its login screen is programs.monolith.loginScreen there."; exit 0; fi
         script="$1.sh"; shift
         for i in "$HOME/.local/share/monolith/install/$script" "$here/../install/$script" "$here/../../install/$script"; do
+            [ -f "$i" ] && exec bash "$i" "$@"
+        done
+        echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1
+        ;;
+    # the boot animation picked in Settings, put in place (Plymouth); off: out again
+    # (install/boot-theme.sh says what it does, asks, then your password)
+    boot-animation|boot-theme)
+        shift
+        for i in "$HOME/.local/share/monolith/install/boot-theme.sh" "$here/../install/boot-theme.sh" "$here/../../install/boot-theme.sh"; do
             [ -f "$i" ] && exec bash "$i" "$@"
         done
         echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1

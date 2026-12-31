@@ -46,8 +46,9 @@ pub struct Ipc {
     pub frames: Frames,
 }
 
-/// the most keys one may ask to be told of: some to show on the screen, never the whole keyboard
-const MAX_KEYS: usize = 32;
+/// the most keys one may ask to be told of: the ones shown on the screen. (32 till 8.3.0: a whole
+/// keyboard is shown too now, the bongo cat's, which is off until it's switched on)
+const MAX_KEYS: usize = 96;
 
 /// the pictures the window in use drew lately: which of its surfaces, when
 #[derive(Debug, Default)]
@@ -520,6 +521,11 @@ fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, S
         #[cfg(feature = "memprof")]
         "mem-prof" => Ok(Value::String(crate::memprof::dump("bedrock"))),
         "mem-rest" => Ok(json!({ "given_back": crate::mem::rest() })),
+        // (code read once let go of now, as at a quiet turn: on its own thread; `mem` says how much)
+        "code-rest" => {
+            crate::mem::code_rest_aside();
+            Ok(json!({ "started": true }))
+        }
         // (the pointer's picture now: a shape's name, "surface" for an app's own, "hidden")
         "cursor" => Ok(json!({ "cursor": match &state.cursor_status {
             smithay::input::pointer::CursorImageStatus::Named(i) => i.name(),

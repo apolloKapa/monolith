@@ -169,7 +169,8 @@ portage_write_conf() {
 
 portage_enable_repo() {
     local repo="$1" url="$2"
-    [ -d "/var/db/repos/$repo" ] && return 0
+    # (its folder is made before it's downloaded, and stays, empty, when that fails: looked for in it)
+    [ -e "/var/db/repos/$repo/profiles/repo_name" ] && return 0
     echo -e "\n\e[36m[ INFO ]\e[0m Adding the ::$repo overlay"
     sudo eselect repository enable "$repo" 2>/dev/null \
         || sudo eselect repository add "$repo" git "$url"

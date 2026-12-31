@@ -1,0 +1,22 @@
+#: sky #03101c #072840
+#: glow _far 640 560 #15a6f0 0.4
+#: stand far _far 0 520
+#: pic sun 440 440
+#: <defs><radialGradient id="g"><stop offset="0" stop-color="#f2fbff"/><stop offset=".42" stop-color="#f2fbff"/><stop offset=".46" stop-color="#d5f1ff" stop-opacity=".62"/><stop offset=".7" stop-color="#7fcdf5" stop-opacity=".2"/><stop offset="1" stop-color="#15a6f0" stop-opacity="0"/></radialGradient></defs><circle r="220" fill="url(#g)"/>
+#: pic _ray 1600 436
+#: <defs><linearGradient id="a" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#7fd2fa" stop-opacity="0"/><stop offset=".5" stop-color="#7fd2fa" stop-opacity=".5"/><stop offset="1" stop-color="#7fd2fa" stop-opacity="0"/></linearGradient></defs><path fill="url(#a)" d="M-800-208L0-88 800-208V-68L0-68-800-68zM-800 68L0 68 800 68V208L0 88-800 208z"/>
+#: stand ray _ray 0 400 900 far
+#: apart a
+# Morning behind the blinds: light breaks through the gaps as the slats slide shut
+fun Scene() { A.far = Stand("far"); A.sun = One("sun"); A.ray = Stand("ray"); A.a = All("a"); A.o[0] = A.a[3]; A.o[1] = A.a[1]; A.o[2] = A.a[0]; A.o[3] = A.a[2]; if (A.a[3].y > A.a[2].y) { A.o[0] = A.a[2]; A.o[3] = A.a[3]; } }
+fun Act() {
+  y = Mix(770, 400, Io(P));
+  Glow(A.far, Io(I / 0.4)); Glow(A.ray, G(0.2, 0.2) * (1 - Cl(E * 3)));
+  At(A.sun, 0, y, Step(1 - Io(E * 1.5)));
+  if (E < 1) for (i = 0; i < 4; i++) {
+    q = 1 - Out5(G(0.06 + i * 0.17, 0.4)); d = 1000; if (i % 2 == 0) d = 0 - 1000;
+    for (j = 3; j > 0; j--) Show(A.o[i], d * q * (1 + j * 0.13), 0, 0.14 * Cl(q * 20) * (q < 1));
+    Show(A.o[i], d * q, 0, q < 1);
+  }
+  Done(0.9, 0.5);
+}

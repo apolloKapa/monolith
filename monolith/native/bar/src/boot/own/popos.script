@@ -1,0 +1,27 @@
+#: sky #0a2329 #123840
+#: pics blue 4 92 92
+#: <circle r="{10:42}" fill="none" stroke="#48b9c7" stroke-width="2" opacity=".6"/><circle cx="-{3.5:15}" cy="-{3.5:15}" r="{1.6:6.7}" fill="#fff" opacity=".5"/>
+#: pics gold 4 92 92
+#: <circle r="{10:42}" fill="none" stroke="#faa41a" stroke-width="2" opacity=".6"/><circle cx="-{3.5:15}" cy="-{3.5:15}" r="{1.6:6.7}" fill="#fff" opacity=".5"/>
+#: pic bub 440 440
+#: <defs><radialGradient id="g" cx=".5" cy=".5" r=".5" fx=".36" fy=".33"><stop offset="0" stop-color="#bef4fa" stop-opacity=".5"/><stop offset=".6" stop-color="#48b9c7" stop-opacity=".28"/><stop offset="1" stop-color="#96ebf5" stop-opacity=".75"/></radialGradient></defs><circle r="215" fill="url(#g)"/><circle cx="-21" cy="-21" r="155" fill="none" stroke="#fff" stroke-width="5" opacity=".13"/><circle cx="-90" cy="-103" r="26" fill="#fff" opacity=".8"/>
+#: pics burst 4 900 900
+#: <g transform="scale({0.55:1})"><path fill="#faa41a" opacity=".75" d="M101 -9L446 60 101 25zM80 60L330 300 58 84zM18 98L116 430-10 101zM-60 80L-260 350-80 62zM-96 26L-440 90-100-8zM-86-50L-340-290-66-76zM-26-96L-110-430 8-100zM50-86L270-340 76-66z"/><path fill="#48b9c7" opacity=".45" d="M100 22L330 170 86 50zM42 90L200 390 18 98zM-24 96L-120 390-48 88zM-86 52L-330 160-98 22zM-98-20L-330-120-86-52zM-46-88L-160-350-20-98zM16-98L130-390 42-90zM86-50L320-150 98-20z"/></g>
+#: dots bit #ffffff 3 6
+#: dots bitb #faa41a 4 8
+# A bubble wobbles, swells and pops. The logo jumps out with a comic-book burst
+fun Scene() { A.blue = All("blue"); A.gold = All("gold"); A.bub = One("bub"); A.burst = All("burst"); A.bit = All("bit"); A.bitb = All("bitb"); }
+fun Act() {
+  for (i = 0; i < 26; i++) if (!Rests(i)) {
+    c = Wrap(R[i] + T * (0.1 + 0.1 * R[i + 3]), 1); z = (c - 0.6 - 0.35 * R[i + 1]) / 0.05; o = A.blue; if (i % 3 == 0) o = A.gold;
+    s = Math.Int(R[i + 5] * 4); if (z > 0 && s < 3) s++;
+    At(o[s], (R[i + 8] - 0.5) * WIDE + Math.Sin(T * 1.4 + i) * 18, 950 - c * 1000, 1 - Cl(z));
+  }
+  pop = (P - 0.72) / 0.28; g = G(0, 0.72); s = (40 + 170 * Io(g)) / 215; w = 0.07 * Math.Sin(T * 11) * (1 - g * 0.3) + 0.03 * Math.Sin(T * 27) * g;
+  Turn(A.bub, 0, 0, pop <= 0, s * (1 + w), s * (1 - w), 0, 0.5, 0.5);
+  At(Frame(A.burst, Out3(pop) * 1.05), 0, 400, (pop > 0) * Step(1 - E * 0.55));
+  for (i = 0; i < 22; i++) { a = R[i] * 6.283; d = 170 + Out3(pop) * (240 + 280 * R[i + 3]); o = A.bit; if (i % 2) o = A.bitb; At(o[Math.Int(i / 2) % 2], Math.Cos(a) * d, 400 + Math.Sin(a) * d + pop * pop * 120, (1 - pop) * (pop > 0 && pop < 1)); }
+  s = Math.Max(0.2, Spring(pop)); Turn(A.all, 0, 0, pop > 0, s, s, 0, 0.5, 0.5);
+  f = Math.Sin(Cl(E * 1.2) * Math.Pi);
+  Show(A.halo, 0, 0, Math.Max(f * 0.95, Io((E - 0.4) * 2) * (0.5 + 0.14 * Math.Sin(T * 2.2)))); Show(A.white, 0, 0, f * 0.7);
+}

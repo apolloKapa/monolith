@@ -1314,7 +1314,7 @@ pub(super) fn filters(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut S
             let tid = mid("typed-wallpapers", 0);
             let ha = if g.typing { crate::typed::hint(tid, text.is_empty()) } else { text.is_empty() as u8 as f32 };
             let shown = crate::typed::fit_end(p, &text, 12.0 * s, room * s).into_owned();
-            let end = if g.typing && a > 0.98 { p.typed(pm, tid, &shown, tx * s, my * s, 12.0 * s, t.text, 0) } else { p.text_k(pm, &shown, tx * s, my * s, 12.0 * s, fade(t.text, a), 0) };
+            let end = if g.typing && a > 0.98 { p.typed_in(pm, tid, &text, tx * s, my * s, 12.0 * s, room * s, t.text, 0, false) } else { p.text_k(pm, &shown, tx * s, my * s, 12.0 * s, fade(t.text, a), 0) };
             if ha > 0.01 { let hint = p.fit("Search by name", 12.0 * s, 0, room * s); p.text_k(pm, &hint, (tx + 4.0) * s, my * s, 12.0 * s, crate::typed::faded(t.sub, ha * a), 0); }
             if g.typing { Painter::pill_plain(pm, end + s * (1.0 - ha), (my - 8.0) * s, (1.5 * s).max(1.0), 16.0 * s, 0.0, fade(t.accent, a)); }
             if g.typing && crate::typed::moving() { mo.moving = true; }

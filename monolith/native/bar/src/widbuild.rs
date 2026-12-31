@@ -101,7 +101,7 @@ impl Edit {
         if let Some((_, o)) = self.piece() { return Some(wcustom::options(&o)); }
         let it = self.items.get(i)?;
         let mut v = wspec::options_for(wcustom::KIND, it["face"].as_str().unwrap_or(""), &it["opts"]);
-        v.retain(|o| !matches!(o.ctl, Ctl::Go(_)) && o.key != "blurStrength" && o.key != "rotation");
+        v.retain(|o| !matches!(o.ctl, Ctl::Go(_)) && o.key != "blurStrength" && !matches!(o.key.as_str(), "rotation" | "tiltX" | "tiltY"));
         let l = wspec::lim_of(wcustom::KIND, "");
         let at = v.iter().position(|o| o.key == "name").map_or(1, |k| k + 1).min(v.len());
         v.splice(at..at, [wspec::sl("@w", "Width", 320.0, l[0] as f64, l[2] as f64, 10.0), wspec::sl("@h", "Height", 150.0, l[1] as f64, l[3] as f64, 10.0)]);
@@ -171,7 +171,7 @@ impl Edit {
     /// what the bench does with a press; false: not its own
     pub(super) fn build_press(&mut self, hit: Option<Hit>, zone: Option<Zone>, screen: &str, x: f32, y: f32, double: bool) -> bool {
         match hit {
-            Some(Hit::Go(_)) => { if let Some(i) = self.selected { self.build_open(i); } return true; }
+            Some(Hit::Go(k)) => { if let Some(i) = self.selected { if self.options(i).get(k).is_some_and(|o| o.key == "flat") { self.flatten(i); } else { self.build_open(i); } } return true; }
             Some(Hit::Build(i)) => { self.build_open(i); return true; }
             _ => {}
         }

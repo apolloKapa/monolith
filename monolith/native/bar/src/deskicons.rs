@@ -64,9 +64,37 @@ pub fn folder() -> PathBuf {
     let conf = std::env::var("XDG_CONFIG_HOME").ok().filter(|x| !x.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".config"));
     std::fs::read_to_string(conf.join("user-dirs.dirs")).ok().and_then(|t| folder_from(&t, &home().to_string_lossy())).unwrap_or_else(|| home().join("Desktop"))
 }
-fn folder_from(dirs: &str, home: &str) -> Option<PathBuf> {
-    let l = dirs.lines().map(str::trim).find(|l| l.starts_with("XDG_DESKTOP_DIR="))?;
-    let v = l["XDG_DESKTOP_DIR=".len()..].trim().trim_matches('"');
+fn folder_from(dirs: &str, home: &str) -> Option<PathBuf> { dir_from(dirs, "DESKTOP", home) }
+/// one of your own folders as this system names it ("Imágenes", "Vídeos"): `which` is PICTURES,
+/// VIDEOS…, `english` its name where nothing says (monolith #123: screenshots made a "Pictures"
+/// beside the Spanish "Imágenes")
+pub fn user_dir(which: &str, english: &str) -> PathBuf {
+    let conf = std::env::var("XDG_CONFIG_HOME").ok().filter(|x| !x.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".config"));
+    std::fs::read_to_string(conf.join("user-dirs.dirs")).ok().and_then(|t| dir_from(&t, which, &home().to_string_lossy())).unwrap_or_else(|| home().join(english))
+}
+/// Monolith's own folder `sub` in one of those. What was kept under the English name before (Clips
+/// with its favourites, Wallpapers) stays where it is while there's none under this system's own
+pub fn own_dir(which: &str, english: &str, sub: &str) -> PathBuf { own_of(user_dir(which, english).join(sub), home().join(english).join(sub)) }
+fn own_of(now: PathBuf, before: PathBuf) -> PathBuf { if now != before && !now.exists() && before.is_dir() { before } else { now } }
+/// "~/Pictures/Screenshots" as it is here: "~/Imágenes/Screenshots" (what a setting's empty field shows)
+pub fn tilde_here(text: &str) -> String {
+    let h = home();
+    for (which, english, sub) in [("PICTURES", "Pictures", "Wallpapers"), ("VIDEOS", "Videos", "Clips")] {
+        if text != format!("~/{english}/{sub}") { continue; }
+        let d = own_dir(which, english, sub);
+        return match d.strip_prefix(&h) { Ok(r) => format!("~/{}", r.to_string_lossy()), Err(_) => d.to_string_lossy().to_string() };
+    }
+    for (which, english) in [("PICTURES", "Pictures"), ("VIDEOS", "Videos")] {
+        let Some(rest) = text.strip_prefix("~/").and_then(|r| r.strip_prefix(english)).filter(|r| r.is_empty() || r.starts_with('/')) else { continue };
+        let d = user_dir(which, english);
+        return match d.strip_prefix(&h) { Ok(r) => format!("~/{}{rest}", r.to_string_lossy()), Err(_) => format!("{}{rest}", d.to_string_lossy()) };
+    }
+    text.to_string()
+}
+fn dir_from(dirs: &str, which: &str, home: &str) -> Option<PathBuf> {
+    let key = format!("XDG_{which}_DIR=");
+    let l = dirs.lines().map(str::trim).find(|l| l.starts_with(&key))?;
+    let v = l[key.len()..].trim().trim_matches('"');
     let p = if let Some(rest) = v.strip_prefix("$HOME") { format!("{home}{rest}") } else { v.to_string() };
     // (set to the home folder itself: "no Desktop folder", as xdg-user-dirs writes it)
     (p.starts_with('/') && p.trim_end_matches('/') != home.trim_end_matches('/')).then(|| PathBuf::from(p))
@@ -550,6 +578,18 @@ pub fn watch() {
 
 #[cfg(test)]
 mod tests {
+    /// Clips and Wallpapers kept under the English name stay in use till there are some under this system's
+    #[test]
+    fn folders_from_before_are_found() {
+        let d = std::env::temp_dir().join(format!("monolith-owndir-{}", std::process::id()));
+        let (now, before) = (d.join("Vídeos/Clips"), d.join("Videos/Clips"));
+        assert_eq!(super::own_of(now.clone(), before.clone()), now);
+        std::fs::create_dir_all(&before).unwrap();
+        assert_eq!(super::own_of(now.clone(), before.clone()), before);
+        std::fs::create_dir_all(&now).unwrap();
+        assert_eq!(super::own_of(now.clone(), before), now);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     use super::*;
 
     fn item(key: &str, kind: Kind) -> Item { Item { key: key.into(), path: PathBuf::from(key), label: key.into(), kind, icon: String::new(), cell: (0, 0) } }
@@ -640,6 +680,11 @@ mod tests {
         // (set to the home folder: no Desktop folder wanted; ours stays ~/Desktop, not all of home)
         assert_eq!(folder_from("XDG_DESKTOP_DIR=\"$HOME/\"", "/home/x"), None);
         assert_eq!(folder_from("XDG_MUSIC_DIR=\"$HOME/Music\"", "/home/x"), None);
+        // (the other folders, #123)
+        let es = "XDG_DESKTOP_DIR=\"$HOME/Escritorio\"\nXDG_PICTURES_DIR=\"$HOME/Imágenes\"\nXDG_VIDEOS_DIR=\"$HOME/\"";
+        assert_eq!(dir_from(es, "PICTURES", "/home/x"), Some(PathBuf::from("/home/x/Imágenes")));
+        assert_eq!(dir_from(es, "VIDEOS", "/home/x"), None);
+        assert_eq!(dir_from(es, "MUSIC", "/home/x"), None);
     }
 
     /// a file's type from its name: the longest ending known wins; its icon's names in order

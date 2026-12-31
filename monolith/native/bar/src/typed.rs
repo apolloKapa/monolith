@@ -54,8 +54,43 @@ thread_local! {
     static CUR: RefCell<Option<Cur>> = const { RefCell::new(None) };
     /// where each field's letters end as last drawn (canvas pixels from its start; by its text as
     /// shown, and where it starts): a click is put between the nearest two
-    static GEO: RefCell<Vec<(String, f32, f32, f32, Vec<f32>)>> = const { RefCell::new(Vec::new()) };
+    static GEO: RefCell<Vec<Geo>> = const { RefCell::new(Vec::new()) };
+    /// where a longer text is in its field (`typed_in`): the first letter that shows
+    static LAID: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
+    static FROM: RefCell<HashMap<u64, usize>> = RefCell::new(HashMap::new());
+    /// the last press in a field: which, when, where, how many there one after the other
+    static PRESSED: RefCell<Option<(String, Instant, f32, u8)>> = const { RefCell::new(None) };
 }
+/// a field as drawn: its text, where that starts (`x` and its middle line), its letters' size and
+/// where each ends; the field's own two ends where they're known
+#[derive(Clone)]
+struct Geo { text: String, x: f32, mid: f32, px: f32, ends: Vec<f32>, room: Option<(f32, f32)> }
+fn seen(mut f: Geo) {
+    let (dx, dy) = LAID.get();
+    f.x += dx; f.mid += dy; if let Some(r) = &mut f.room { r.0 += dx; r.1 += dx; }
+    GEO.with(|g| { let mut g = g.borrow_mut(); g.retain(|o| o.text != f.text); if g.len() > 16 { g.remove(0); } g.push(f); });
+}
+/// a field drawn by `f` in a picture of its own that's laid at `dx`, `dy` on the window (or on
+/// another such picture)
+pub fn laid_at<R>(dx: f32, dy: f32, f: impl FnOnce() -> R) -> R { let was = LAID.get(); LAID.set((was.0 + dx, was.1 + dy)); let r = f(); LAID.set(was); r }
+/// the field drawn last is somewhere else on its window (drawn in a picture of its own that's laid there)
+pub fn moved_by(dx: f32, dy: f32) { GEO.with(|g| if let Some(f) = g.borrow_mut().last_mut() { f.x += dx; f.mid += dy; if let Some(r) = &mut f.room { r.0 += dx; r.1 += dx; } }); }
+/// the caret of a field put at a letter, what's from there to `anchor` selected
+pub fn put(shown: &str, caret: usize, anchor: usize) { set_cur(shown.to_string(), caret, anchor); }
+/// the selection's other end (the caret's place when nothing is)
+pub fn anchor(shown: &str) -> usize { cur_for(shown).1 }
+/// where the caret and the selection are, for a picture that's kept till they change
+pub fn stamp(shown: &str) -> (usize, usize) { cur_for(shown) }
+/// only the letters a field takes: the others taken out again (a number's field, pasted into)
+pub fn only(text: &mut String, ok: impl Fn(char) -> bool) {
+    if text.chars().all(&ok) { return; }
+    let at = caret(text);
+    let at = text.chars().take(at).filter(|c| ok(*c)).count();
+    text.retain(&ok);
+    set_cur(text.clone(), at, at);
+}
+/// `t` typed where the caret is (a button that types)
+pub fn insert(text: &mut String, t: &str, max: usize) -> Edit { edit(text, smithay_client_toolkit::seat::keyboard::Keysym::NoSymbol, Some(t), false, false, None, max) }
 /// a field's caret and the selection's other end (letters), its text `shown`
 fn cur_for(shown: &str) -> (usize, usize) {
     let n = shown.chars().count();
@@ -69,17 +104,49 @@ pub fn selection(shown: &str) -> Option<(usize, usize)> { let (c, a) = cur_for(s
 /// a press at `x`, `y` (canvas pixels) on a field drawn there with text in it: its caret put
 /// there (Shift: selecting to there); the field's text, to drag the selection on with
 pub fn press_at(x: f32, y: f32, extend: bool) -> Option<String> {
-    let shown = GEO.with(|g| g.borrow().iter().rev().find(|f| {
-        let (x0, mid, px, end) = (f.1, f.2, f.3, f.4.last().copied().unwrap_or(0.0));
-        !f.0.is_empty() && (y - mid).abs() < px * 0.9 && x >= x0 - px && x <= x0 + end + px * 3.0
-    }).map(|f| f.0.clone()))?;
-    click(&shown, x, extend).then_some(shown)
+    let (shown, px) = GEO.with(|g| g.borrow().iter().rev().find(|f| {
+        let end = f.ends.last().copied().unwrap_or(0.0);
+        !f.text.is_empty() && match f.room {
+            Some((a, b)) => (y - f.mid).abs() < f.px * 1.35 && x >= a - f.px && x <= b + f.px * 0.5,
+            None => (y - f.mid).abs() < f.px * 0.9 && x >= f.x - f.px && x <= f.x + end + f.px * 3.0,
+        }
+    }).map(|f| (f.text.clone(), f.px)))?;
+    // (twice in the same place: the word there; three times: all of it)
+    let times = presses(&shown, x, px * 0.6, extend);
+    if !click(&shown, x, extend) { return None; }
+    if times == 3 { select_all(&shown); }
+    if times == 2 { let (a, b) = word_at(&shown, caret(&shown)); set_cur(shown.clone(), b, a); }
+    Some(shown)
+}
+/// how many presses one after the other in this text at this place, this one with them (1 to 3)
+pub fn presses(shown: &str, x: f32, near: f32, extend: bool) -> u8 {
+    let n = PRESSED.with(|p| p.borrow().as_ref().filter(|p| !extend && p.0 == shown && p.1.elapsed() < Duration::from_millis(400) && (p.2 - x).abs() < near).map_or(1, |p| p.3 % 3 + 1));
+    PRESSED.with(|p| *p.borrow_mut() = Some((shown.to_string(), Instant::now(), x, n)));
+    n
+}
+/// the word a caret at `i` is in or beside (letters from, to); between two words, the space there
+pub fn word_at(t: &str, i: usize) -> (usize, usize) {
+    let c: Vec<char> = t.chars().collect();
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    if c.is_empty() { return (0, 0); }
+    let i = if i < c.len() && (part(c[i]) || i == 0 || !part(c[i - 1])) { i } else { i - 1 };
+    let same = |o: char| part(o) == part(c[i]) && o.is_whitespace() == c[i].is_whitespace();
+    let a = c[..i].iter().rposition(|o| !same(*o)).map_or(0, |p| p + 1);
+    let b = c[i..].iter().position(|o| !same(*o)).map_or(c.len(), |p| i + p);
+    (a, b)
+}
+/// a field pressed and the pointer moved to `x`: selecting to there, once it has really moved (a
+/// hand that isn't quite still took a letter or two, and a word picked with two presses was cut)
+pub fn drag(shown: &str, x: f32) -> bool {
+    if PRESSED.with(|p| p.borrow().as_ref().is_some_and(|p| p.0 == shown && (p.2 - x).abs() < 4.0)) { return false; }
+    PRESSED.with(|p| if let Some(p) = p.borrow_mut().as_mut() { p.2 = f32::MIN; });
+    click(shown, x, true)
 }
 /// a click in a field showing `shown` at `x` (canvas pixels): the caret there; with `extend` (Shift
 /// held, or dragged) the selection runs from where it was to there. False: no such field drawn
 pub fn click(shown: &str, x: f32, extend: bool) -> bool {
-    let Some(at) = GEO.with(|g| g.borrow().iter().find(|f| f.0 == shown).map(|f| {
-        let (x0, ends) = (f.1, &f.4);
+    let Some(at) = GEO.with(|g| g.borrow().iter().find(|f| f.text == shown).map(|f| {
+        let (x0, ends) = (f.x, &f.ends);
         let mut best = (0usize, (x - x0).abs());
         for (i, e) in ends.iter().enumerate() { let d = (x - (x0 + e)).abs(); if d < best.1 { best = (i + 1, d); } }
         best.0
@@ -174,8 +241,9 @@ pub fn edit(text: &mut String, sym: smithay_client_toolkit::seat::keyboard::Keys
     let (a, b) = (caret.min(anchor), caret.max(anchor));
     let sel = a != b;
     // (a word's start before `i`, its end after it)
-    let word_left = |c: &[char], i: usize| { let mut j = i; while j > 0 && c[j - 1].is_whitespace() { j -= 1; } while j > 0 && !c[j - 1].is_whitespace() { j -= 1; } j };
-    let word_right = |c: &[char], i: usize| { let mut j = i; while j < c.len() && c[j].is_whitespace() { j += 1; } while j < c.len() && !c[j].is_whitespace() { j += 1; } j };
+    // (a password's words aren't told apart: all of it on that side)
+    let word_left = |c: &[char], i: usize| { if secret.is_some() { return 0; } let mut j = i; while j > 0 && c[j - 1].is_whitespace() { j -= 1; } while j > 0 && !c[j - 1].is_whitespace() { j -= 1; } j };
+    let word_right = |c: &[char], i: usize| { if secret.is_some() { return c.len(); } let mut j = i; while j < c.len() && c[j].is_whitespace() { j += 1; } while j < c.len() && !c[j].is_whitespace() { j += 1; } j };
     let sym = if ctrl { latin(sym) } else { sym };
     let out = match sym {
         // (a paste read (paste_ask) put in now)
@@ -246,7 +314,7 @@ pub fn edit(text: &mut String, sym: smithay_client_toolkit::seat::keyboard::Keys
 
 /// while it's held the fields drawn are strangers to the ones on screen: a picture of a menu made
 /// for a preview showed what was last typed in the real one fading out, and moved its letters on
-pub struct Aside(HashMap<u64, Field>, Vec<(String, f32, f32, f32, Vec<f32>)>, Option<Instant>);
+pub struct Aside(HashMap<u64, Field>, Vec<Geo>, Option<Instant>);
 pub fn aside() -> Aside { Aside(FIELDS.with(|f| f.take()), GEO.with(|g| g.take()), BUSY.with(|b| b.take())) }
 impl Drop for Aside {
     fn drop(&mut self) {
@@ -287,6 +355,12 @@ pub fn hint(id: u64, empty: bool) -> f32 {
     }))
 }
 
+/// what's selected from `x0` to `x1`: a highlight behind it
+pub fn marked(pm: &mut PixmapMut, x0: f32, x1: f32, mid: f32, px: f32, col: Color) {
+    let hl = Color::from_rgba(col.red(), col.green(), col.blue(), 0.22 * col.alpha()).unwrap_or(col);
+    Painter::pill_plain(pm, x0 - px * 0.1, mid - px * 0.72, x1 - x0 + px * 0.2, px * 1.44, px * 0.2, hl);
+}
+
 /// what changed between two texts: how many letters at the start stayed
 fn kept(old: &[(char, Instant)], new: &[char]) -> usize { old.iter().zip(new).take_while(|(a, b)| a.0 == **b).count() }
 
@@ -298,7 +372,60 @@ impl Painter {
         let mut sum = 0.0;
         let mut ends: Vec<f32> = s.chars().map(|c| { sum += self.advance(c, px, k); sum }).collect();
         if sum > 0.0 { let fix = width / sum; for e in &mut ends { *e *= fix; } }
-        GEO.with(|g| { let mut g = g.borrow_mut(); g.retain(|f| f.0 != s); if g.len() > 16 { g.remove(0); } g.push((s.to_string(), x, mid, px, ends)); });
+        seen(Geo { text: s.to_string(), x, mid, px, ends, room: None });
+    }
+    /// the text of the field `id` in the `room` it has: all of it as `typed` has it, or, longer than
+    /// that, the part of it round the caret ("…" where it goes on), with what's selected, copied
+    /// and clicked the same. (Such a text was shown as its end, another text altogether: nothing
+    /// in it could be selected or clicked, and the caret stood at its end wherever it was.)
+    /// `still`: its letters don't move (a field in a picture that's kept). Where the caret is
+    #[allow(clippy::too_many_arguments)]
+    pub fn typed_in(&mut self, pm: &mut PixmapMut, id: u64, s: &str, x: f32, mid: f32, px: f32, room: f32, col: Color, k: u8, still: bool) -> f32 {
+        // (what's typed is nobody's word to translate)
+        crate::i18n::as_it_is(|| self.typed_part(pm, id, s, x, mid, px, room, col, k, still))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn typed_part(&mut self, pm: &mut PixmapMut, id: u64, s: &str, x: f32, mid: f32, px: f32, room: f32, col: Color, k: u8, still: bool) -> f32 {
+        let width = self.width_k(s, px, k);
+        if width <= room {
+            FROM.with(|f| f.borrow_mut().remove(&id));
+            let at = if still {
+                self.field_seen(s, x, mid, px, k);
+                let ends = GEO.with(|g| g.borrow().last().map(|f| f.ends.clone()).unwrap_or_default());
+                let at = |i: usize| if i == 0 { 0.0 } else { ends.get(i - 1).copied().unwrap_or(width) };
+                if let Some((f, t)) = selection(s) { marked(pm, x + at(f), x + at(t), mid, px, col); }
+                self.text_k(pm, s, x, mid, px, col, k);
+                x + at(caret(s))
+            } else { self.typed(pm, id, s, x, mid, px, col, k) };
+            GEO.with(|g| if let Some(f) = g.borrow_mut().last_mut() { let dx = LAID.get().0; f.room = Some((x + dx, x + dx + room)); });
+            return at;
+        }
+        FIELDS.with(|m| m.borrow_mut().remove(&id));
+        let all: Vec<char> = s.chars().collect();
+        let mut sum = 0.0;
+        let mut ends: Vec<f32> = all.iter().map(|&c| { sum += self.advance(c, px, k); sum }).collect();
+        if sum > 0.0 { let fix = width / sum; for e in &mut ends { *e *= fix; } }
+        let at = |i: usize| if i == 0 { 0.0 } else { ends[i - 1] };
+        let dots = self.width_k("…", px, k);
+        let n = all.len();
+        let c = caret(s).min(n);
+        // (the first letter shown: moved only as far as the caret needs, and no emptier at its end
+        // than it has to be)
+        let mut a = FROM.with(|f| f.borrow().get(&id).copied()).unwrap_or(n).min(c);
+        let lead = |a: usize| if a > 0 { dots } else { 0.0 };
+        while a < c && at(c) - at(a) + lead(a) + if c < n { dots } else { 0.0 } > room { a += 1; }
+        while a > 0 && width - at(a - 1) + lead(a - 1) <= room { a -= 1; }
+        FROM.with(|f| { let mut f = f.borrow_mut(); if f.len() > 64 { f.clear(); } f.insert(id, a); });
+        // (all of the rest when that fits: no "…" to leave room for)
+        let mut b = if width - at(a) + lead(a) <= room { n } else { a };
+        while b < n && at(b + 1) - at(a) + lead(a) + if b + 1 < n { dots } else { 0.0 } <= room { b += 1; }
+        let x0 = x + lead(a) - at(a);
+        if let Some((f, t)) = selection(s) { let (f, t) = (f.clamp(a, b), t.clamp(a, b)); if f < t { marked(pm, x0 + at(f), x0 + at(t), mid, px, col); } }
+        let shown: String = (a > 0).then_some('…').into_iter().chain(all[a..b].iter().copied()).chain((b < n).then_some('…')).collect();
+        self.text_k(pm, &shown, x, mid, px, col, k);
+        let caret = x0 + at(c);
+        seen(Geo { text: s.to_string(), x: x0, mid, px, ends, room: Some((x, x + room)) });
+        caret
     }
     /// the text of the field `id`, its letters arriving and leaving as they're typed; where its
     /// caret is right now (gliding to the text's end)
@@ -311,14 +438,12 @@ impl Painter {
         let mut ends: Vec<f32> = all.iter().map(|&c| { sum += self.advance(c, px, k); sum }).collect();
         if sum > 0.0 { let fix = width / sum; for e in &mut ends { *e *= fix; } }
         let at = |i: usize| if i == 0 { 0.0 } else { ends.get(i - 1).copied().unwrap_or(width) };
-        GEO.with(|g| { let mut g = g.borrow_mut(); g.retain(|f| f.0 != s); if g.len() > 16 { g.remove(0); } g.push((s.to_string(), x, mid, px, ends.clone())); });
+        seen(Geo { text: s.to_string(), x, mid, px, ends: ends.clone(), room: None });
         let (caret_i, _) = cur_for(s);
         let caret_w = at(caret_i);
         // (what's selected: a highlight behind it)
         if let Some((f, t)) = selection(s) {
-            let hl = Color::from_rgba(col.red(), col.green(), col.blue(), 0.22).unwrap_or(col);
-            let (x0, x1) = (at(f), at(t));
-            Painter::pill_plain(pm, x + x0 - px * 0.1, mid - px * 0.72, x1 - x0 + px * 0.2, px * 1.44, px * 0.2, hl);
+            marked(pm, x + at(f), x + at(t), mid, px, col);
         }
         let (t_in, t_out) = (draw::ms(IN_MS), draw::ms(OUT_MS));
         // (animations off, or emoji in their own colours: as it is)
@@ -481,6 +606,58 @@ mod tests {
         p.text_k(&mut plain.as_mut(), "abc", 10.0, 20.0, 16.0, col, 0);
         p.typed(&mut back.as_mut(), id, "abc", 10.0, 20.0, 16.0, col, 0);
         assert!(plain.data() != back.data());
+    }
+
+    /// a text longer than its field: the caret always in it, clicked and selected where it shows,
+    /// and the letters outside it not reached
+    #[test]
+    fn a_long_text_is_gone_through_in_its_field() {
+        use smithay_client_toolkit::seat::keyboard::Keysym as K;
+        let mut p = Painter::new();
+        let col = Color::from_rgba8(230, 230, 230, 255);
+        let id = draw::mid("typed-test", 7);
+        let mut t = "the quick brown fox jumps over the lazy dog".to_string();
+        let (x, room) = (10.0, 120.0);
+        unselect();
+        let see = |p: &mut Painter, t: &str| { let mut c = canvas(200, 40); let at = p.typed_in(&mut c.as_mut(), id, t, x, 20.0, 14.0, room, col, 0, true); (at, c) };
+        let (at, c) = see(&mut p, &t);
+        assert!(at > x + room - 20.0 && at <= x + room + 0.5, "at its end: {at}");
+        assert!((0..40).all(|y| (132..200).all(|q| c.pixel(q, y).unwrap().alpha() == 0)), "nothing past the field");
+        let ink = (0..200).rev().find(|q| (0..40).any(|y| c.pixel(*q, y).unwrap().alpha() > 60)).unwrap() as f32;
+        assert!((ink - at).abs() < 3.0, "its last letter right before the caret: {ink}, {at}");
+        // (Home, then a letter at a time to the end and back: the caret never leaves the field)
+        edit(&mut t, K::Home, None, false, false, None, 200);
+        assert!((see(&mut p, &t).0 - x).abs() < 0.5);
+        for k in [K::Right, K::Left] { for _ in 0..t.chars().count() { edit(&mut t, k, None, false, false, None, 200); let a = see(&mut p, &t).0; assert!(a >= x - 0.5 && a <= x + room + 0.5, "{a}"); } }
+        // (pressed twice: the word there; dragged: from it on)
+        assert_eq!(press_at(x + 0.5, 20.0, false).as_deref(), Some(t.as_str()));
+        assert_eq!(caret(&t), 0);
+        assert!(press_at(x + 0.5, 20.0, false).is_some());
+        assert_eq!(selection(&t), Some((0, 3)));
+        assert!(!drag(&t, x + 3.0), "a hand not quite still takes nothing");
+        assert!(drag(&t, x + 60.0) && selection(&t).is_some_and(|s| s.0 == 0 && s.1 > 4));
+        assert!(press_at(x + room + 30.0, 20.0, false).is_none(), "beside the field");
+        // (typed over what's selected; a word at a time; all of it)
+        select_all(&t);
+        edit(&mut t, K::NoSymbol, Some("one two  three"), false, false, None, 200);
+        assert_eq!(t, "one two  three");
+        edit(&mut t, K::BackSpace, None, true, false, None, 200);
+        assert_eq!(t, "one two  ");
+        edit(&mut t, K::BackSpace, None, true, false, None, 200);
+        assert_eq!(t, "one ");
+        // (a password's words aren't told: all of it goes)
+        let mut w = "my secret".to_string();
+        unselect();
+        edit(&mut w, K::BackSpace, None, true, false, Some('•'), 200);
+        assert_eq!(w, "");
+        // (a number's field keeps only numbers, the caret where it was among them)
+        let mut n = "1a2b3".to_string();
+        put(&n, 3, 3);
+        only(&mut n, |c| c.is_ascii_digit());
+        assert_eq!((n.as_str(), caret(&n)), ("123", 2));
+        // (a field in a picture laid elsewhere is pressed where it's seen)
+        laid_at(300.0, 100.0, || see(&mut p, "laid"));
+        assert!(press_at(311.0, 120.0, false).as_deref() == Some("laid") && press_at(11.0, 20.0, false).as_deref() != Some("laid"));
     }
 
     #[test]

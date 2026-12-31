@@ -69,6 +69,9 @@ pub struct Card {
     top_x: Option<f32>,
     /// joined: its picture as a card of its own (round all round), shown once it's torn off
     pub free_pic: Option<Pixmap>,
+    /// Liquid glass: its picture for wherever it is (what's behind it there bent into it), and its
+    /// own card's; how far from where it was picked up they're made for now
+    pub glass: [Option<crate::finish::Recipe>; 2], glass_at: (i32, i32),
     /// Rip off the bar: held, it stretches and rips off in the hand
     pub rip: bool,
     /// seconds since it was let go, as its frames add up (a slide's fade)
@@ -81,7 +84,21 @@ pub struct Card {
 impl Card {
     pub fn new(id: u32, pic: Pixmap, w: f32, h: f32, home: (f32, f32)) -> Card {
         Card { id, pic, w, h, home, phase: Phase::Held, dx: 0.0, px: home.0, py: home.1, vx: 0.0, vy: 0.0, spin: 0.0, rot: 0.0, travelled: 0.0,
-            theta: 0.0, omega: 0.0, last_dx: 0.0, ptr_v: 0.0, ptr_a: 0.0, since: Instant::now(), back_from: 0.0, fade: 1.0, frames: 0, from_list: false, scattered: false, dangle: true, join: None, line: None, mouth: None, glassy: false, top_x: None, free_pic: None, rip: false, torn: None, flown: 0.0 }
+            theta: 0.0, omega: 0.0, last_dx: 0.0, ptr_v: 0.0, ptr_a: 0.0, since: Instant::now(), back_from: 0.0, fade: 1.0, frames: 0, from_list: false, scattered: false, dangle: true, join: None, line: None, mouth: None, glassy: false, glass: [None, None], glass_at: (0, 0), top_x: None, free_pic: None, rip: false, torn: None, flown: 0.0 }
+    }
+    /// its glass shows what's behind it where it is now (it kept the wallpaper from where it was
+    /// picked up: carried a little to the side, half a cloud was in it that was nowhere near)
+    fn look_through(&mut self) {
+        let (x, y) = if self.hanging() || self.phase == Phase::Drop { (self.home.0 + self.dx, self.home.1) } else { (self.px, self.py) };
+        let (x, y) = if self.join.is_some() { (self.at_x(), if self.hanging() { self.home.1 } else { self.py }) } else { (x, y) };
+        let d = ((x - self.home.0).round() as i32, (y - self.home.1).round() as i32);
+        if d == self.glass_at { return; }
+        let mut any = false;
+        for (r, p) in self.glass.iter().zip([Some(&mut self.pic), self.free_pic.as_mut()]) {
+            let (Some(r), Some(p)) = (r, p) else { continue };
+            if (r.w, r.h) == (p.width() as usize, p.height() as usize) { r.frame(p.data_mut(), d); any = true; }
+        }
+        if any { self.glass_at = d; }
     }
     /// held or springing back: hanging off the stack
     pub fn hanging(&self) -> bool { matches!(self.phase, Phase::Held | Phase::Back) }
@@ -309,6 +326,7 @@ impl Card {
     pub fn draw(&mut self, pm: &mut PixmapMut, s: f32) -> (i32, i32, i32, i32) {
         self.mouth = None;
         self.glassy = false;
+        self.look_through();
         if let (true, Some((col, ear, b0, b1))) = (self.attached(), self.join) { return self.draw_joined(pm, s, col, ear, b0, b1); }
         if let (Some(_), Some(torn)) = (self.join, self.torn) { return self.draw_torn(pm, s, torn); }
         let (pos, angle, pivot) = if self.hanging() || self.phase == Phase::Drop {
@@ -436,7 +454,7 @@ impl Card {
                 crate::island::ear_px(&mut all.as_mut(), m + self.pic.width() as f32, up, er * s, true, true, col);
                 if let Some((lc, lw)) = self.line {
                     let r = crate::notify::corner(self.w, self.h) * s;
-                    crate::notify::draw_line(&mut all.as_mut(), (m, m + self.pic.width() as f32), up, self.h * s, r, (el * s, er * s), 1.0, (lc, lw * s), col);
+                    crate::notify::draw_line(&mut all.as_mut(), (m, m + self.pic.width() as f32), up, self.h * s, r, (el * s, er * s), 1.0, (lc, lw * s), s, col);
                 }
                 self.mouth = Some((top - el, top + self.w + er, (el, er, lean)));
                 let t = Transform::from_row(1.0, 0.0, lean, 1.0, top * s - m - lean * up, y * s - up);

@@ -77,6 +77,42 @@ pub fn is_video(path: &Path) -> bool {
     // (Ogg too: an .ogv had no picture and no quick look (#736))
 }
 
+/// pictures the readers built in here can't read (JPEG XL, AVIF, HEIC: monolith #131 had a plain
+/// icon and "This picture can't be read" for a .jxl): the tools on this computer that can, best
+/// first, each as a command that writes `out` (a PNG), no bigger than `side` where the tool can
+/// make it small itself. None for any other kind of file
+pub fn picture_tools(path: &Path, out: &Path, side: Option<u32>) -> Vec<std::process::Command> {
+    use std::process::Command;
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let Some(kind) = [("jxl", "jxl"), ("avif", "avif"), ("heic", "heic"), ("heif", "heic")].iter().find(|k| k.0 == ext).map(|k| k.1) else { return Vec::new() };
+    let mut v = Vec::new();
+    if util::has("ffmpeg") {
+        let mut c = Command::new("ffmpeg");
+        c.args(["-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-i"]).arg(path).args(["-frames:v", "1"]);
+        if let Some(s) = side { c.args(["-vf", &format!("scale=w='min({s},iw)':h='min({s},ih)':force_original_aspect_ratio=decrease")]); }
+        c.args(["-compression_level", "1"]).arg(out);
+        v.push(c);
+    }
+    if kind == "jxl" && util::has("djxl") { let mut c = Command::new("djxl"); c.arg(path).arg(out); v.push(c); }
+    if kind == "heic" && util::has("heif-convert") { let mut c = Command::new("heif-convert"); c.arg(path).arg(out); v.push(c); }
+    if util::has("magick") {
+        // (the kind said outright: it is read as that and nothing else, whatever is inside)
+        let mut from = std::ffi::OsString::from(format!("{kind}:"));
+        from.push(path);
+        from.push("[0]");
+        let mut c = Command::new("magick");
+        c.arg(from).arg("-auto-orient");
+        if let Some(s) = side { c.args(["-thumbnail", &format!("{s}x{s}>")]); }
+        c.arg(out);
+        v.push(c);
+    }
+    v
+}
+/// the first of those tools that makes a picture of it
+fn by_tools(path: &Path, out: &Path, side: Option<u32>) -> Option<image::DynamicImage> {
+    picture_tools(path, out, side).into_iter().find_map(|mut c| tool_frame(&mut c, out))
+}
+
 pub fn tool_frame(cmd: &mut std::process::Command, out: &Path) -> Option<image::DynamicImage> {
     let ok = crate::util::status_within(cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()), std::time::Duration::from_secs(20)).is_some_and(|s| s.success());
     let img = if ok { std::fs::read(out).ok().and_then(|b| decode(&b)) } else { None };
@@ -118,7 +154,7 @@ fn make(key: &Key, kind: Kind, video: bool) -> Option<(u32, u32, Vec<u8>)> {
             if key.2 > 80 << 20 {
                 return None;
             }
-            decode(&crate::util::read_within(path, 80 << 20)?)?
+            match decode(&crate::util::read_within(path, 80 << 20)?) { Some(img) => img, None => by_tools(path, &tmp, Some(SIDE))? }
         }
         Kind::Video if video && is_video(path) => {
             let mut c = std::process::Command::new("ffmpeg");

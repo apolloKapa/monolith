@@ -1,0 +1,28 @@
+Window.SetBackgroundTopColor(0.014, 0.05, 0.048); Window.SetBackgroundBottomColor(0.012, 0.047, 0.047);
+fun Setup() {
+  global.HY = 520 * U; global.BY = HY + 62 * U; global.X = CX - LW / 2; global.LONG = 0;
+  S.night = Wide("night", 0); S.night.SetY(OY); S.night.SetOpacity(1);
+  Bands("lit", 8, 1);
+  global.ILINE = Pic("line"); S.line = Spr(ILINE, 2);
+  for (i = 0; i < RN; i++) S.ring[i] = Pic("r" + i);
+  S.rings = Spr(S.ring[0], 3); Put(S.rings, CX - RW / 2, BY + 4 * U - RH / 2);
+  Strips("s", "m", SN, 4);
+  for (i = 0; i < SN; i++) S.s[i].SetY(Math.Int(OY + BY * K) + S.sy[i]);
+  S.logo = New("shade", 6);
+  S.halo = New("halo", 5); Put(S.halo, X - PAD, BY - LH - PAD);
+  f = Image("flood.png"); if (K != 1) f = f.Scale(f.GetWidth(), Sz(f.GetHeight()));
+  S.flood = Spr(f.Tile(W, f.GetHeight()), 7); S.flood.SetX(0); S.flood.SetY(Math.Int(OY + FLY * K));
+}
+fun Draw() {
+  Rise("lit", 8, Io(P * 1.8));
+  n = Math.Int(ILINE.GetWidth() * Out3(P) / 8) * 8;
+  if (n != LONG && n > 0) { S.line.SetImage(ILINE.Scale(n, ILINE.GetHeight())); S.line.SetX(OX + CX * K - n / 2); S.line.SetY(OY + (HY - 2 * U) * K); S.line.SetOpacity(1); global.LONG = n; }
+  come = Out3(I / 0.5);
+  i = Math.Int(T * 25) % RN;
+  S.rings.SetImage(S.ring[i]); S.rings.SetOpacity(come);
+  for (i = 0; i < SN; i++) { y = i * SH / U; S.s[i].SetX(OX + (X + Math.Sin(y * 0.09 - T * 2.6) * (1.5 + y * 0.035) * U) * K); S.s[i].SetOpacity(come); }
+  Put(S.logo, X, BY - LH + (1 - Out5(I / 0.6)) * 50 * U); S.logo.SetOpacity(come);
+  Fade(S.halo, E * (0.30 + 0.12 * Math.Sin(T * 2)));
+  # first light over the lake, and it settles again
+  if (F % 2 == 0 || E >= 1) Fade(S.flood, Step(0.95 * Math.Sin(Io(E * 1.1) * 2.75)));
+}

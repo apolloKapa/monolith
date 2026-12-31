@@ -1,0 +1,25 @@
+#: sky #0d1206 #1a2109
+#: +glow 130 289 520 520 #a9ba4a 0.2
+#: apart _a
+#: join ha _a 0
+#: join hb _a 2
+#: band tr _a.3 16 up
+#: turn lf _a 6,5,8,7,1,4
+#: pics bit 8 22 22
+#: <ellipse rx="9" ry="4" fill="#8fa030" transform="rotate({0:157.5})"/>
+#: pics wind 2 270 24
+#: <path d="M-128 {4:-4}q32-{14:-14} 64 0t64 0t64 0t64 0" fill="none" stroke="#dfe8a8" stroke-width="2" opacity=".14"/>
+# A tree grows on its hill and the wind blows its leaves into place. It keeps swaying
+fun Scene() { A.ha = One("ha"); A.hb = One("hb"); A.tr = All("tr"); A.lf = All("lf"); A.bit = All("bit"); A.wind = All("wind"); }
+fun Act() {
+  for (i = 0; i < 6; i++) At(A.wind[i % 2], Wrap(T * (300 + 160 * R[i]) + R[i + 3] * 2200, 2200) - 1100, 120 + 560 * R[i + 6], 1);
+  Show(A.ha, 0, (1 - Out3(G(0, 0.3))) * 260, G(0, 0.15)); Show(A.hb, 0, (1 - Out3(G(0.06, 0.3))) * 260, G(0.03, 0.15));
+  sw = Math.Sin(T * 1.9) * 0.022 + Math.Sin(T * 3.1) * 0.008;
+  Upto(A.tr, 0, 0, Io(G(0.16, 0.4)), 1, 2);
+  for (i = 0; i < 6; i++) {
+    f = G(0.34 + i * 0.055, 0.3); q = 1 - Out3(f); o = A.lf[i]; up = (511 - o.y) * 0.15;
+    Turn(o, 0 - q * (760 + 120 * i) + Math.Sin(sw * 8) * up, Math.Sin(q * 7 + i) * 130 * q - q * 60 + Math.Sin(T * 2.6 + i) * 2.5, f * 5, 1, 1, Math.Int((sw * 2.4 - q * 6) / 0.024) * 0.024, (o.x / 370) + 0.5, (o.y - 215) / 370);
+  }
+  for (i = 0; i < 12; i++) { c = Wrap(T * 0.22 + R[i], 1); At(A.bit[Math.Int(c * 24 + i) % 8], c * 1750 - 860, 180 + 420 * R[i + 2] + Math.Sin(c * 14 + i) * 50, 0.5 * Math.Sin(c * Math.Pi)); }
+  Show(A.halo, 0, 0, Io(E) * (0.75 + 0.14 * Math.Sin(T * 2))); 
+}

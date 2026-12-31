@@ -58,7 +58,7 @@ fn limit(size: &str) -> Option<(u32, u32)> { match size { "1440" => Some((2560, 
 pub fn home() -> String { std::env::var("HOME").unwrap_or_default() }
 pub fn folder(v: &Value) -> PathBuf {
     let t = v["clips"]["folder"].as_str().unwrap_or("").trim().to_string();
-    match t.strip_prefix('~') { _ if t.is_empty() => PathBuf::from(home()).join("Videos/Clips"), Some(r) => PathBuf::from(format!("{}{r}", home())), None if t.starts_with('/') => PathBuf::from(t), None => PathBuf::from(home()).join(t) }
+    match t.strip_prefix('~') { _ if t.is_empty() => crate::deskicons::own_dir("VIDEOS", "Videos", "Clips"), Some(r) => PathBuf::from(format!("{}{r}", home())), None if t.starts_with('/') => PathBuf::from(t), None => PathBuf::from(home()).join(t) }
 }
 pub fn socket() -> PathBuf { crate::secure::runtime_dir().join("monolith-clips.sock") }
 pub fn log() -> PathBuf { crate::secure::runtime_dir().join("monolith-clips.log") }

@@ -1,0 +1,64 @@
+Window.SetBackgroundTopColor(0.0322, 0.0361, 0.044); Window.SetBackgroundBottomColor(0.0322, 0.0361, 0.044);
+fun Setup() {
+  global.CY = 430 * U; global.X = CX - LW / 2; global.Y = CY - LH / 2; global.CWAS = 0;
+  S.pool = New("pool", 0); Put(S.pool, CX - 640 * U, CY - 640 * U);
+  # the drawing board: a grid of cubes
+  t = Pic("tri"); hx = HS * 0.8660254; n = 0;
+  for (r = 0 - 5; r <= 5; r++) for (c = 0 - 8; c <= 8; c++) {
+    x = c * hx * 2; if (r % 2 != 0) x += hx;
+    y = r * HS * 1.5; d = Math.Sqrt(x * x + y * y) / U;
+    if (d < 900) { S.h[n] = Spr(t, 1); S.d[n] = d; Put(S.h[n], CX + x - TW / 2, CY + y - HS - 2 * U); n++; }
+  }
+  global.CELLS = n;
+  ord[0] = 0; ord[1] = 2; ord[2] = 4; ord[3] = 1; ord[4] = 3; ord[5] = 5;
+  dir[0] = 90; dir[1] = 30; dir[2] = 0 - 30; dir[3] = 0 - 90; dir[4] = 0 - 150; dir[5] = 150;
+  snap[0] = 120; snap[1] = 60; snap[2] = 0; snap[3] = 0 - 60; snap[4] = 0 - 120; snap[5] = 180;
+  for (i = 0; i < 6; i++) {
+    S.corner[i] = New("corner" + i, 3); S.clamp[i] = New("clamp" + i, 4); S.ord[i] = ord[i];
+    a = dir[i] * Math.Pi / 180; S.ax[i] = Math.Cos(a); S.ay[i] = 0 - Math.Sin(a);
+    a = snap[i] * Math.Pi / 180; S.bx[i] = Math.Cos(a); S.by[i] = 0 - Math.Sin(a);
+    S.spark[i] = Spr(NULL, 6); Put(S.spark[i], X + CX2[i] - SR, Y + CY2[i] - SR);
+  }
+  for (i = 0; i < SN; i++) S.s[i] = Pic("s" + i);
+  global.ICORE = Pic("core"); S.core = Spr(ICORE, 5);
+  S.halo = New("halo", 2); S.logo = New("logo", 7); S.white = New("white", 8);
+  Put(S.halo, X - PAD, Y - PAD); Put(S.logo, X, Y); Put(S.white, X, Y);
+}
+fun Back(v) { x = Cl(v) - 1; return 1 + 2.1 * x * x * x + 1.1 * x * x; }
+fun Draw() {
+  Fade(S.pool, Step(0.3 + 0.7 * Io(I / 0.9)) * (1 - OFF) + OFF * Step(P));
+  # a ring of light runs out over it from the middle (a third of the cells at a time)
+  fr = ((T * 0.42) % 1) * 1050;
+  if (OFF) fr = 1050 - fr;
+  for (i = F % 3; i < CELLS; i += 3) {
+    d = S.d[i]; q = Math.Abs(d - fr);
+    a = 0.045 * (1 - d / 1000);
+    if (q < 160) a += 0.24 * (1 - d / 1000) * (1 - q / 160) * (1 - q / 160);
+    Fade(S.h[i], a * (1 - E * 0.7) * Cl(I * 4));
+  }
+  u = P * 1.04;
+  br = (1 - E) * 1.6 * (1 + Math.Sin(T * 2.4)) * U;
+  # six corners along the cube's own lines, then six clamps over the joints
+  if (E < 1) for (i = 0; i < 6; i++) {
+    f = (u - 0.05 - S.ord[i] * 0.085) / 0.24;
+    g = (1 - Back(f)) * 430 * U; if (f >= 1) g = br;
+    Put(S.corner[i], X + CORX[i] + S.ax[i] * g, Y + CORY[i] + S.ay[i] * g); S.corner[i].SetOpacity(Cl(f * 3.5));
+    f = (u - 0.60 - i * 0.055) / 0.13;
+    g = (1 - Out5(f)) * 190 * U; if (f >= 1) g = br * 0.5;
+    Put(S.clamp[i], X + CLAX[i] + S.bx[i] * g, Y + CLAY[i] + S.by[i] * g); S.clamp[i].SetOpacity(Cl(f * 4));
+    z = (f - 0.55) / 1.7;
+    if (z > 0 && z < 1) { S.spark[i].SetImage(S.s[Math.Int(z * SN)]); S.spark[i].SetOpacity(1); } else S.spark[i].SetOpacity(0);
+  }
+  c = Out5(I / 0.45);
+  w = Math.Max(1, Math.Int(ICORE.GetWidth() * Mix(0.72, 1, c) + 0.5));
+  if (w != CWAS) {
+    global.CWAS = w; h = Math.Max(1, Math.Int(ICORE.GetHeight() * Mix(0.72, 1, c) + 0.5));
+    if (w == ICORE.GetWidth()) S.core.SetImage(ICORE); else S.core.SetImage(ICORE.Scale(w, h));
+    S.core.SetX(OX + (X + Xcore) * K + (ICORE.GetWidth() - w) / 2); S.core.SetY(OY + (Y + Ycore) * K + (ICORE.GetHeight() - h) / 2);
+  }
+  S.core.SetOpacity(Cl(c * 1.2));
+  f = Math.Sin(Cl(E * 1.2) * Math.Pi);
+  S.logo.SetOpacity(Cl(E * 6)); S.white.SetOpacity(0.8 * f);
+  Fade(S.halo, Math.Max(f, Io((E - 0.5) * 2) * (0.40 + 0.14 * Math.Sin(T * 2.2))));
+  if (E >= 1) for (i = 0; i < 6; i++) { S.corner[i].SetOpacity(0); S.clamp[i].SetOpacity(0); S.spark[i].SetOpacity(0); }
+}

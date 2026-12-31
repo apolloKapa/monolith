@@ -412,7 +412,8 @@ impl EditDialog {
             self.warn("Program missing", "Pick the program to run.");
             return false;
         }
-        if self.runner != "native" && !isfile(&exe) {
+        // (one that was there before may be on a drive that's away: the rest can be changed all the same)
+        if self.runner != "native" && !isfile(&exe) && !(exe == util::expanduser(&self.e.exe) && self.runner == self.e.runner) {
             self.warn("Program not found", &format!("{exe} doesn't exist."));
             return false;
         }

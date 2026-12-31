@@ -1,0 +1,28 @@
+#: sky #110810 #200d1c
+#: +glow 0 400 520 520 #e0607e 0.24
+#: apart _a
+#: turn a _a 2,3,1
+#: turn key _a 0
+#: glow ta 68 68 #ab76e4 0.3
+#: glow tb 68 68 #d45c92 0.3
+#: glow tc 68 68 #f786f3 0.3
+#: dots eye #ffffff 5
+#: pics ring 10 780 780
+#: <g fill="none" stroke-width="{4:1}"><circle r="{150:340}" stroke="#ab76e4"/><circle r="{168:362}" stroke="#d45c92"/><circle r="{186:384}" stroke="#f786f3"/></g>
+# Three beasts circle each other and melt into one. The key turns and locks them together
+fun Scene() { A.a = All("a"); A.key = One("key"); A.t[0] = One("ta"); A.t[1] = One("tb"); A.t[2] = One("tc"); A.eye = One("eye"); A.ring = All("ring"); }
+fun Act() {
+  q = 1 - Io(G(0, 0.62)); in = E < 1;
+  for (i = 0; i < 3; i++) {
+    o = A.a[i]; x = o.x; y = o.y - 400; a = Math.ATan2(y, x); d = Math.Sqrt(x * x + y * y);
+    c = A.t[2]; if (x > 0) c = A.t[1]; else if (y < 0) c = A.t[0];
+    for (j = 7; j > 0; j--) { e = q + j * 0.019 * Cl(q * 9); b = a - e * 9; At(c, Math.Cos(b) * (d + e * 420), 400 + Math.Sin(b) * (d + e * 420) * Mix(1, 0.7, Cl(e * 2)), (q > 0.01) * (1 - j * 0.115) * Cl(I * 4)); }
+    b = a - q * 9; vx = Math.Cos(b) * (d + q * 420); vy = 400 + Math.Sin(b) * (d + q * 420) * Mix(1, 0.7, Cl(q * 2)); s = Mix(1, 0.62, Cl(q * 1.6));
+    Turn(o, vx - o.x, vy - o.y, Cl(I * 5) * in, s, s, 0 - q * 9 + Math.Int(q * 1.4324) * 6.2832, x / 370 + 0.5, y / 370 + 0.5);
+    on = Cl(q * 5) * (Math.Sin(T * 5 + i * 2) > 0 - 0.95) * (q > 0.06);
+    At(A.eye, vx - Math.Sin(b) * 13, vy + Math.Cos(b) * 13, on); At(A.eye, vx + Math.Sin(b) * 13, vy - Math.Cos(b) * 13, on);
+  }
+  t = G(0.58, 0.36); s = Mix(0.5, 1, Out3(t)); Turn(A.key, 0, 0, t * 5 * in, s, s, 0 - (1 - Back(t)) * 4.7124, 0.5, 0.5);
+  z = Cl((P - 0.9) * 4 + E * 0.8); At(Frame(A.ring, Out3(z)), 0, 400, 0.8 * (1 - z) * (z > 0));
+  Done(1, 0.7);
+}

@@ -1,0 +1,20 @@
+#: sky #0b2132 #1d4a63
+#: +stars 80 0.35
+#: glow _warm 620 620 #ffb98a 0.28
+#: glow _cool 270 270 #7fd0f2 0.42
+#: stand warm _warm 0 500 890 _cool
+#: range ra 3 700 330 #28607d 0.75
+#: range rb 20 790 300 #1a445c 0.6
+#: range rc 41 880 240 #0c2636 0.35
+#: dots flake #ffffff 1.4 2.2 3
+# Dawn over snowy mountains. The logo comes up behind the peaks like the sun
+fun Scene() { A.warm = Stand("warm"); A.ra = All("ra"); A.rb = All("rb"); A.rc = All("rc"); A.flake = All("flake"); }
+fun Act() {
+  day = Step(Io(P * 1.1)); y = (1 - Out3(G(0.05, 0.75))) * 560; up = 1 - Out3(G(0, 0.28));
+  Glow(A.warm, day);
+  Show(A.all, 0, y, 1);
+  f = Math.Sin(Cl(E * 1.2) * Math.Pi);
+  Show(A.halo, 0, 0, Math.Max(f * 0.95, Io((E - 0.4) * 2) * (0.5 + 0.14 * Math.Sin(T * 2.2)))); Show(A.white, 0, 0, f * 0.6);
+  for (i = 0; i < 2; i++) Show(A.ra[i], 0, up * 260 + 165, 1); for (i = 0; i < 2; i++) Show(A.rb[i], 0, up * 330 + 130, 1); for (i = 0; i < 2; i++) Show(A.rc[i], 0, up * 400 + 60, 1);
+  Snow(A.flake, 50, 0.55, 45);
+}

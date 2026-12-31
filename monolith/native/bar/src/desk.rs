@@ -62,7 +62,7 @@ pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
     pub apps_first: bool }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Bt, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard, Osk, Convert, Download, About, Title, ShowDesk, Updates, Mic,
+pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Bt, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Cat, Keyboard, Osk, Convert, Download, About, Title, ShowDesk, Updates, Mic,
     /// the dock's player's buttons (#62): 0 previous, 1 play/pause, 2 next
     Player(u8) }
 
@@ -272,7 +272,7 @@ pub fn clock_layout(p: &mut Painter, canvas: Option<(&mut [u8], u32, u32)>, s: f
 /// the logos the start button can show (Settings → Desktop mode → Start button logo, or the start
 /// button held): its key, its name, the Symbols Nerd Font glyph. Distributions, then the BSDs and
 /// other systems, then desktops. (NetBSD, DragonFly and GhostBSD have no logo in the font;
-/// Exherbo's is the shell's own drawing, draw::own_logo.)
+/// Exherbo's and modOS's are the shell's own drawings, draw::own_logo.)
 pub const LOGOS: &[(&str, &str, char)] = &[
     ("alpine", "Alpine", '\u{f300}'), ("almalinux", "AlmaLinux", '\u{f31d}'), ("aosc", "AOSC OS", '\u{f301}'), ("arch", "Arch Linux", '\u{f303}'),
     ("archcraft", "Archcraft", '\u{f345}'), ("archlabs", "ArchLabs", '\u{f31e}'), ("arcolinux", "ArcoLinux", '\u{f346}'), ("artix", "Artix", '\u{f31f}'),
@@ -282,7 +282,7 @@ pub const LOGOS: &[(&str, &str, char)] = &[
     ("garuda", "Garuda", '\u{f337}'), ("gentoo", "Gentoo", '\u{f30d}'), ("guix", "Guix", '\u{f325}'), ("hyperbola", "Hyperbola", '\u{f33a}'),
     ("kali", "Kali", '\u{f327}'), ("neon", "KDE neon", '\u{f331}'), ("kubuntu", "Kubuntu", '\u{f333}'), ("linuxmint", "Linux Mint", '\u{f30e}'),
     ("linuxmint-inverse", "Linux Mint (filled)", '\u{f30f}'), ("locos", "LocOS", '\u{f349}'), ("lxle", "LXLE", '\u{f33e}'), ("mageia", "Mageia", '\u{f310}'),
-    ("mandriva", "Mandriva", '\u{f311}'), ("manjaro", "Manjaro", '\u{f312}'), ("mx", "MX Linux", '\u{f33f}'), ("nixos", "NixOS", '\u{f313}'),
+    ("mandriva", "Mandriva", '\u{f311}'), ("manjaro", "Manjaro", '\u{f312}'), ("modos", "modOS", crate::draw::LOGO_MODOS), ("mx", "MX Linux", '\u{f33f}'), ("nixos", "NixOS", '\u{f313}'),
     ("nobara", "Nobara", '\u{f380}'), ("opensuse", "openSUSE", '\u{f314}'), ("opensuse-tumbleweed", "openSUSE Tumbleweed", '\u{f37d}'), ("opensuse-leap", "openSUSE Leap", '\u{f37e}'),
     ("openwrt", "OpenWrt", '\u{f382}'), ("parabola", "Parabola", '\u{f340}'), ("parrot", "Parrot", '\u{f329}'), ("pop", "Pop!_OS", '\u{f32a}'),
     ("postmarketos", "postmarketOS", '\u{f374}'), ("puppy", "Puppy", '\u{f341}'), ("qubes", "Qubes", '\u{f342}'), ("raspbian", "Raspberry Pi OS", '\u{f315}'),

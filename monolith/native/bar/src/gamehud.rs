@@ -3,6 +3,7 @@
 //! second). Their settings, what they count and their pictures; their windows and where the numbers
 //! and the keys come from: gamehudwin.rs. Settings → Gaming's editors: hudpage.rs.
 
+use crate::catreal::{Kind, Real};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -346,6 +347,7 @@ pub const PRESETS: &[Preset] = &[
     ("osu", "osu! (Z X)", &[(44, "Z", 0.0, 0.0, 1.0), (45, "X", 1.0, 0.0, 1.0)]),
     ("4k", "4 keys (D F J K)", &[(32, "D", 0.0, 0.0, 1.0), (33, "F", 1.0, 0.0, 1.0), (36, "J", 2.0, 0.0, 1.0), (37, "K", 3.0, 0.0, 1.0)]),
     ("7k", "7 keys (S D F Space J K L)", &[(31, "S", 0.0, 0.0, 1.0), (32, "D", 1.0, 0.0, 1.0), (33, "F", 2.0, 0.0, 1.0), (57, "Space", 3.0, 0.0, 1.5), (36, "J", 4.5, 0.0, 1.0), (37, "K", 5.5, 0.0, 1.0), (38, "L", 6.5, 0.0, 1.0)]),
+    ("letters", "The letters", &[(16, "Q", 0.0, 0.0, 1.0), (17, "W", 1.0, 0.0, 1.0), (18, "E", 2.0, 0.0, 1.0), (19, "R", 3.0, 0.0, 1.0), (20, "T", 4.0, 0.0, 1.0), (21, "Y", 5.0, 0.0, 1.0), (22, "U", 6.0, 0.0, 1.0), (23, "I", 7.0, 0.0, 1.0), (24, "O", 8.0, 0.0, 1.0), (25, "P", 9.0, 0.0, 1.0), (30, "A", 0.5, 1.0, 1.0), (31, "S", 1.5, 1.0, 1.0), (32, "D", 2.5, 1.0, 1.0), (33, "F", 3.5, 1.0, 1.0), (34, "G", 4.5, 1.0, 1.0), (35, "H", 5.5, 1.0, 1.0), (36, "J", 6.5, 1.0, 1.0), (37, "K", 7.5, 1.0, 1.0), (38, "L", 8.5, 1.0, 1.0), (44, "Z", 1.0, 2.0, 1.0), (45, "X", 2.0, 2.0, 1.0), (46, "C", 3.0, 2.0, 1.0), (47, "V", 4.0, 2.0, 1.0), (48, "B", 5.0, 2.0, 1.0), (49, "N", 6.0, 2.0, 1.0), (50, "M", 7.0, 2.0, 1.0), (57, "Space", 2.5, 3.0, 5.0)]),
     ("wasd", "WASD and the mouse", &[(17, "W", 1.0, 0.0, 1.0), (30, "A", 0.0, 1.0, 1.0), (31, "S", 1.0, 1.0, 1.0), (32, "D", 2.0, 1.0, 1.0), (57, "Space", 0.0, 2.0, 3.0), (272, "LMB", 3.5, 0.0, 1.0), (273, "RMB", 4.5, 0.0, 1.0)]),
 ];
 pub fn preset(id: &str) -> Vec<Key> { PRESETS.iter().find(|p| p.0 == id).map(|p| p.2.iter().map(|k| Key { code: k.0, label: k.1.into(), x: k.2, y: k.3, w: k.4 }).collect()).unwrap_or_default() }
@@ -415,12 +417,38 @@ impl Trail {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct Pad { pub keys: Vec<Key>, pub numbers: Vec<String>, pub under: String, pub trail: Option<Trail>, pub fades: bool, pub look: Look }
+pub struct Pad { pub keys: Vec<Key>, pub numbers: Vec<String>, pub under: String, pub trail: Option<Trail>, pub fades: bool, pub look: Look,
+    /// the bongo cat behind them (None: not there): Monolith's own, by its fur
+    pub cat: Option<String>,
+    /// the real one, over them; the keys picked, from left to right (what it has 4 or 7 of are those).
+    /// Only the cat: `keys` is empty then
+    pub real: Option<Kind>, pub mine: Vec<u32> }
 impl Pad {
     pub fn of(v: &Value) -> Pad {
         let g = &v["gaming"]["pad"];
         let numbers = match g["numbers"].as_array() { Some(l) => NUMBERS.iter().map(|n| n.0).filter(|n| l.iter().any(|x| x.as_str() == Some(n))).map(String::from).collect(), None => ["kps", "max", "total"].iter().map(|x| x.to_string()).collect() };
-        Pad { keys: keys(v), numbers, under: g["under"].as_str().unwrap_or("count").to_string(), trail: (g["trail"].as_bool() == Some(true)).then(|| Trail::of(g)), fades: g["fade"].as_bool() != Some(false), look: look(g, 0.85) }
+        let on = g["cat"].as_bool() == Some(true);
+        let real = Kind::of(g["catKind"].as_str().unwrap_or(crate::cat::PAD_KIND)).filter(|_| on);
+        let mut keys = keys(v);
+        let mut l: Vec<&Key> = keys.iter().collect();
+        l.sort_by(|a, b| (a.x, a.y).partial_cmp(&(b.x, b.y)).unwrap_or(std::cmp::Ordering::Equal));
+        let mine = l.iter().map(|k| k.code).collect();
+        if real.is_some() && g["catOnly"].as_bool() == Some(true) { keys.clear(); }
+        Pad { keys, numbers, under: g["under"].as_str().unwrap_or("count").to_string(), trail: (g["trail"].as_bool() == Some(true)).then(|| Trail::of(g)), fades: g["fade"].as_bool() != Some(false), look: look(g, 0.85),
+            cat: (on && real.is_none()).then(|| g["catFur"].as_str().unwrap_or("white").to_string()), real, mine }
+    }
+    /// every key it's to be told of
+    pub fn codes(&self) -> Vec<u32> {
+        let mut l: Vec<u32> = if self.real.is_some() || !self.keys.is_empty() { self.mine.clone() } else { Vec::new() };
+        if let Some(k) = self.real { for c in crate::catreal::codes(k, &self.mine) { if !l.contains(&c) { l.push(c); } } }
+        l
+    }
+    /// a key down or up: counted if it's one of the keys picked, and the cat's either way. false: nothing new
+    pub fn hear(&self, c: &mut Counts, code: u32, down: bool, now: Instant) -> bool {
+        let mut new = false;
+        if let Some(k) = self.real { c.real.key(k, &self.mine, code, down, now); new = true; }
+        if self.mine.contains(&code) { new |= c.key(code, down, now); }
+        new
     }
 }
 
@@ -436,7 +464,10 @@ const SECOND: Duration = Duration::from_secs(1);
 #[derive(Clone, Default, Debug)]
 pub struct Counts { last: VecDeque<Instant>, pub max: usize, pub total: u64, played: Duration, before: Option<Instant>, pub ones: HashMap<u32, One>,
     /// a key goes dark the moment it's let go (Keys fade out when you let go: off)
-    pub sharp: bool }
+    pub sharp: bool,
+    /// the cat behind the keys, and what was pressed since it was last drawn (which paw goes where is
+    /// told by where the keys are)
+    cat: crate::cat::Cat, pub real: Real, taps: VecDeque<(u32, bool, Instant)>, born: Option<Instant>, dozed: bool }
 impl Counts {
     /// a key down or up. False: nothing new (a second keyboard's, a repeat)
     pub fn key(&mut self, code: u32, down: bool, now: Instant) -> bool {
@@ -444,6 +475,8 @@ impl Counts {
         if o.down == down { return false; }
         o.down = down;
         o.since = Some(now);
+        self.taps.push_back((code, down, now));
+        while self.taps.len() > 64 { self.taps.pop_front(); }
         if !down { if let Some(t) = o.trail.back_mut() { t.1 = Some(now); } return true; }
         o.count += 1;
         o.last.push_back(now);
@@ -469,7 +502,7 @@ impl Counts {
     }
     pub fn average(&self) -> f32 { if self.played.as_secs_f32() < 0.2 { 0.0 } else { (self.total.saturating_sub(1)) as f32 / self.played.as_secs_f32() } }
     /// everything let go (the lock screen came, the reader stopped): no key stays lit
-    pub fn let_go(&mut self, now: Instant) { let l: Vec<u32> = self.ones.iter().filter(|o| o.1.down).map(|o| *o.0).collect(); for c in l { self.key(c, false, now); } }
+    pub fn let_go(&mut self, now: Instant) { self.real.release(None, now); let l: Vec<u32> = self.ones.iter().filter(|o| o.1.down).map(|o| *o.0).collect(); for c in l { self.key(c, false, now); } }
     /// how lit a key is, 0 to 1
     fn lit(&self, code: u32, now: Instant) -> f32 {
         match self.ones.get(&code) { None => 0.0, Some(o) if o.down => 1.0, _ if self.sharp => 0.0, Some(o) => o.since.map_or(0.0, |t| (1.0 - now.duration_since(t).as_secs_f32() / FADE).max(0.0)) }
@@ -481,7 +514,7 @@ impl Counts {
             while o.trail.front().is_some_and(|t| t.1.is_some_and(|e| now.duration_since(e) > trail.unwrap_or(Duration::from_millis(1200)))) { o.trail.pop_front(); }
             any |= !self.sharp && !o.down && o.since.is_some_and(|t| now.duration_since(t).as_secs_f32() < FADE) || trail.is_some() && !o.trail.is_empty();
         }
-        any
+        any || self.cat.moving(now)
     }
     /// some presses are under a second old: the numbers go down by themselves
     pub fn counting(&mut self, now: Instant) -> bool { self.kps(now) > 0 }
@@ -499,21 +532,37 @@ fn number(id: &str, c: &mut Counts, now: Instant) -> (String, &'static str) {
     }
 }
 
+/// how wide the keys are together, at size 1
+fn keys_wide(d: &Pad) -> f32 { d.keys.iter().map(|k| (k.x + k.w) * (KEY + GAP) - GAP).fold(0.0, f32::max) }
+
 /// the keys' own box, the numbers' under it, the whole, all in logical pixels at size 1
 fn pad_boxes(d: &Pad) -> (f32, f32, f32, f32, f32) {
     let (gw, gh) = d.keys.iter().fold((0.0f32, 0.0f32), |a, k| (a.0.max((k.x + k.w) * (KEY + GAP) - GAP), a.1.max((k.y + 1.0) * (KEY + GAP) - GAP)));
     let nw = d.numbers.len() as f32 * 66.0 + d.numbers.len().saturating_sub(1) as f32 * GAP;
-    let top = d.trail.as_ref().filter(|_| gh > 0.0).map_or(0.0, |t| t.high + GAP);
+    let top = d.trail.as_ref().filter(|_| gh > 0.0).map_or(0.0, |t| t.high + GAP).max(if d.cat.is_some() && gh > 0.0 { cat_h(gw) * CAT_UP } else { 0.0 })
+        // (the real one: right over the keys too, the marks go up behind it)
+        .max(d.real.map_or(0.0, |_| real_w(d) * crate::catreal::TALL + if gh > 0.0 || nw > 0.0 { GAP } else { 0.0 }));
+    // (the cat beside a single key: as wide as it is)
+    let gw = gw.max(if d.cat.is_some() && gh > 0.0 { cat_h(gw) * crate::cat::WIDE } else { 0.0 }).max(d.real.map_or(0.0, |_| real_w(d)));
     let nh = if d.numbers.is_empty() { 0.0 } else { NUM_H + if gh > 0.0 { GAP } else { 0.0 } };
     (gw, gh, top, gw.max(nw).max(KEY), (top + gh + nh).max(KEY))
 }
+/// how wide the real cat is over them
+fn real_w(d: &Pad) -> f32 { if d.keys.is_empty() { 300.0 } else { keys_wide(d).clamp(200.0, 400.0) } }
+/// how tall the cat is behind keys this wide together, and the room over the keys it takes (of that:
+/// its ears, its paws up)
+fn cat_h(gw: f32) -> f32 { (gw * 0.34).clamp(76.0, 132.0) }
+const CAT_UP: f32 = 1.04;
+/// the cat's foot (its middle), at size 1: behind the top row's upper edge
+fn cat_at(d: &Pad) -> ([f32; 2], f32) { let (_, _, top, w, _) = pad_boxes(d); ([2.0 + w / 2.0, 2.0 + top + 3.0], cat_h(keys_wide(d))) }
+
 pub fn pad_size(d: &Pad) -> (u32, u32) { let (.., w, h) = pad_boxes(d); (((w + 4.0) * d.look.size).ceil() as u32, ((h + 4.0) * d.look.size).ceil() as u32) }
 
 /// where each key is (logical, from the picture's top left)
 pub fn pad_keys(d: &Pad) -> Vec<[f32; 4]> {
-    let (gw, _, top, w, _) = pad_boxes(d);
+    let (_, _, top, w, _) = pad_boxes(d);
     let k = d.look.size;
-    let x0 = 2.0 + (w - gw) / 2.0;
+    let x0 = 2.0 + (w - keys_wide(d)) / 2.0;
     d.keys.iter().map(|q| [(x0 + q.x * (KEY + GAP)) * k, (2.0 + top + q.y * (KEY + GAP)) * k, (q.w * (KEY + GAP) - GAP) * k, KEY * k]).collect()
 }
 
@@ -548,6 +597,47 @@ fn mark(pm: &mut PixmapMut, l: &Trail, [x, base, w, high]: [f32; 4], head: f32, 
     pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
 }
 
+impl Counts {
+    /// the cat fell asleep since it was last drawn
+    pub fn cat_nods(&self, now: Instant) -> bool { let b = self.born.unwrap_or(now); !self.dozed && self.cat.asleep(b, now) }
+}
+/// the cat behind the keys as it is now, all at size 1
+struct CatNow { foot: [f32; 2], h: f32, coat: crate::cat::Coat, face: crate::cat::Face, paws: [[f32; 2]; 2], lean: f32 }
+fn cat_now(p: &Painter, d: &Pad, c: &mut Counts, now: Instant) -> Option<CatNow> {
+    let Some(fur) = d.cat.as_ref().filter(|_| !d.keys.is_empty()) else {
+        // (its cat switched off part way through a move: at rest from here on, or the keys were
+        // drawn again for ever)
+        c.taps.clear();
+        c.cat = Default::default();
+        return None;
+    };
+    let (foot, h) = cat_at(d);
+    let home = crate::cat::HOME.map(|q| [foot[0] + q[0] * h, foot[1] + q[1] * h]);
+    let boxes = Pad { look: Look { size: 1.0, ..d.look.clone() }, ..d.clone() };
+    let boxes = pad_keys(&boxes);
+    for (code, down, at) in std::mem::take(&mut c.taps) {
+        if !down { c.cat.release(Some(code), at); continue; }
+        let Some(b) = d.keys.iter().position(|q| q.code == code).map(|i| boxes[i]) else { continue };
+        // (on the key's upper edge: what's written on it can still be read. A wide one is hit where
+        // it's nearest to the paw)
+        let side = (b[0] + b[2] / 2.0 > foot[0] + 0.5) as usize;
+        let to = |i: usize| [home[i][0].clamp(b[0] + b[2].min(KEY) / 2.0, b[0] + b[2] - b[2].min(KEY) / 2.0), b[1] + 1.0];
+        c.cat.press(code, Some(side), to, home, at);
+    }
+    let paws = c.cat.paws(home, now);
+    // (keys out of its reach: it moves over to them, no further than the picture goes, and the paw
+    // that rests comes along)
+    let room = (pad_boxes(d).3 / 2.0 - h * crate::cat::WIDE / 2.0).max(0.0);
+    let far = c.cat.slide((((paws[0][0] - home[0][0]) + (paws[1][0] - home[1][0])) * 0.45).clamp(-room, room), now);
+    let reach = c.cat.reach(now);
+    let paws = [0, 1].map(|i| [paws[i][0] + far * (1.0 - reach[i]), paws[i][1]]);
+    let foot = [foot[0] + far, foot[1]];
+    let lean = (far / h * 0.6).clamp(-1.0, 1.0);
+    let born = *c.born.get_or_insert(now);
+    c.dozed = c.cat.asleep(born, now);
+    Some(CatNow { foot, h, coat: crate::cat::Coat::of(p, fur), face: c.cat.face(true, born, now), paws, lean })
+}
+
 /// it, drawn from `at` (real pixels)
 pub fn paint_pad(p: &mut Painter, pm: &mut PixmapMut, d: &Pad, c: &mut Counts, now: Instant, at: (f32, f32), s: f32) {
     c.sharp = !d.fades;
@@ -559,8 +649,9 @@ pub fn paint_pad(p: &mut Painter, pm: &mut PixmapMut, d: &Pad, c: &mut Counts, n
     let back = backing(p, d.look.back);
     // (words on a lit key: whichever of black and white stands out)
     let on = { let l = 0.114 * accent.red() + 0.587 * accent.green() + 0.299 * accent.blue(); if l > 0.55 { crate::draw::c(0, 0, 0, 255) } else { crate::draw::c(255, 255, 255, 255) } };
-    for (q, b) in d.keys.iter().zip(pad_keys(d)) {
-        let [x, y, bw, bh] = [at.0 + b[0] * s, at.1 + b[1] * s, b[2] * s, b[3] * s];
+    // (all of them first: they go up behind the cat, not over its face)
+    if d.trail.is_some() { for (q, b) in d.keys.iter().zip(pad_keys(d)) {
+        let (x, bw) = (at.0 + b[0] * s, b[2] * s);
         // the marks: up from the key while it's held, on their way after
         if let Some(l) = &d.trail {
             let (base, high) = (at.1 + (2.0 + top - GAP) * k, l.high * k);
@@ -570,6 +661,13 @@ pub fn paint_pad(p: &mut Painter, pm: &mut PixmapMut, d: &Pad, c: &mut Counts, n
                 mark(pm, l, [x + bw * (1.0 - l.wide) / 2.0, base, bw * l.wide, high], went(from), to.map_or(0.0, went), col);
             }
         }
+    } }
+    if let Some(kind) = d.real { crate::catreal::draw(pm, kind, &mut c.real, (at.0 + (2.0 + (w - real_w(d)) / 2.0) * k, at.1 + (2.0 + top - real_w(d) * crate::catreal::TALL - if gh > 0.0 || !d.numbers.is_empty() { GAP } else { 0.0 }) * k), real_w(d) * k, now, false); }
+    // (the cat, behind the keys; its paws over them, after)
+    let cat = cat_now(p, d, c, now);
+    if let Some(q) = &cat { crate::cat::body(pm, (at.0 + q.foot[0] * k, at.1 + q.foot[1] * k), q.h * k, &q.coat, q.face, q.lean); if q.face == crate::cat::Face::Asleep { crate::cat::zs(p, pm, (at.0 + q.foot[0] * k, at.1 + q.foot[1] * k), q.h * k, text); } }
+    for (q, b) in d.keys.iter().zip(pad_keys(d)) {
+        let [x, y, bw, bh] = [at.0 + b[0] * s, at.1 + b[1] * s, b[2] * s, b[3] * s];
         let lit = c.lit(q.code, now);
         let fill = if lit > 0.001 { let mut a = accent; a.set_alpha(back.alpha().max(0.9)); lerp(back, a, lit) } else { back };
         let mut edge = accent; edge.set_alpha(0.35 + 0.65 * lit);
@@ -592,6 +690,7 @@ pub fn paint_pad(p: &mut Painter, pm: &mut PixmapMut, d: &Pad, c: &mut Counts, n
             say(p, pm, &small, x + (bw - tw) / 2.0, y + bh * 0.76, px, lerp(sub, on, lit), 0, bare && lit < 0.5);
         }
     }
+    if let Some(q) = &cat { for (i, a) in q.paws.iter().enumerate() { crate::cat::arm(pm, (at.0 + q.foot[0] * k, at.1 + q.foot[1] * k), q.h * k, &q.coat, i, [at.0 + a[0] * k, at.1 + a[1] * k], k); } }
     let n = d.numbers.len() as f32;
     if n == 0.0 { return; }
     let y = at.1 + (2.0 + top + if gh > 0.0 { gh + GAP } else { 0.0 }) * k;
@@ -757,6 +856,71 @@ mod tests {
         assert!(c.moving(Some(Duration::from_millis(400)), at(440)) && !c.moving(Some(Duration::from_millis(400)), at(460)));
     }
 
+    /// the cat taps the key that's pressed with the paw on its side, on any set of keys, and stays in
+    /// the picture (MONOLITH_CATPAD_PIC=file: what it looks like)
+    #[test]
+    fn the_cat_taps_what_is_pressed() {
+        let mut p = Painter::new();
+        let mut all = tiny_skia::Pixmap::new(1240, 900).unwrap();
+        all.fill(Color::from_rgba8(70, 62, 60, 255));
+        let (mut ax, mut ay) = (10.0f32, 10.0f32);
+        for (n, set) in PRESETS.iter().enumerate() {
+            let d = Pad { keys: preset(set.0), ..Pad::of(&serde_json::json!({ "gaming": { "pad": { "cat": true, "catKind": "own", "catFur": crate::cat::FURS[n % 6].0 } } })) };
+            assert!(d.keys.len() <= MOST && d.keys.len() == set.2.len());
+            let (w, h) = pad_size(&d);
+            let boxes = pad_keys(&d);
+            let (foot, _) = cat_at(&d);
+            for (i, k) in d.keys.iter().enumerate() {
+                let (mut c, t) = (Counts::default(), Instant::now());
+                c.key(k.code, true, t);
+                let q = cat_now(&p, &d, &mut c, t + Duration::from_millis(80)).unwrap();
+                let b = boxes[i];
+                let on = |a: [f32; 2]| a[0] >= b[0] && a[0] <= b[0] + b[2] && a[1] >= b[1] && a[1] <= b[1] + b[3];
+                let side = (b[0] + b[2] / 2.0 > foot[0] + 0.5) as usize;
+                assert!(on(q.paws[side]) && !on(q.paws[1 - side]), "{} {}: {:?} in {b:?}", set.0, k.label, q.paws);
+                c.key(k.code, false, t + Duration::from_millis(90));
+                assert!(c.moving(None, t + Duration::from_millis(120)));
+                // (drawn every 16 ms, as it is: at rest within the second, where it was)
+                for i in 6..60u64 { cat_now(&p, &d, &mut c, t + Duration::from_millis(i * 16)); }
+                assert!(!c.moving(None, t + Duration::from_millis(960)));
+                let q = cat_now(&p, &d, &mut c, t + Duration::from_millis(960)).unwrap();
+                assert_eq!(q.foot, foot);
+                assert!(!on(q.paws[0]) && !on(q.paws[1]));
+            }
+            // (two held: a paw each, whichever side they're on)
+            let (mut c, t) = (Counts::default(), Instant::now());
+            for i in [0, 1] { c.key(d.keys[i].code, true, t); }
+            for i in 0..25u64 { cat_now(&p, &d, &mut c, t + Duration::from_millis(i * 16)); }
+            let q = cat_now(&p, &d, &mut c, t + Duration::from_millis(400)).unwrap();
+            assert!(q.paws[0][0] < q.paws[1][0], "{}: arms crossed", set.0);
+            for i in [0, 1] { let b = boxes[i]; assert!(q.paws.iter().any(|a| a[0] >= b[0] && a[0] <= b[0] + b[2]), "{} both", set.0); }
+            let mut pm = tiny_skia::Pixmap::new(w + 40, h + 40).unwrap();
+            paint_pad(&mut p, &mut pm.as_mut(), &d, &mut c, t + Duration::from_millis(400), (20.0, 20.0), 1.0);
+            for y in 0..h + 40 { for x in 0..w + 40 { if x < 18 || x > w + 22 || y < 18 || y > h + 22 { assert!(pm.pixel(x, y).is_some_and(|c| c.alpha() == 0), "{}: ink at {x},{y} of {w}x{h}", set.0); } } }
+            if ax + w as f32 + 40.0 > 1240.0 { ax = 10.0; ay += 250.0; }
+            all.draw_pixmap(ax as i32, ay as i32, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            ax += w as f32 + 40.0;
+        }
+        // (switched off: the keys as they were)
+        // (the real ones: over them, or alone, and told of the keys they need)
+        for (kind, n) in [("4k", 4), ("7k", 4), ("keyboard", 40), ("mouse", 40)] { for only in [false, true] {
+            let d = Pad::of(&serde_json::json!({ "gaming": { "pad": { "cat": true, "catKind": kind, "catOnly": only, "numbers": [] } } }));
+            assert!(d.real.is_some() && d.cat.is_none() && d.codes().len() >= n && d.keys.is_empty() == only, "{kind}");
+            let (w, h) = pad_size(&d);
+            let (mut c, t) = (Counts::default(), Instant::now());
+            assert!(d.hear(&mut c, 36, true, t) && c.total == 1);
+            // (a key that isn't one of those picked isn't counted)
+            d.hear(&mut c, 30, true, t);
+            assert_eq!(c.total, 1);
+            let mut pm = tiny_skia::Pixmap::new(w + 40, h + 40).unwrap();
+            paint_pad(&mut p, &mut pm.as_mut(), &d, &mut c, t, (20.0, 20.0), 1.0);
+            for y in 0..h + 40 { for x in 0..w + 40 { if x < 18 || x > w + 22 || y < 18 || y > h + 22 { assert!(pm.pixel(x, y).is_some_and(|c| c.alpha() == 0), "{kind}: ink at {x},{y} of {w}x{h}"); } } }
+        } }
+        let v = |c: bool| Pad { keys: preset("4k"), ..Pad::of(&serde_json::json!({ "gaming": { "pad": { "cat": c, "catKind": "own" } } })) };
+        assert!(pad_size(&v(false)).1 < pad_size(&v(true)).1 && v(false).cat.is_none());
+        if let Ok(f) = std::env::var("MONOLITH_CATPAD_PIC") { for c in all.data_mut().chunks_exact_mut(4) { c.swap(0, 2); } all.save_png(f).unwrap(); }
+    }
+
     #[test]
     fn drawn_whole_at_every_size() {
         let mut p = Painter::new();
@@ -773,7 +937,7 @@ mod tests {
             let ink = |x: u32, y: u32| pm.pixel(x, y).is_some_and(|c| c.alpha() > 0);
             assert!((0..w + 40).any(|x| (0..hh + 40).any(|y| ink(x, y))));
             for y in 0..hh + 40 { for x in (0..16).chain(w + 24..w + 40) { assert!(!ink(x, y), "{size} {line} {back}: ink at {x},{y} of {w}x{hh}"); } }
-            let d = Pad { keys: preset("wasd"), numbers: NUMBERS.iter().map(|x| x.0.to_string()).collect(), under: "count".into(), fades: true, trail: Some(Trail { high: 400.0, wide: 1.0, round: true, fades: false, ..Trail::of(&Value::Null) }), look };
+            let d = Pad { keys: preset("wasd"), numbers: NUMBERS.iter().map(|x| x.0.to_string()).collect(), under: "count".into(), fades: true, trail: Some(Trail { high: 400.0, wide: 1.0, round: true, fades: false, ..Trail::of(&Value::Null) }), look, cat: None, real: None, mine: Vec::new() };
             let (w, hh) = pad_size(&d);
             let mut pm = tiny_skia::Pixmap::new(w + 40, hh + 40).unwrap();
             let (mut c, t) = (Counts::default(), Instant::now());

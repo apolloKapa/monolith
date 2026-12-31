@@ -6,6 +6,7 @@ use serde_json::Value;
 use tiny_skia::{Color, FilterQuality, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Transform};
 
 use crate::draw::{lerp, mid, Motion, Painter, ENTER, EXIT, OUT_CUBIC, STANDARD};
+use crate::wshape::Turn;
 use crate::widedit::{geo, spec_of, Drag, DropWhat, Edit, FieldKind, Geo, Hit, Zone, PW};
 use crate::wspec::{self, Ctl, Opt};
 
@@ -153,9 +154,9 @@ impl Ui<'_, '_> {
         }
     }
     /// a box's outline, turned with its widget
-    fn outline(&mut self, own: [f32; 4], turn: Option<(f32, f32, f32)>, col: Color, width: f32) { self.outline_kept(own, turn, col, width, true) }
+    fn outline(&mut self, own: [f32; 4], turn: Option<Turn>, col: Color, width: f32) { self.outline_kept(own, turn, col, width, true) }
     /// …`keep`: its picture kept for the next time (not while it's being sized: each size once)
-    fn outline_kept(&mut self, own: [f32; 4], turn: Option<(f32, f32, f32)>, col: Color, width: f32, keep: bool) {
+    fn outline_kept(&mut self, own: [f32; 4], turn: Option<Turn>, col: Color, width: f32, keep: bool) {
         let s = self.s;
         let (x, y, w, h) = ((own[0] - self.ox) * s, (own[1] - self.oy) * s, (own[2] * s).max(1.0), (own[3] * s).max(1.0));
         let wavy = crate::draw::look().wavy && own[2] >= 40.0 && own[3] >= 40.0;
@@ -199,7 +200,9 @@ impl Ui<'_, '_> {
         let view = turn.is_none().then(|| [-width * s, -width * s, self.pm.width() as f32 + width * s, self.pm.height() as f32 + width * s]);
         let path = if wavy { wavy_box(x, y, w, h, 2.5 * s, 22.0 * s, view) } else { tiny_skia::Rect::from_xywh(x, y, w, h).map(PathBuilder::from_rect) };
         let Some(path) = path else { return };
-        let t = match turn { Some((cx, cy, a)) => Transform::from_rotate_at(a, (cx - self.ox) * s, (cy - self.oy) * s), None => Transform::identity() };
+        let t = match turn { Some(Turn::By(cx, cy, a)) => Transform::from_rotate_at(a, (cx - self.ox) * s, (cy - self.oy) * s), _ => Transform::identity() };
+        let (ox, oy) = (self.ox, self.oy);
+        let path = match turn { Some(w @ Turn::Warp(_)) => { let Some(p) = laid(&path, |p| { let q = w.onto(p.x / s + ox, p.y / s + oy); ((q.0 - ox) * s, (q.1 - oy) * s) }) else { return }; p } _ => path };
         self.pm.stroke_path(&path, &paint, &stroke, t, None);
     }
     fn line(&mut self, a: (f32, f32), b: (f32, f32), col: Color, width: f32) {
@@ -250,7 +253,13 @@ impl Ui<'_, '_> {
     fn field(&mut self, x: f32, y: f32, w: f32, h: f32, text: &str, hint: &str, active: bool) {
         let c = self.c;
         if active { self.rect(x, y, w, h, 9.0, c.accent); self.rect(x + 1.5, y + 1.5, w - 3.0, h - 3.0, 7.5, c.high); } else { self.rect(x, y, w, h, 9.0, c.high); }
-        let shown = if active { format!("{text}|") } else { text.to_string() };
+        if active {
+            let s = self.s;
+            let at = crate::typed::laid_at(self.ox * s, self.oy * s, || self.p.typed_in(&mut self.pm, crate::draw::mid("typed-widget", 0), crate::i18n::ours(text), (x + 10.0 - self.ox) * s, (y + h / 2.0 - self.oy) * s, 12.0 * s, (w - 22.0) * s, c.text, 0, true)) / s + self.ox;
+            self.rect(at + 0.5, y + h / 2.0 - 8.0, 1.5, 16.0, 0.0, c.accent);
+            return;
+        }
+        let shown = text.to_string();
         if shown.is_empty() { let t = self.fit(hint, 12.0, 0, w - 20.0); self.text(&t, x + 10.0, y + h / 2.0, 12.0, alpha(c.sub, 0.8), 0); }
         else {
             // (too long: its end shows, where you're typing)
@@ -261,8 +270,19 @@ impl Ui<'_, '_> {
     }
 }
 
-fn turn_pt(x: f32, y: f32, turn: Option<(f32, f32, f32)>) -> (f32, f32) {
-    match turn { Some((cx, cy, a)) => { let r = a.to_radians(); let (dx, dy) = (x - cx, y - cy); (cx + dx * r.cos() - dy * r.sin(), cy + dx * r.sin() + dy * r.cos()) } None => (x, y) }
+fn turn_pt(x: f32, y: f32, turn: Option<Turn>) -> (f32, f32) { turn.map_or((x, y), |t| t.onto(x, y)) }
+/// an outline laid where the widget is: each of its points where that's shown
+fn laid(path: &tiny_skia::Path, f: impl Fn(tiny_skia::Point) -> (f32, f32)) -> Option<tiny_skia::Path> {
+    use tiny_skia::PathSegment as S;
+    let mut b = PathBuilder::new();
+    for g in path.segments() { match g {
+        S::MoveTo(p) => { let p = f(p); b.move_to(p.0, p.1); }
+        S::LineTo(p) => { let p = f(p); b.line_to(p.0, p.1); }
+        S::QuadTo(q, p) => { let (q, p) = (f(q), f(p)); b.quad_to(q.0, q.1, p.0, p.1); }
+        S::CubicTo(q, r, p) => { let (q, r, p) = (f(q), f(r), f(p)); b.cubic_to(q.0, q.1, r.0, r.1, p.0, p.1); }
+        S::Close => b.close(),
+    } }
+    b.finish()
 }
 fn num(v: &Value) -> f64 { v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(0.0) }
 /// a value as the lists name it
@@ -296,7 +316,7 @@ fn preview_face(p: &mut Painter, kind: &str, face: &str, s: f32, ctx: &crate::wi
 fn widgets(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, zones: &mut Vec<Zone>) {
     let (s, c) = (ui.s, ui.c);
     let hover_i = match e.hover { Some(Hit::Item(i)) | Some(Hit::Edge(i, _)) | Some(Hit::Twist(i)) => Some(i), _ => None };
-    let held = match e.drag { Some(Drag::Move { i, .. }) | Some(Drag::Resize { i, .. }) | Some(Drag::Twist { i, .. }) => Some(i), _ => None };
+    let held = match e.drag { Some(Drag::Move { i, .. }) | Some(Drag::Resize { i, .. }) | Some(Drag::Twist { i, .. }) | Some(Drag::Shape { i, .. }) => Some(i), _ => None };
     let mut top: Option<(usize, Geo)> = None;
     let hosted = e.hosted();
     for (i, g) in e.on(name) {
@@ -331,7 +351,8 @@ fn widgets(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, zon
             match g.turn() {
                 // (laid over with the shell's own blend: tiny-skia's draw_pixmap took most of a frame)
                 None => crate::draw::blit_over(&mut ui.pm, px, ((own[0] - ui.ox) * s).round() as i32, ((own[1] - ui.oy) * s).round() as i32, None),
-                Some((cx, cy, a)) => crate::draw::blit_turned(&mut ui.pm, px, ((own[0] - ui.ox) * s).round() as i32, ((own[1] - ui.oy) * s).round() as i32, a, (cx - ui.ox) * s, (cy - ui.oy) * s),
+                Some(Turn::Warp(_)) => if let Some(m) = &g.map { crate::wshape::blit(&mut ui.pm, px, m, s, room as f32, (ui.ox - g.x) * s, (ui.oy - g.y) * s) },
+                Some(Turn::By(cx, cy, a)) => crate::draw::blit_turned(&mut ui.pm, px, ((own[0] - ui.ox) * s).round() as i32, ((own[1] - ui.oy) * s).round() as i32, a, (cx - ui.ox) * s, (cy - ui.oy) * s),
             }
         }
         let sel = e.selected == Some(i);
@@ -355,7 +376,8 @@ fn widgets(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, zon
         if !e.fixed(i) { edge_zones(zones, i, g.own(), g.turn()); }
         // (on whole pixels with its outline)
         let own = if g.turn().is_none() { [(own[0] * s).floor() / s, (own[1] * s).floor() / s, own[2], own[3]] } else { own };
-        if !e.fixed(i) { corners(ui, own, g.turn()); }
+        let pulled = e.shaping(i);
+        if pulled { grips(ui, own, g.turn()); } else if !e.fixed(i) { corners(ui, own, g.turn()); }
         // (a part of the lock screen's design isn't turned)
         if e.part(i).is_some() { return; }
         let corner = turn_pt(own[0] + own[2], own[1], g.turn());
@@ -377,7 +399,7 @@ fn widgets(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, zon
 }
 
 /// a widget's edges and corners to hold (over its own zone)
-fn edge_zones(zones: &mut Vec<Zone>, i: usize, o: [f32; 4], turn: Option<(f32, f32, f32)>) {
+fn edge_zones(zones: &mut Vec<Zone>, i: usize, o: [f32; 4], turn: Option<Turn>) {
     let t = 10f32.min(o[2] / 4.0).min(o[3] / 4.0).max(4.0);
     let cs = 18f32.min(o[2] / 3.0).min(o[3] / 3.0).max(6.0);
     let mut z = |r: [f32; 4], e: u8| zones.push(Zone { r, turn, hit: Hit::Edge(i, e) });
@@ -391,13 +413,29 @@ fn edge_zones(zones: &mut Vec<Zone>, i: usize, o: [f32; 4], turn: Option<(f32, f
     z([o[0] + o[2] - cs / 2.0, o[1] + o[3] - cs / 2.0, cs, cs], 4 | 8);
 }
 /// the dots at its corners and the middles of its sides: where it's held to resize
-fn corners(ui: &mut Ui, o: [f32; 4], turn: Option<(f32, f32, f32)>) {
+fn corners(ui: &mut Ui, o: [f32; 4], turn: Option<Turn>) {
     let c = ui.c;
     for (fx, fy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.0), (0.5, 1.0), (0.0, 0.5), (1.0, 0.5)] {
         let (x, y) = turn_pt(o[0] + o[2] * fx, o[1] + o[3] * fy, turn);
         let r = if fx == 0.5 || fy == 0.5 { 3.5 } else { 5.0 };
         ui.rect(x - r - 1.5, y - r - 1.5, 2.0 * r + 3.0, 2.0 * r + 3.0, r + 1.5, c.frame);
         ui.rect(x - r, y - r, 2.0 * r, 2.0 * r, r, c.accent);
+    }
+}
+
+/// its four corners to pull, each by itself (the corners button on its bar): squares, not dots
+fn grips(ui: &mut Ui, o: [f32; 4], turn: Option<Turn>) {
+    let c = ui.c;
+    for (fx, fy) in [(0.5, 0.0), (0.5, 1.0), (0.0, 0.5), (1.0, 0.5)] {
+        let (x, y) = turn_pt(o[0] + o[2] * fx, o[1] + o[3] * fy, turn);
+        ui.rect(x - 5.0, y - 5.0, 10.0, 10.0, 2.5, c.frame);
+        ui.rect(x - 3.5, y - 3.5, 7.0, 7.0, 1.5, c.accent);
+    }
+    for (fx, fy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let (x, y) = turn_pt(o[0] + o[2] * fx, o[1] + o[3] * fy, turn);
+        ui.rect(x - 9.0, y - 9.0, 18.0, 18.0, 4.5, c.frame);
+        ui.rect(x - 7.0, y - 7.0, 14.0, 14.0, 3.0, c.accent);
+        ui.rect(x - 3.5, y - 3.5, 7.0, 7.0, 1.5, c.on_accent);
     }
 }
 
@@ -519,7 +557,7 @@ fn opt_row(ui: &mut Ui, e: &mut Edit, k: usize, o: &Opt, v: &Value, x: f32, y: f
             let t = ui.fit(crate::i18n::tr(name), 12.5, 5, cw - 60.0);
             let tw = ui.w(&t, 12.5, 5);
             let tx = x + (cw - tw - 26.0) / 2.0;
-            ui.icon("edit", tx + 9.0, y + 19.0, 18.0, c.on_accent, true);
+            ui.icon(if o.key == "flat" { "deployed_code" } else { "edit" }, tx + 9.0, y + 19.0, 18.0, c.on_accent, true);
             ui.text(&t, tx + 26.0, y + 19.0, 12.5, c.on_accent, 5);
             zones.push(Zone { r: [x, y, cw, 38.0], turn: None, hit: Hit::Go(k) });
             return;
@@ -783,12 +821,14 @@ fn bar(ui: &mut Ui, e: &mut Edit, l: &Chosen, zones: &mut Vec<Zone>) {
     if l.kind == crate::wcustom::KIND { btns.push(("edit", Hit::Build(i), false)); }
     if l.kind == "image" { btns.push(("add_photo_alternate", Hit::Picture(i), false)); }
     // (a second one of it; a part of the lock screen's design is the only one)
-    if part.is_none() { btns.push(("content_copy", Hit::Twin(i), false)); }
+    if part.is_none() { btns.push(("content_copy", Hit::Twin(i), false)); btns.push(("deployed_code", Hit::Shape(i), false)); }
     for (n, (ic, hit, danger)) in btns.iter().enumerate() {
         let k = ui.hov(*hit, e.hover == Some(*hit));
         if *danger { if k > 0.01 { ui.rect(bx, mid_y - 16.0, 32.0, 32.0, 10.0, alpha(c.danger, 0.2 * k)); } }
-        else { ui.rect(bx, mid_y - 16.0, 32.0, 32.0, 10.0, lerp(c.high, c.control, k)); }
-        ui.icon(ic, bx + 16.0, mid_y, 19.0, if *danger { c.danger } else { c.text }, false);
+        // (its corners being pulled: lit)
+        let lit = matches!(hit, Hit::Shape(i) if e.shaping(*i));
+        if !*danger { ui.rect(bx, mid_y - 16.0, 32.0, 32.0, 10.0, if lit { lerp(c.accent, c.on_accent, 0.12 * k) } else { lerp(c.high, c.control, k) }); }
+        ui.icon(ic, bx + 16.0, mid_y, 19.0, if *danger { c.danger } else if lit { c.on_accent } else { c.text }, lit);
         zones.push(Zone { r: [bx, mid_y - 16.0, 32.0, 32.0], turn: None, hit: *hit });
         if n == 0 && btns.len() > 1 { ui.rect(bx - 6.0, mid_y - 11.0, 1.0, 22.0, 0.0, c.hair); bx -= 12.0; }
         bx -= 38.0;
@@ -969,15 +1009,18 @@ fn tool_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32) -> Tool 
     parts.push(("Grid".into(), if snap { "grid_on" } else { "grid_off" }, snap, Hit::Grid));
     if snap { parts.push(("#".into(), "", false, Hit::GridSize)); }
     parts.push(("Distances".into(), "straighten", e.distances(), Hit::Distances));
+    parts.push(("Undo".into(), "undo", false, Hit::Undo));
+    parts.push(("Redo".into(), "redo", false, Hit::Redo));
     parts.push((if armed { "Sure?" } else { "Reset" }.into(), "restart_alt", armed, Hit::Reset));
     parts.push(("Done".into(), "check", true, Hit::Done));
     let lead = 22.0 + 8.0 + tw(p, "Editing", 13.0, 5) + 12.0;
-    // (too wide for a narrow screen: the buttons keep only their icons)
+    // (too wide for a narrow screen: the buttons keep only their icons; Undo and Redo are only that)
+    let bare = |h: &Hit| matches!(h, Hit::Undo | Hit::Redo);
     let width = |p: &mut Painter, short: bool| -> f32 {
         let mut t = lead;
         for (label, icon, _, _h) in &parts {
-            if matches!(_h, Hit::Add | Hit::Grid | Hit::Reset) { t += 9.0; }
-            t += 8.0 + if label.is_empty() { 240.0 } else if label == "#" { 104.0 } else if short && !icon.is_empty() && label != "Done" { 42.0 } else { 24.0 + if icon.is_empty() { 0.0 } else { 24.0 } + tw(p, label, 12.5, 5) };
+            if matches!(_h, Hit::Add | Hit::Grid | Hit::Undo) { t += 9.0; }
+            t += 8.0 + if label.is_empty() { 240.0 } else if label == "#" { 104.0 } else if bare(_h) || short && !icon.is_empty() && label != "Done" { 42.0 } else { 24.0 + if icon.is_empty() { 0.0 } else { 24.0 } + tw(p, label, 12.5, 5) };
         }
         t + 16.0
     };
@@ -990,6 +1033,7 @@ fn tool_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32) -> Tool 
         else if e.adding { "Drag a card or one of its looks onto the screen  ·  click one for a free place  ·  pull a widget's edge to resize it  ·  type to find one" } else if none { "Nothing here yet: Add widget" }
         else if e.design.is_some() && e.selected.is_none() { "Click a part to change it  ·  drag one to move it  ·  Parts brings back what was taken away" }
         else if e.selected.is_some_and(|i| e.part(i).is_some()) { if e.selected.is_some_and(|i| e.fixed(i)) { "Drag to move" } else { "Drag to move  ·  pull an edge to resize" } } else if e.selected.is_none() { "Click a widget to change its look and settings  ·  drag one to move it" }
+        else if e.selected.is_some_and(|i| e.shaping(i)) { "Pull a corner where you want it  ·  a side moves both of its corners  ·  Ctrl: freely  ·  the cube again when it's done" }
         else if lw < 1500.0 { "Drag to move  ·  pull an edge to resize  ·  the round handle turns it" }
         else { "Drag to move (Ctrl: freely)  ·  pull an edge to resize  ·  the round handle turns it" };
     let hw = tw(p, hint, 11.5, 0);
@@ -1039,7 +1083,7 @@ fn toolbar(ui: &mut Ui, e: &mut Edit, t: &Tool, lw: f32, zones: &mut Vec<Zone>) 
     let mut x = bx + 8.0 + t.lead;
     for (label, icon, lit, hit) in &t.parts {
         // (a thin line between the groups: adding, the grid, starting over and done)
-        if matches!(hit, Hit::Add | Hit::Grid | Hit::Reset) { ui.rect(x + 0.5, mid_y - 12.0, 1.0, 24.0, 0.0, c.hair); x += 9.0; }
+        if matches!(hit, Hit::Add | Hit::Grid) || (*hit == Hit::Undo && !e.building()) { ui.rect(x + 0.5, mid_y - 12.0, 1.0, 24.0, 0.0, c.hair); x += 9.0; }
         if label.is_empty() {
             ui.segmented(zones, 1, x, by + 7.0, 240.0, 38.0, &["Desktop".to_string(), "Lock screen".to_string()], Some(e.lock as usize), |j| hov == Some(Hit::Mode(j == 1)), |j| Hit::Mode(j == 1));
             x += 248.0;
@@ -1051,6 +1095,12 @@ fn toolbar(ui: &mut Ui, e: &mut Edit, t: &Tool, lw: f32, zones: &mut Vec<Zone>) 
             let open = matches!(&e.drop, Some(d) if d.what == DropWhat::Grid);
             ui.drop_field(zones, x, by + 7.0, 104.0, 38.0, 10.0, &format!("{} px", e.grid() as i32), open, hov == Some(Hit::GridSize), Hit::GridSize);
             x += 112.0;
+        } else if !e.building() && matches!(hit, Hit::Undo | Hit::Redo) {
+            // (only their arrows; nothing to take back: faint, and not to be pressed)
+            let can = !(if *hit == Hit::Undo { &e.undo } else { &e.redo }).is_empty();
+            if can { ui.button(zones, x, by + 7.0, 38.0, "", icon, false, hov == Some(*hit), *hit); }
+            else { ui.icon(icon, x + 21.0, by + 26.0, 18.0, alpha(c.text, 0.35), false); }
+            x += 50.0;
         } else {
             x += ui.button(zones, x, by + 7.0, 38.0, if short && label != "Done" { "" } else { label }, icon, *lit, hov == Some(*hit), *hit) + 8.0;
         }
@@ -1140,7 +1190,11 @@ fn drop_list(ui: &mut Ui, e: &mut Edit, l: &List, zones: &mut Vec<Zone>) {
     zones.push(Zone { r: [x, y, w, hgt], turn: None, hit: Hit::DropList });
     if head > 0.0 {
         ui.icon("search", x + 20.0, y + 6.0 + 17.0, 16.0, c.sub, false);
-        if filter.is_empty() { ui.text("Type to search", x + 34.0, y + 6.0 + 17.0, 12.0, alpha(c.sub, 0.8), 0); } else { ui.text(&format!("{filter}|"), x + 34.0, y + 6.0 + 17.0, 12.0, c.text, 0); }
+        if filter.is_empty() { ui.text("Type to search", x + 34.0, y + 6.0 + 17.0, 12.0, alpha(c.sub, 0.8), 0); } else {
+            let s = ui.s;
+            let at = crate::typed::laid_at(ui.ox * s, ui.oy * s, || ui.p.typed_in(&mut ui.pm, crate::draw::mid("typed-widget", 1), filter, (x + 34.0 - ui.ox) * s, (y + 23.0 - ui.oy) * s, 12.0 * s, (w - 48.0) * s, c.text, 0, true)) / s + ui.ox;
+            ui.rect(at + 0.5, y + 15.0, 1.5, 16.0, 0.0, c.accent);
+        }
     }
     let rh = l.rh;
     let win = [x + 6.0, y + 6.0 + head, w - 12.0, l.rows * rh];
@@ -1198,7 +1252,7 @@ fn pick_card(ui: &mut Ui, e: &mut Edit, c: &crate::cpick::CPick, typing: Option<
     let (cx, cy, cw, ch) = c.card(bounds);
     // (a soft shadow under it: it lies over the panel and the widgets)
     for (k, a) in [(6.0, 0.05), (3.0, 0.08), (1.0, 0.1)] { Painter::pill(&mut ui.pm, (cx - ox - k) * ui.s, (cy - oy - k + 3.0) * ui.s, (cw + 2.0 * k) * ui.s, (ch + 2.0 * k) * ui.s, (16.0 + k) * ui.s, crate::draw::c(0, 0, 0, (a * 255.0) as u8)); }
-    let parts = crate::cpick::card(ui.p, &mut ui.pm, &here, b, ui.s);
+    let parts = crate::typed::laid_at(ox * ui.s, oy * ui.s, || crate::cpick::card(ui.p, &mut ui.pm, &here, b, ui.s));
     e.cp_presets = (0..12).map(|n| crate::cpick::preset(ui.p, n)).collect();
     zones.push(Zone { r: [cx, cy, cw, ch], turn: None, hit: Hit::Cp(0) });
     for (x, y, w, h, part) in parts { zones.push(Zone { r: [x + ox, y + oy, w, h], turn: None, hit: Hit::Cp(part) }); }
@@ -1307,7 +1361,7 @@ fn scene_parts(e: &Edit, name: &str, lw: f32, lh: f32, gens: &mut std::collectio
     if e.building() { return vec![(key(&|h| { 77u8.hash(h); bits(h, &[lw, lh]); }), [0.0, 0.0, lw, lh])]; }
     out.push((key(&|h| { e.snap().hash(h); bits(h, &[e.grid(), lw, lh]); }), [0.0, 0.0, lw, lh]));
     let hover_i = match e.hover { Some(Hit::Item(i)) | Some(Hit::Edge(i, _)) | Some(Hit::Twist(i)) => Some(i), _ => None };
-    let held = match e.drag { Some(Drag::Move { i, .. }) | Some(Drag::Resize { i, .. }) | Some(Drag::Twist { i, .. }) => Some(i), _ => None };
+    let held = match e.drag { Some(Drag::Move { i, .. }) | Some(Drag::Resize { i, .. }) | Some(Drag::Twist { i, .. }) | Some(Drag::Shape { i, .. }) => Some(i), _ => None };
     let twisting = matches!(e.drag, Some(Drag::Twist { .. }));
     for (i, g) in e.on(name) {
         let id = e.items[i]["id"].as_str().unwrap_or("").to_string();
@@ -1317,7 +1371,7 @@ fn scene_parts(e: &Edit, name: &str, lw: f32, lh: f32, gens: &mut std::collectio
         let n = *n;
         let sel = e.selected == Some(i);
         let named = e.quiet && empty_when_quiet(&e.items[i]);
-        let k = key(&|h| { i.hash(h); id.hash(h); n.hash(h); bits(h, &[g.x, g.y, g.bw, g.bh, g.w, g.h, g.a]); (sel, hover_i == Some(i), held == Some(i), sel && twisting, e.hover == Some(Hit::Twist(i)), named).hash(h); });
+        let k = key(&|h| { i.hash(h); id.hash(h); n.hash(h); bits(h, &[g.x, g.y, g.bw, g.bh, g.w, g.h, g.a]); bits(h, &g.pose.corners); bits(h, &[g.pose.tilt.0, g.pose.tilt.1]); (sel && e.shaping(i)).hash(h); (sel, hover_i == Some(i), held == Some(i), sel && twisting, e.hover == Some(Hit::Twist(i)), named).hash(h); });
         let o = g.own();
         // (upright: all that's drawn of it here is its outline and what's on it, so its parts are
         // its four sides, not its whole box. A hover or a step of a drag drew the box again, with
@@ -1461,7 +1515,7 @@ fn changed(a: &Pixmap, b: &Pixmap) -> [i32; 4] {
 
 fn part_of(h: &Hit) -> Option<Part> {
     Some(match h {
-        Hit::Bar | Hit::Look(_) | Hit::Picture(_) | Hit::Turn(_) | Hit::Tune | Hit::Remove(_) | Hit::Twin(_) | Hit::Build(_) | Hit::Dup | Hit::DelPiece => Part::Bar,
+        Hit::Bar | Hit::Look(_) | Hit::Picture(_) | Hit::Turn(_) | Hit::Shape(_) | Hit::Tune | Hit::Remove(_) | Hit::Twin(_) | Hit::Build(_) | Hit::Dup | Hit::DelPiece => Part::Bar,
         Hit::Undo | Hit::Redo | Hit::Start | Hit::BuildDone => Part::Tool,
         Hit::Go(_) => Part::Opts,
         Hit::Panel | Hit::Face(_) | Hit::Group(_) | Hit::Toggle(_) | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) | Hit::AppUp(..) | Hit::AppDel(..) => Part::Opts,
@@ -1711,7 +1765,7 @@ impl Stage {
                     if e.building() { keyed(&(l.bar, hb, e.piece().map(|(j, o)| (j, crate::wcustom::label(&o), o["t"].to_string())))) } else { keyed(&(l.i, &l.kind, e.items[l.i]["face"].as_str(), l.bar, hb)) },
                     {
                         // (all but how far they're scrolled: the same and only scrolled, they're one long picture moved)
-                        e.opt_key = keyed(&(l.i, l.panel, ho, l.rows.iter().map(|r| (r.0.key.as_str(), r.1.to_string(), r.2)).collect::<Vec<_>>(), e.field.as_ref().map(|f| (f.k, f.kind as u8, f.buf.as_str())), &drop_now, format!("{:?}", e.drag), e.thumbs.len(), e.previews.len(), l.gal.tab, (tones, e.cpick.as_ref().map(|c| (c.row, c.code())), name, s.to_bits())));
+                        e.opt_key = keyed(&(l.i, l.panel, ho, l.rows.iter().map(|r| (r.0.key.as_str(), r.1.to_string(), r.2)).collect::<Vec<_>>(), e.field.as_ref().map(|f| (f.k, f.kind as u8, f.buf.as_str(), crate::typed::stamp(&f.buf))), &drop_now, format!("{:?}", e.drag), e.thumbs.len(), e.previews.len(), l.gal.tab, (tones, e.cpick.as_ref().map(|c| (c.row, c.code())), name, s.to_bits())));
                         keyed(&(e.opt_key, e.opt_scroll))
                     },
                 ),
@@ -1734,7 +1788,7 @@ impl Stage {
         }
         if fresh || inner(self, Part::Tool) {
             let t = here.then(|| tool_lay(p, s, e, name, lw));
-            let k = if !fresh { old(self, Part::Tool) } else { t.as_ref().map_or(0, |t| keyed(&(format!("{:?}", t.parts), t.short, t.total, t.hint, e.lock, e.grid(), &drop_now, ht, lw))) };
+            let k = if !fresh { old(self, Part::Tool) } else { t.as_ref().map_or(0, |t| keyed(&(format!("{:?}", t.parts), t.short, t.total, t.hint, e.lock, e.grid(), &drop_now, ht, (lw, e.undo.is_empty(), e.redo.is_empty())))) };
             self.put(Part::Tool, 0, k, t.as_ref().map(|t| tool_box(t, lw)), (0.5, 0.0), p, s, 0, |ui, z| if let Some(t) = &t { toolbar(ui, e, t, lw, z) });
         }
         if fresh || inner(self, Part::Style) {
@@ -1752,7 +1806,7 @@ impl Stage {
             let (tag, up) = l.as_ref().map_or((0, false), |l| (l.tag, l.up));
             // (a font list: drawn again as the names in their own fonts come)
             let names = l.as_ref().is_some_and(|l| l.fonts).then(|| crate::draw::NAMES_GEN.load(std::sync::atomic::Ordering::SeqCst));
-            let k = if !fresh && !glide_l { old(self, Part::List) } else { l.as_ref().map_or(0, |l| keyed(&(l.bx, l.items.len(), &l.cur, &l.filter, e.drop.as_ref().map(|d| d.scroll), hl, matches!(e.drag, Some(Drag::Bar { list: true, .. })), names))) };
+            let k = if !fresh && !glide_l { old(self, Part::List) } else { l.as_ref().map_or(0, |l| keyed(&(l.bx, l.items.len(), &l.cur, &l.filter, crate::typed::stamp(&l.filter), e.drop.as_ref().map(|d| d.scroll), hl, matches!(e.drag, Some(Drag::Bar { list: true, .. })), names))) };
             self.put(Part::List, tag, k, l.as_ref().map(|l| l.bx), (0.5, if up { 1.0 } else { 0.0 }), p, s, 0, |ui, z| if let Some(l) = &l { drop_list(ui, e, l, z) });
         }
 
@@ -1762,7 +1816,7 @@ impl Stage {
             let bounds = (8.0, 8.0, lw - 8.0, lh - 8.0);
             let bx = c.as_ref().map(|c| { let b = c.card(bounds); [b.0, b.1, b.2, b.3] });
             let typing = e.field.as_ref().filter(|f| f.kind == FieldKind::Hex && c.as_ref().is_some_and(|c| c.row == f.k)).map(|f| f.buf.clone());
-            let k = if !fresh { old(self, Part::Pick) } else { keyed(&(bx, c.as_ref().map(|c| (c.row, c.code(), c.h.to_bits())), &typing, e.hover.filter(|h| matches!(h, Hit::Cp(_))))) };
+            let k = if !fresh { old(self, Part::Pick) } else { keyed(&(bx, c.as_ref().map(|c| (c.row, c.code(), c.h.to_bits())), &typing, typing.as_ref().map(|t| crate::typed::stamp(t)), e.hover.filter(|h| matches!(h, Hit::Cp(_))))) };
             let tag = c.as_ref().map_or(0, |c| c.row);
             self.put(Part::Pick, tag, k, bx, (0.5, 0.0), p, s, 0, |ui, z| if let Some(c) = &c { pick_card(ui, e, c, typing, bounds, z) });
         }

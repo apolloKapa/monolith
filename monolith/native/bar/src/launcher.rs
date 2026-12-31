@@ -719,8 +719,7 @@ pub fn field(p: &mut Painter, pm: &mut PixmapMut, kind: Kind, query: &str, n: us
     let hint = match kind { Kind::Apps => "Search your apps", Kind::Clipboard => "Search what you copied", Kind::Emoji => "Search emojis", Kind::Power => "Lock, log out, restart…", Kind::Keys => "Search your keybinds", Kind::Windows => "Go to a window" };
     // (what's typed arrives letter by letter and the cursor glides after it: typed.rs)
     let tid = crate::draw::mid("typed-list", kind as usize);
-    let shown = crate::typed::fit_end(p, query, 15.0 * s, fx + fw - 20.0 * s - tx);
-    let end = p.typed(pm, tid, &shown, tx, mid, 15.0 * s, text, 0);
+    let end = p.typed_in(pm, tid, query, tx, mid, 15.0 * s, fx + fw - 20.0 * s - tx, text, 0, false);
     let ha = crate::typed::hint(tid, query.is_empty());
     if ha > 0.01 { p.text(pm, hint, tx + 6.0 * s, mid, 15.0 * s, crate::typed::faded(dim, ha), false); }
     Painter::pill(pm, end + 2.0 * s * (1.0 - ha), mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
@@ -1317,8 +1316,7 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
     let tid = crate::draw::mid("typed-launcher", 0);
     // (longer than the field: its end, after "…", so what's typed and the caret stay in it; it ran
     // out past the field and the launcher's edge)
-    let shown = crate::typed::fit_end(p, v.query, 16.0 * s, fx + fw - 20.0 * s - tx);
-    let end = p.typed(&mut pm, tid, &shown, tx, mid, 16.0 * s, text, 0);
+    let end = p.typed_in(&mut pm, tid, v.query, tx, mid, 16.0 * s, fx + fw - 20.0 * s - tx, text, 0, false);
     let ha = crate::typed::hint(tid, v.query.is_empty());
     if ha > 0.01 { p.text(&mut pm, "Search apps   ·   > run   ·   : emoji   ·   / files", tx, mid, 16.0 * s, crate::typed::faded(dim, ha), false); }
     Painter::pill(&mut pm, end + 1.0 * s - 3.0 * s * ha, mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);

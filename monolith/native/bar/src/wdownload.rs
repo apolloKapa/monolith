@@ -205,8 +205,8 @@ pub fn inside(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
     // the title; × and the folder at its right
     let mid = 27.0;
     icon(p, pm, "download", (pad + 9.0) * s, mid * s, 20.0 * s, accent, true);
-    p.text_k(pm, "Download", (pad + 26.0) * s, mid * s, 15.0 * s, text, 3);
     cv::head_buttons(p, pm, &[("folder_open", FOLDER)], &jobs, (lw - pad, mid), s, n, &mut out);
+    cv::head_title(p, pm, "Download", (pad + 26.0, mid), s, text, &out);
 
     // the link's box: the link that waits (with × to take it off), else "Paste a link"
     let (fy, fh) = (46.0, 34.0);

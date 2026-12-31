@@ -1,0 +1,28 @@
+#: sky #1c1004 #2c1a06
+#: +glow 0 579 640 120 #ff9d1e 0.24
+#: +glow -420 90 520 520 #91c73c 0.1
+#: only _leaf 6,8,10,11
+#: only _fruit 0,1,2,3,4,5,7,9,12,13
+#: turn leaf _leaf
+#: turn fruit _fruit
+#: pics shade 4 320 34
+#: <ellipse rx="{70:148}" ry="{9:15}" fill="#0c0601" opacity="{0.25:0.6}"/>
+#: dots juice #ffba1d 2 4 6
+# A ripe mango swings, drops and bounces. Its leaf floats down last
+fun Scene() { A.leaf = One("leaf"); A.fruit = One("fruit"); A.shade = All("shade"); A.juice = All("juice"); }
+fun Act() {
+  hang = G(0, 0.26); f = (P - 0.26) / 0.5; r = Math.Sin(hang * 13) * 0.16 * (hang < 1);
+  y = 0 - 350; if (f > 0) y = 0 - 350 * (1 - Drop(f));
+  sq = 0; if (f > 0) sq = Math.Max(0, 1 - Math.Abs(y) / 46) * (1 - Cl(f)) * 0.3;
+  if (f > 0 && f < 1) r = Math.Sin(f * 9) * 0.12 * (1 - f);
+  At(Frame(A.shade, 1 + y / 330), 0 - 30, 588, 1);
+  py = 0.99; px = 0.42; if (hang < 1) { py = 0.27; px = 0.5; }
+  Turn(A.fruit, 0, y, 1, 1 + sq, 1 - sq, r, px, py);
+  for (n = 0; n < 2; n++) {
+    c = (f - 0.364 - n * 0.363) / 0.28; on = (c > 0 && c < 1);
+    for (i = 0; i < 14 - n * 6; i++) { v = (90 + 260 * R[i + n * 30]) / (n + 1); d = v * c * 1.3; if (i % 2) d = 0 - d; At(A.juice[i % 3], d - 30, 579 - Math.Sin(c * 2.6) * v * 0.7, (1 - c) * on); }
+  }
+  g = G(0.62, 0.38); q = 1 - Io(g);
+  Turn(A.leaf, Math.Sin(g * 11) * 130 * q + 60 * q, 0 - 480 * q, g * 6, 1, 1, Math.Sin(g * 11 + 1) * 0.9 * q, A.leaf.x / 370 + 0.5, (A.leaf.y - 215) / 370);
+  Done(0.8, 0.7);
+}

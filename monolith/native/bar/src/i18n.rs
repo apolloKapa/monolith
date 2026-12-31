@@ -300,6 +300,33 @@ mod test {
         }
     }
 
+    /// every title, description and button of Settings' rows is in the catalogues (the English one;
+    /// Spanish has them all). Two dozen never got in, and stayed English in every language
+    #[test]
+    fn settings_rows_are_in_the_catalogue() {
+        let (en, es) = (load("en"), load("es"));
+        let src = include_str!("prefs.rs");
+        let mut left = Vec::new();
+        for mark in ["title: \"", "desc: \"", "label: \""] {
+            for (i, _) in src.match_indices(mark) {
+                let rest = &src[i + mark.len()..];
+                let (mut t, mut esc) = (String::new(), false);
+                for ch in rest.chars() {
+                    if esc { t.push(ch); esc = false; } else if ch == '\\' { esc = true; } else if ch == '"' { break; } else { t.push(ch); }
+                }
+                // (a command and nothing else; a name or a sign)
+                let words = t.chars().filter(|c| c.is_ascii_lowercase()).count() > 2;
+                let command = t.split("  ·  ").all(|c| c.starts_with("monolith ") && !c.contains('('));
+                // (escapes other than quotes: \u{…}, \n. Not looked at)
+                if !words || command || rest[..rest.find("\", ").unwrap_or(0)].contains("\\u{") { continue; }
+                if t == "GitHub" { continue; }
+                if [&en, &es].iter().any(|c| c.get(&t).and_then(|v| v.as_str()).is_none_or(str::is_empty)) { left.push(t); }
+            }
+        }
+        left.sort(); left.dedup();
+        assert!(left.is_empty(), "not in en.json or es.json: {left:#?}");
+    }
+
     /// dates are put together from these names, whole and short: every language has them all.
     /// (The side panel and the widget clocks wrote the English ones, or cut the short ones out
     /// of them: #56)

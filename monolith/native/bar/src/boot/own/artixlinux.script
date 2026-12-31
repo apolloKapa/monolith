@@ -1,0 +1,13 @@
+#: sky #04121a #07202c
+#: +glow 0 400 560 560 #10a0cc 0.26
+#: <path d="M-518 807L-296-44M-344 807L-122-44M-170 807L52-44M4 807L226-44M178 807L400-44M352 807L574-44" stroke="#10a0cc" stroke-opacity=".12"/>
+#: apart _a
+#: fold fa _a.1 0.34,0.35 1.04 16
+#: fold fb _a.0 0.27,0.48 0.33 16
+#: fold fc _a.2 0.86,0.74 1.1 16
+# A sheet of paper unfolds, flap by flap, into the three shards
+fun Scene() { A.f[0] = All("fa"); A.f[1] = All("fb"); A.f[2] = All("fc"); }
+fun Act() {
+  for (i = 0; i < 3; i++) { f = G(0.04 + i * 0.27, 0.36); e = Io(f); Show(Frame(A.f[i], e * 1.0), 0, (1 - e) * (0 - 30), f * 8 * (E < 1)); }
+  Done(1, 0.7);
+}

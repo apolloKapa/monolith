@@ -1,0 +1,34 @@
+Window.SetBackgroundTopColor(0.043, 0.043, 0.047); Window.SetBackgroundBottomColor(0.043, 0.043, 0.047);
+fun Setup() {
+  global.X = CX - LW / 2; global.Y = 640 * U - LH; global.WIN = Math.Max(2.4, BN * 0.07); global.WAS = 0; global.EWAS = 0;
+  S.ground = New("ground", 1); Put(S.ground, X - 40 * U, 641 * U); S.ground.SetOpacity(1);
+  for (i = 0; i < KN; i++) S.k[i] = Pic("b" + i);
+  for (i = 0; i < BN; i++) { S.b[i] = Spr(S.k[BK[i]], 3); S.r[i] = Rnd(i); }
+  one = Image("bone.png"); one = one.Tile(Sz(3 * U), Sz(3 * U));
+  for (i = 0; i < 14; i++) S.m[i] = Spr(one, 2);
+  S.halo = New("halo", 4); Put(S.halo, X - PAD, Y - PAD);
+  S.logo = New("logo", 5); Put(S.logo, X, Y);
+}
+fun Draw() {
+  a = P * (BN + WIN);
+  gone = Io(E * 1.5);
+  from = Math.Max(0, Math.Int(Math.Min(a, WAS) - WIN) - 1);
+  to = Math.Min(BN, Math.Int(Math.Max(a, WAS)) + 2);
+  if (E != EWAS) { from = 0; to = BN; }
+  dust = 0;
+  if (E < 1 || EWAS < 1) for (i = from; i < to; i++) {
+    f = Cl((a - i) / WIN);
+    if (f < 0.72) { b = f / 0.72; b = b * b; } else b = 1 - 0.05 * Math.Sin((f - 0.72) / 0.28 * Math.Pi);
+    Put(S.b[i], X + BX[i], Mix(0 - 60 * U, Y + BY[i], b));
+    S.b[i].SetOpacity(Cl(f * 5) * (1 - gone));
+    if (f > 0.72 && f < 1 && dust < 13) {
+      d = (f - 0.72) * 2; r = S.r[i];
+      y = Y + BY[i] + (LH / 15) - 4 * U - 24 * U * d * (0.6 + r) ;
+      for (j = 0 - 1; j < 2; j += 2) { Put(S.m[dust], X + BX[i] + 12 * U + j * (10 + 70 * d) * U, y); S.m[dust].SetOpacity(0.5 * (1 - f) / 0.28); dust++; }
+    }
+  }
+  for (i = dust; i < 14; i++) S.m[i].SetOpacity(0);
+  global.WAS = a; global.EWAS = E;
+  S.logo.SetOpacity(gone);
+  S.halo.SetOpacity(gone * (0.30 + 0.12 * Math.Sin(T * 2.2)));
+}

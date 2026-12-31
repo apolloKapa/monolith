@@ -49,6 +49,31 @@ fn wheel_steps(kept: &mut (f64, Option<Instant>, Option<(Combo, usize)>), combo:
     steps.min(10.0) as usize
 }
 
+/// the round corners (before it's scaled by `grown`) of a window on its way to fill `full`: its own
+/// size of them, less over the last stretch, none once it's there
+fn growing_radius(corner: f64, full: Size<i32, Logical>, size: Size<i32, Logical>, grown: Option<(f64, f64)>) -> f64 {
+    let Some((sx, sy)) = grown.filter(|(x, y)| *x > 0.01 && *y > 0.01) else { return 0.0 };
+    let gap = (full.w as f64 - size.w as f64 * sx).max(full.h as f64 - size.h as f64 * sy) / 2.0;
+    corner.min(gap.max(0.0)) / sx.max(sy)
+}
+
+#[cfg(test)]
+mod growing_tests {
+    use super::*;
+    #[test]
+    fn a_growing_window_loses_its_corners_at_the_end() {
+        let full: Size<i32, Logical> = (2560, 1440).into();
+        assert_eq!(growing_radius(12.0, full, full, None), 0.0);
+        assert_eq!(growing_radius(12.0, full, full, Some((1.0, 1.0))), 0.0);
+        // (its new picture shown smaller: the corners on the screen are 12 px)
+        let r = growing_radius(12.0, full, full, Some((0.95, 0.95)));
+        assert!((r * 0.95 - 12.0).abs() < 1e-6);
+        assert!(growing_radius(12.0, full, full, Some((0.998, 0.998))) < 3.0);
+        // (still its old picture)
+        assert!((growing_radius(12.0, full, (2500, 1380).into(), Some((1.0, 1.0))) - 12.0).abs() < 1e-6);
+    }
+}
+
 #[cfg(test)]
 mod wheel_tests {
     use super::*;
@@ -3246,6 +3271,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         }
                     });
                 }
+            }
+            // (still growing to fullscreen: its corners stay round till it's nearly at the screen's
+            // edges. Square from the start, they stuck out over the Frame's round ones on the way)
+            if self.wm.win(id).is_some_and(|x| x.fullscreen) {
+                let full = self.wm.places.values().flatten().find(|p| p.id == id).map(|p| p.rect.size);
+                w.set_radius(full.map_or(0.0, |full| growing_radius(self.wm.corner, full, size, fx.map(|f| (f.sx, f.sy)))));
             }
             if w.fx() != fx {
                 w.set_fx(fx);

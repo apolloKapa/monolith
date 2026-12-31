@@ -380,7 +380,7 @@ pub fn apply(paths: &[PathBuf], new: &[String]) -> Result<Vec<(PathBuf, PathBuf)
 
 /// a rename that never goes onto something there (it was checked, but something may have come
 /// since): the kernel's own no-replace where there is one
-fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -429,23 +429,39 @@ pub fn apply_names(paths: &[PathBuf], new: &[OsString]) -> (Vec<(PathBuf, PathBu
     let put_back = |left: &[(PathBuf, PathBuf, PathBuf)], done: &mut Vec<(PathBuf, PathBuf)>| -> Vec<String> {
         let mut said = Vec::new();
         for (from, mid, _) in left.iter().rev() {
+            // (never went to a passing name: it is where it was)
+            if mid == from {
+                continue;
+            }
             match rename_new(mid, from) {
                 Ok(()) => {}
                 Err(_) => {
-                    let free = crate::util::unique_of(from.parent().unwrap_or(Path::new("/")), name(from).as_ref(), crate::util::is_folder(mid));
+                    let free = crate::util::unique_of(from.parent().unwrap_or(Path::new("/")), from.file_name().unwrap_or_default(), crate::util::is_folder(mid));
                     match rename_new(mid, &free) {
                         Ok(()) => {
                             said.push(trf("“{}” is “{}” now (its name was taken)", &[&(name(from)), &(name(&free))]));
                             done.push((free, from.clone()));
                         }
-                        Err(e) => said.push(trf("“{}” is left as “{}”: {}", &[&(name(from)), &(name(mid)), &e])),
+                        // (Undo can give it its name back once the drive is there again)
+                        Err(e) => {
+                            said.push(trf("“{}” is left as “{}”: {}", &[&(name(from)), &(name(mid)), &e]));
+                            done.push((mid.clone(), from.clone()));
+                        }
                     }
                 }
             }
         }
         said
     };
+    // (a passing name only for those that need one: swapped round, or in capitals only. All of them
+    // had one, and a share that went away half way left every file under a hidden name)
+    let low = |p: &Path| p.to_string_lossy().to_lowercase();
+    let had: HashSet<String> = todo.iter().map(|(from, _)| low(from)).collect();
     for (i, (from, to)) in todo.iter().enumerate() {
+        if !had.contains(&low(to)) {
+            passing.push((from.clone(), from.clone(), to.clone()));
+            continue;
+        }
         let mid = from.with_file_name(format!(".strata-renaming-{}-{i}", std::process::id()));
         if let Err(e) = rename_new(from, &mid) {
             let mut done = Vec::new();
@@ -480,6 +496,23 @@ pub fn apply_names(paths: &[PathBuf], new: &[OsString]) -> (Vec<(PathBuf, PathBu
 
 #[cfg(test)]
 mod tests {
+    /// only names that are swapped round go by a passing one; one that fails leaves the rest as they were
+    #[test]
+    fn plain_renames_need_no_passing_name() {
+        let d = std::env::temp_dir().join(format!("strata-rplain-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p: Vec<PathBuf> = ["a", "b", "c", "d"].iter().map(|n| { let p = d.join(n); std::fs::write(&p, n).unwrap(); p }).collect();
+        let to = |v: [&str; 4]| v.map(OsString::from).to_vec();
+        let read = |n: &str| std::fs::read_to_string(d.join(n)).unwrap();
+        super::FAIL_AT.with(|f| f.set(Some(3)));
+        let (done, e) = super::apply_names(&p, &to(["b", "a", "x", "y"]));
+        super::FAIL_AT.with(|f| f.set(None));
+        assert!(e.is_some() && done.len() == 3, "{done:?} {e:?}");
+        assert_eq!((read("a"), read("b"), read("x"), read("d")), ("b".into(), "a".into(), "c".into(), "d".into()));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 4, "nothing left hidden");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn patterns_and_dates() {
         let names: Vec<String> = ["IMG_0001.jpg", "IMG_0002.jpg"].iter().map(|s| s.to_string()).collect();

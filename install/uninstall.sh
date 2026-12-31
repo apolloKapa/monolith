@@ -106,7 +106,8 @@ echo "  • its state, caches, fonts, icon packs and launcher entries"
 echo "  • the lines it added to your shell's startup files (PATH, fastfetch in kitty)"
 echo "  • its colours in GTK, Qt and kitty (and fastfetch's config from before it, when there is one)"
 [ "$login_theme" = true ] && echo "  • its login screen theme and lock screen sign-in file (asks for your password)"
-[ -d "$NIRI_DIR" ] && echo "  • niri: your config stays as it is; only Monolith's startup line and keybinds come out of it"
+[ -d /usr/share/plymouth/themes/monolith ] && echo "  • its boot animation: the one before it comes back (Plymouth itself stays)"
+[ -d "$NIRI_DIR" ] && echo "  • niri: your config stays as it is; only Monolith's startup line and keybinds come out of it (no key for a terminal left: Monolith's stay, running the apps you have)"
 [ "$hypr_on" = true ] && echo "  • Hyprland: your config stays as it is; only Monolith's part comes out (and lines it turned off are on again)"
 [ "$mango_on" = true ] && echo "  • mango: your config stays as it is; only Monolith's part comes out (and lines it turned off are on again)"
 [ "$drift_on" = true ] && echo "  • DriftWM: your own config (monolith/my-config.toml) becomes config.toml again"
@@ -163,7 +164,33 @@ if [ "$login_theme" = true ]; then
             sddm_nopass_on "$(id -un)" && sddm_nopass_del "$(id -un)" && done_ "the login screen asks for your password again"
         else
         sddm_undo
-        sudo rm -rf /var/lib/monolith
+        [ "$(cat /var/lib/monolith/plymouth 2>/dev/null)" = off ] && note "Plymouth stays off, as you set it: \"plymouth.enable=0\" among the kernel's options. Take it out there to have it back"
+        # (the boot animation, before the folder that knows what was there before it)
+        if [ -d /usr/share/plymouth/themes/monolith ] && [ -f "$(dirname "$0")/modules/boot.sh" ]; then
+            . "$(dirname "$0")/modules/boot.sh"
+            maker="$(boot_maker)"
+            why="$(boot_refuse "$maker")"
+            if [ -n "$why" ]; then
+                note "Monolith's boot animation stays. ${why%% Take the*}"
+            elif boot_begin images; then
+                # (whatever stops half way: what this computer starts from goes back as it was)
+                trap 'trap "" INT TERM HUP; boot_back boot; exit 130' INT TERM HUP
+                BOOT_SIGN_LATER=true
+                if boot_undo; then
+                    echo "Making the start-up image again without the boot animation, which can take a minute..."
+                    if [ -n "$maker" ] && boot_rebuild "$maker" >/dev/null 2>&1 && { ! boot_signed || boot_signed_again >/dev/null; }; then
+                        boot_end
+                        if $BOOT_TEXT; then done_ "the boot animation is out: this computer starts with plain text again, as before"; else done_ "the boot animation is \"$BOOT_WAS\" again"; fi
+                    elif [ -z "$maker" ]; then boot_end; note "The boot animation is out once the start-up image is made again: that couldn't be done here"
+                    elif boot_back boot; then note "The start-up image couldn't be made again, so the one from before is back: the boot animation shows until your next kernel update"
+                    else note "Your boot files couldn't be put back. Their copies are in /var/lib/monolith/boot-undo: put them back BEFORE you restart"; boot_copies=true; fi
+                    [ -z "$BOOT_STAYS" ] || note "These couldn't be taken out by themselves (they do no harm): $BOOT_STAYS"
+                else boot_back && note "Monolith's boot animation couldn't be taken out: everything about it is as it was"; fi
+                trap - INT TERM HUP
+            else note "Monolith's boot animation stays: copies of your boot files couldn't be made first"
+            fi
+        fi
+        [ "${boot_copies:-false}" = true ] || sudo rm -rf /var/lib/monolith
         [ -e /etc/pam.d/monolith ] && sudo rm -f /etc/pam.d/monolith && done_ "lock screen sign-in file removed (/etc/pam.d/monolith)"
         # (OpenBSD and FreeBSD: the lock screen's password helper)
         [ -e /usr/local/libexec/monolith-auth ] && sudo rm -f /usr/local/libexec/monolith-auth && done_ "lock screen password helper removed (/usr/local/libexec/monolith-auth)"
@@ -267,7 +294,7 @@ if [ -d "$NIRI_DIR" ]; then
     if [ -n "$mod" ]; then n="$( C_GREEN=$G; C_YELLOW=$Y; C_RED=$R; C_CYAN=$C; RESET=$X; . "$mod"; niri_undo )"; fi
     case "$n" in '' | *[!0-9]*) n=0; warn "niri: Monolith's part couldn't be taken out of its config" ;; esac
     [ "$n" -gt 0 ] && done_ "Monolith's lines taken out of $n niri config file(s) (each kept as .before-uninstall)"
-    [ -n "$niri_backup" ] && note "your niri config from before Monolith is still in ~/.config/niri_backup, if you ever want it"
+    [ -n "$niri_backup" ] && note "your niri config from before Monolith is still there. To go back to it: mv ~/.config/niri ~/.config/niri.monolith && cp -r ${niri_backup/#$HOME/\~} ~/.config/niri"
 fi
 echo
 

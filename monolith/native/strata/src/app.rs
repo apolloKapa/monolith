@@ -670,6 +670,16 @@ pub struct RenameMany {
     pub paths: Vec<PathBuf>,
     pub names: Vec<String>,
     pub rule: rename::Rule,
+    /// what the rule makes of them, kept till it changes: each picture of the dialog asked the
+    /// drive about every file again
+    pub made: Option<RenameMade>,
+}
+
+pub struct RenameMade {
+    pub rule: String,
+    pub new: Vec<String>,
+    pub said: Vec<Option<rename::DateSaid>>,
+    pub problems: Vec<Option<String>>,
 }
 
 pub struct Connect {
@@ -853,6 +863,8 @@ impl Drop for Counting {
 }
 
 pub enum Dialog {
+    /// the window asked to close while copies or other work go on
+    Closing,
     /// what is to be deleted, with which file each was when asked (#225)
     Delete(Vec<PathBuf>, Vec<Option<ops::Same>>),
     Purge(Vec<Entry>, Vec<Option<ops::Same>>),
@@ -922,6 +934,8 @@ pub struct Clash {
     pub choice: Conflict,
     /// what Keep both would name the one coming
     pub both_name: String,
+    /// the one there can go to a trash (a share, some drives: there is none)
+    pub trash: bool,
 }
 
 /// a copy or move that ended this time (Settings has none of it: the status bar's list)
@@ -1057,6 +1071,8 @@ pub struct Sh {
     /// the copies and moves that ended this time, and whether their list is open (the status bar)
     pub finished: Vec<Finished>,
     pub jobs_open: bool,
+    /// closes by itself once nothing is going on any more (asked while it worked)
+    pub closing: bool,
     /// the progress window shown by itself (work on files that took more than a second), and the
     /// jobs it was closed away on (not shown again by itself for those)
     pub jobs_pop: bool,
@@ -1238,7 +1254,7 @@ impl App {
         theme::install_fonts(ctx, &theme.font);
         let icons = Icons::new(&theme::icon_theme(), &theme);
         let font = theme.font.clone();
-        let sh = Sh { settings, theme, icons, thumbs: Thumbs::new(ctx), clip: Clip::default(), actions: Vec::new(), spots: places::fixed(), bookmarks: places::bookmarks(), drives: Vec::new(), menu: None, inside: None, jobs: Vec::new(), undo: Vec::new(), toast: None, drive_busy: None, udisks: None, pickable: Vec::new(), stars: recent::starred(), stars_stamp: recent::starred_stamp(), collected: crate::gathered::all(), collected_stamp: crate::gathered::stamp(), servers: Vec::new(), net_busy: None, sizes: Sizes::new(ctx), redo: Vec::new(), marks: Marks::load(), folders: Folders::load(), customs: crate::actions::load(), repos: Repos::new(ctx), shares: Vec::new(), tree: Tree::new(), drop_ask: None, drag_secondary: false, drop_moving: None, drop_taken: false, admin: unsafe { libc::geteuid() } == 0, editing: None, recording: None, finished: Vec::new(), jobs_open: false, jobs_pop: false, jobs_hid: std::collections::HashSet::new(), jobs_cards: Vec::new(), other: None, closed: 0, presenting: false, searches: Vec::new(), searches_stamp: None, searches_bad: None, tab_list: false, tab_find: String::new() };
+        let sh = Sh { settings, theme, icons, thumbs: Thumbs::new(ctx), clip: Clip::default(), actions: Vec::new(), spots: places::fixed(), bookmarks: places::bookmarks(), drives: Vec::new(), menu: None, inside: None, jobs: Vec::new(), undo: Vec::new(), toast: None, drive_busy: None, udisks: None, pickable: Vec::new(), stars: recent::starred(), stars_stamp: recent::starred_stamp(), collected: crate::gathered::all(), collected_stamp: crate::gathered::stamp(), servers: Vec::new(), net_busy: None, sizes: Sizes::new(ctx), redo: Vec::new(), marks: Marks::load(), folders: Folders::load(), customs: crate::actions::load(), repos: Repos::new(ctx), shares: Vec::new(), tree: Tree::new(), drop_ask: None, drag_secondary: false, drop_moving: None, drop_taken: false, admin: unsafe { libc::geteuid() } == 0, editing: None, recording: None, finished: Vec::new(), jobs_open: false, closing: false, jobs_pop: false, jobs_hid: std::collections::HashSet::new(), jobs_cards: Vec::new(), other: None, closed: 0, presenting: false, searches: Vec::new(), searches_stamp: None, searches_bad: None, tab_list: false, tab_find: String::new() };
         let mut app = App { go_after: HashMap::new(), archive_opened: None, tabs: Vec::new(), tab: 0, sh, dialog: None, loader: dir::Loader::new(), watcher: dir::Watcher::new(ctx), watch: theme::Watch::new(), next_gen: 1, handled: HashSet::new(), drives_rx: None, drives_at: -100.0, drives_changed: crate::places::watch_drives(ctx), drive_rx: None, drive_from: None, net_from: None, drive_moved: Vec::new(), net_moved: Vec::new(), net_req: 0, net_rx: None, servers_rx: None, connected: Vec::new(), preview: None, dialog_at: 0.0, dialog_shown: false, font, title: String::new(), first: true, frame_look: None, tabs_kept: None, tabs_away: Vec::new(), pick: None, size_sort_at: 0.0, moves_seen: String::new(), drop_answer: None, keeps_tabs: true, tabs_retry: 0.0, dragout: None, drag_out_sent: false, drag_own_dropped: false, drag_called_off: false, drag_in: false, pops: Default::default(), skin: crate::skin::Skin::default(), copy_rx: None, undoing: HashMap::new(), picture_rx: None, reveal_jobs: HashMap::new(), rename_jobs: HashMap::new(), font_jobs: HashSet::new(), wall_rx: None, shares_rx: None, closed: Vec::new() };
         app.sh.read_searches();
         // (nothing asked for: the tabs open at the last close, when Settings says so)
@@ -1933,7 +1949,7 @@ impl App {
                     both = Some(dest.join(util::numbered_of(name.as_ref(), n, folder))).filter(|p| std::fs::symlink_metadata(p).is_err()).unwrap_or(both);
                 }
                 let both_name = both.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                Clash { from: dir::entry_of(&from), there: dir::entry_of(&there), path: from, choice: Conflict::KeepBoth, both_name }
+                Clash { from: dir::entry_of(&from), there: dir::entry_of(&there), trash: ops::has_trash(&there), path: from, choice: Conflict::KeepBoth, both_name }
             }).collect();
             self.dialog = Some(Dialog::Conflict { sources, dest, moving, clashes, reveal });
         }
@@ -3008,7 +3024,7 @@ impl App {
                         rule.template = format!("{stem} #");
                     }
                 }
-                self.dialog = Some(Dialog::RenameMany(RenameMany { id, paths, names, rule }));
+                self.dialog = Some(Dialog::RenameMany(RenameMany { id, paths, names, rule, made: None }));
             }
             Action::RenameManyDone(id, paths, names) => match rename::apply_partly(&paths, &names) {
                 (done, None) => {
@@ -3545,6 +3561,14 @@ impl App {
         // and its Undo lost (#233))
         let (ended, going): (Vec<JobRef>, Vec<JobRef>) = std::mem::take(&mut self.sh.jobs).into_iter().partition(|j| j.finished.load(Ordering::SeqCst));
         self.sh.jobs = going;
+        // (closed while it worked: once all of it is done, or what was stopped has tidied up)
+        // (one that failed: the window stays to say so)
+        if ended.iter().any(|j| j.error.lock().unwrap().is_some()) {
+            self.sh.closing = false;
+        }
+        if self.sh.closing && self.sh.jobs.is_empty() && self.dialog.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         // (the last of the work done: the progress window goes by itself)
         if self.sh.jobs.is_empty() {
             self.sh.jobs_pop = false;
@@ -4438,9 +4462,30 @@ impl App {
         raw.events = out;
     }
 
+    /// asked to close while copies or other work go on: a question first. They ended with the window,
+    /// and a file cut off in the middle stayed where it was copied to
+    pub fn closing(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) || !self.sh.jobs.iter().any(|j| !j.finished.load(Ordering::SeqCst)) {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        self.dialog = Some(Dialog::Closing);
+        ctx.request_repaint();
+    }
+
     /// a question answered
     pub fn answer(&mut self, ctx: &egui::Context, yes: Option<Conflict>) {
         match self.dialog.take() {
+            Some(Dialog::Closing) => match yes {
+                Some(Conflict::KeepBoth) => self.sh.closing = true,
+                Some(_) => {
+                    for j in &self.sh.jobs {
+                        j.cancel.store(true, Ordering::SeqCst);
+                    }
+                    self.sh.closing = true;
+                }
+                None => {}
+            },
             Some(Dialog::Delete(paths, same)) => {
                 if yes.is_some() {
                     let j = ops::delete(ctx, paths.into_iter().zip(same).collect());

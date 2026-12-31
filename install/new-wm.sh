@@ -302,9 +302,14 @@ need_repo() {
     command -v git >/dev/null || return 1
     PROJECT_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/monolith-installer"
     echo "  Downloading Monolith's files ($REPO_SLUG)…"
-    rm -rf "$PROJECT_ROOT"
-    GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$PROJECT_ROOT" 2>/dev/null \
-        || GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.version=HTTP/1.1 clone -q --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$PROJECT_ROOT" 2>/dev/null
+    # (an install or update going on works from that folder: left alone then. And in its place only whole)
+    local at="$PROJECT_ROOT" new="$PROJECT_ROOT.wm.$$" pid=""
+    read -r pid 2>/dev/null < "${XDG_CACHE_HOME:-$HOME/.cache}/monolith/installing"
+    case "$pid" in '' | *[!0-9]*) ;; *) case "$(ps -ww -o command= -p "$pid" 2>/dev/null)" in *install.sh*) echo "  Monolith is being installed or updated in another window. Let that one finish first."; return 1 ;; esac ;; esac
+    rm -rf "$new"
+    GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$new" 2>/dev/null \
+        || GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.version=HTTP/1.1 clone -q --depth 1 -b "$MONOLITH_BRANCH" "https://github.com/$REPO_SLUG.git" "$new" 2>/dev/null
+    if [ -d "$new/install" ]; then rm -rf "$at" && mv "$new" "$at"; else rm -rf "$new"; return 1; fi
 }
 
 # Bedrock's release to download: this Monolith's, from the installed copy or from a checkout

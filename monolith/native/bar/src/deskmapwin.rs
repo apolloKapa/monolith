@@ -10,6 +10,11 @@ pub struct MapWin {
     pub m: Map, opened: Instant, pub closing: Option<Instant>,
 }
 
+impl MapWin {
+    /// it's over all of that screen: how far down its search field goes
+    pub fn covers(&self, out: &wl_output::WlOutput) -> Option<i32> { (&self.out == out && self.configured && self.closing.is_none()).then(|| self.m.find_low()) }
+}
+
 impl App {
     /// opened on the screen in use, or put away when it's open
     pub fn toggle_map(&mut self) {

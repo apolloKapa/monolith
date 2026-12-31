@@ -1,0 +1,32 @@
+#: sky #0b0f18 #111828
+#: pic row 2500 6
+#: <path d="M-1248 0H1248" stroke="#8fb3e8" stroke-width="4" stroke-dasharray="4 60" opacity=".2"/>
+#: pic big 2500 8
+#: <path d="M-1248 0H1248" stroke="#8fb3e8" stroke-width="5" stroke-dasharray="5 315" opacity=".6"/>
+#: pics win 5 420 280
+#: <rect x="-{120:205}" y="-{80:132}" width="{240:410}" height="{160:264}" rx="14" fill="#182236" stroke="#3a4f78" stroke-width="2"/><g transform="translate(-{120:205} -{80:132})"><path d="M26 26h{70:120}" stroke="#8fb3e8" stroke-width="10" stroke-linecap="round"/><path d="M26 54h{150:200}M26 80h{110:260}M26 106h{170:150}" stroke="#33456a" stroke-width="9" stroke-linecap="round"/></g>
+#: only box 0,1
+#: only _arms 2
+#: cut arm _arms 0,0 1,0 0.5,0.5
+#: cut arm _arms 1,0 1,1 0.5,0.5
+#: cut arm _arms 0,1 1,1 0.5,0.5
+#: cut arm _arms 0,0 0,1 0.5,0.5
+# You drift over an endless desk with windows scattered on it, and come to rest on the logo
+fun Scene() { A.row = One("row"); A.big = One("big"); A.win = All("win"); A.box = One("box"); A.arm = All("arm"); }
+fun Act() {
+  q = 1 - Io(P * 1.02); x = q * 2300 + Math.Sin(q * 5) * 260; y = q * 900 - Math.Sin(q * 6.3) * 420; e = Step(1 - E);
+  a = 1 - 0.6 * (1 - e);
+  for (i = 0; i < 15; i++) At(A.row, Wrap(x, 64) - 32, Wrap(400 + y, 64) + i * 64, a);
+  for (i = 0; i < 4; i++) At(A.big, Wrap(x, 320) - 160, Wrap(400 + y, 320) + i * 320 - 160, a);
+  for (i = 0; i < 13; i++) {
+    c = (i + 1.2) / 13.6; d = 210 + 150 * R[i + 4]; if (i % 2 == 0) d = 0 - d;
+    wx = x - c * 2300 - Math.Sin(c * 5) * 260 + (R[i] - 0.5) * 900 - 60; wy = y - c * 900 + Math.Sin(c * 6.3) * 420 + d;
+    home = Math.Abs(wx - x) < 420 && Math.Abs(wy - y) < 340;
+    At(A.win[i % 5], wx, 400 + wy, e * (wx > 0 - 1250 && wx < 1250 && wy > 0 - 560 && wy < 660) * (1 - home));
+  }
+  on = (x < 1100 && y < 760);
+  Show(A.box, x, y, on);
+  o = (1 - Spring(G(0.78, 0.22))) * 60; g = G(0.76, 0.06);
+  Show(A.arm[0], x, y + o, g); Show(A.arm[1], x - o, y, g); Show(A.arm[2], x, y - o, g); Show(A.arm[3], x + o, y, g);
+  Done(1, 0.7);
+}

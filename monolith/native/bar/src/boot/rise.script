@@ -1,0 +1,46 @@
+Window.SetBackgroundTopColor(0.043, 0.043, 0.047); Window.SetBackgroundBottomColor(0.043, 0.043, 0.047);
+fun Setup() {
+  global.FY = 600 * U; global.X = CX - LW / 2; global.UPWAS = 0 - 1; global.LITWAS = 0 - 1;
+  S.pool = New("pool", 1); Put(S.pool, CX - 660 * U, FY - 660 * 0.16 * U);
+  S.line = New("line", 7); Put(S.line, CX - 500 * U, FY - 1 * U); S.line.SetOpacity(1);
+  global.IHALO = Pic("halo"); global.IDIM = Pic("dim"); global.IML = Pic("mlogo");
+  S.halo = Spr(IHALO, 2); S.dim = Spr(IDIM, 3); S.white = New("white", 6); S.md = New("mdim", 3); S.ml = Spr(IML, 4);
+  Put(S.white, X, FY - LH); Put(S.md, X, FY + 1); Put(S.ml, X, FY + 1);
+  # (the lit logo in strips: each comes on as the light gets to it, white while it's just there)
+  Strips("l", "l", SN, 4); Strips("b", "w", SN, 5);
+}
+# only what's above the floor is there
+fun Above(s, p, x, y) {
+  n = Math.Int(OY + FY * K) - y;
+  if (n < 1) { s.SetY(H + 10); return; }
+  if (n < p.GetHeight()) s.SetImage(p.Tile(p.GetWidth(), n)); else s.SetImage(p);
+  s.SetX(x); s.SetY(y);
+}
+fun Draw() {
+  h = Sz(LH);
+  up = Math.Int(h * Out5(I / 0.55) + 0.5);
+  top = Math.Int(OY + FY * K) - up;
+  lit = Math.Min(up, h * P);
+  S.pool.SetOpacity(0.25 + 0.6 * P + 0.04 * E * Math.Sin(T * 2));
+  if (up != UPWAS) {
+    x = Math.Int(OX + X * K);
+    Above(S.dim, IDIM, x, top); S.dim.SetOpacity(1);
+    Above(S.halo, IHALO, Math.Int(OX + (X - PAD) * K), Math.Int(top - PAD * K));
+    for (i = 0; i < SN; i++) { Above(S.l[i], S.lp[i], x, top + S.ly[i]); Above(S.b[i], S.bp[i], x, top + S.by[i]); }
+  }
+  S.md.SetOpacity(Io((I - 0.2) / 0.4));
+  S.halo.SetOpacity(0.55 * P + 0.10 * E * Math.Sin(T * 2.2));
+  if (lit != LITWAS || up != UPWAS) {
+    each = SH * K;
+    front = h - lit;
+    for (i = 0; i < SN; i++) {
+      S.l[i].SetOpacity(Cl((S.ly[i] + each - front) / each));
+      d = Math.Abs(S.ly[i] + each / 2 - front) / (30 * U * K);
+      if (lit > 0 && P < 1 && d < 1) { d = 1 - d; S.b[i].SetOpacity(0.6 * d * d * (3 - 2 * d)); } else S.b[i].SetOpacity(0);
+    }
+    n = Math.Int(lit + 0.5);
+    if (n > 0) { S.ml.SetImage(IML.Tile(IML.GetWidth(), Math.Min(n, IML.GetHeight()))); S.ml.SetOpacity(1); } else S.ml.SetOpacity(0);
+    global.UPWAS = up; global.LITWAS = lit;
+  }
+  S.white.SetOpacity(0.6 * Math.Sin(E * Math.Pi));
+}

@@ -55,9 +55,12 @@ umb_build() {
 # folder, where it wins over a general portals.conf of yours; the system's own file for Umbriel,
 # when it has one, is what's written. A file of your own there is left alone.
 UMB_PORTALS_MARK="# Made by Monolith (monolith umbriel on): screen sharing on Umbriel. \`monolith umbriel off\` removes it."
+# Strata's file picker (its own switch, Settings → Files: a line in each of your portals' files) stays
+# on: this file is made afresh at every update, and that line went with it (#134).
 umb_portals() {
-    local d="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal" f s sys=""
+    local d="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal" f s sys="" strata=0
     f="$d/umbriel-portals.conf"
+    grep -qsE '^org\.freedesktop\.impl\.portal\.FileChooser=strata' "$d"/*portals.conf && strata=1
     if [ -e "$f" ] && ! grep -qsF "# Made by Monolith" "$f"; then return 0; fi
     for s in /etc/xdg/xdg-desktop-portal /etc/xdg-desktop-portal /usr/local/share/xdg-desktop-portal /usr/share/xdg-desktop-portal; do
         [ -f "$s/umbriel-portals.conf" ] && { sys="$s/umbriel-portals.conf"; break; }
@@ -76,7 +79,16 @@ umb_portals() {
                 "org.freedesktop.impl.portal.ScreenCast=wlr" "org.freedesktop.impl.portal.Screenshot=wlr" \
                 "org.freedesktop.impl.portal.Secret=gnome-keyring" "org.freedesktop.impl.portal.Inhibit=none"
         fi
-    } > "$f.monolith-new" && mv "$f.monolith-new" "$f"
+    } | umb_strata "$strata" > "$f.monolith-new" && mv "$f.monolith-new" "$f"
+}
+# (as Strata writes it itself, so that its switch can take it back: chosen.rs)
+umb_strata() {
+    if [ "$1" != 1 ]; then cat; return; fi
+    awk 'BEGIN { k = "org.freedesktop.impl.portal.FileChooser" } { l[NR] = $0; if (index($0, k "=") == 1) has = 1 }
+        END { for (i = 1; i <= NR; i++) {
+            if (index(l[i], k "=strata") == 1) print l[i]
+            else if (index(l[i], k "=") == 1) { w = substr(l[i], length(k) + 2); sub(/;*[ \t]*$/, "", w); print "# before Strata: " l[i]; print k "=strata;" w ";" }
+            else { print l[i]; if (!has && l[i] == "[preferred]") { print "# added by Strata:"; print k "=strata;gtk;" } } } }'
 }
 umb_portals_off() {
     local f="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal/umbriel-portals.conf"

@@ -512,6 +512,12 @@ pub(crate) fn drawn(inside: &str, px: u32) -> Option<Vec<u8>> {
     rasterise(svg.as_bytes(), true, px, "")
 }
 
+/// the file for the first of these names a set has, set by set as the icon theme rules say; a
+/// `pick` (an icon chosen by hand) before them, from any set
+fn in_chain(chain: &[Set], pick: Option<&str>, names: &[&str], px: u32) -> Option<PathBuf> {
+    pick.and_then(|p| chain.iter().find_map(|s| s.find(p, px))).or_else(|| chain.iter().find_map(|s| names.iter().find_map(|n| s.find(n, px))))
+}
+
 impl Icons {
     pub fn new(theme: &str, t: &Theme) -> Icons {
         Icons { theme: theme.to_string(), chain: chain_of(theme), paths: HashMap::new(), tex: HashMap::new(), ink: [t.text.r(), t.text.g(), t.text.b()], accent: [t.accent.r(), t.accent.g(), t.accent.b()], tint: 0, style: style_for(t), all: None }
@@ -561,19 +567,16 @@ impl Icons {
             self.paths.insert(key, found.clone());
             return found;
         }
-        'all: for set in &self.chain {
-            for n in names {
-                if let Some(p) = set.find(n, px) {
-                    found = Some(p);
-                    break 'all;
-                }
-            }
-        }
+        // (an icon picked by hand comes as "!name": that one from whichever set has it, before the
+        // usual names. Set by set, the top set's plain folder won over every pick that only a set
+        // further down has: "some icons can be used, most can't" (monolith #123))
+        let (pick, names) = match names.first().and_then(|n| n.strip_prefix('!')) { Some(p) => (Some(p), &names[1..]), None => (None, names) };
+        found = in_chain(&self.chain, pick, names, px);
         // (the first that is there, in the names' order, an SVG before a PNG: a generic one
         // further down the list took the place of the exact one (#678))
         if found.is_none() {
             // (/usr/local: FreeBSD's packages put theirs there)
-            found = names.iter().flat_map(|n| ["/usr/share", "/usr/local/share"].into_iter().flat_map(move |d| ["svg", "png"].map(|ext| PathBuf::from(format!("{d}/pixmaps/{n}.{ext}"))))).find(|p| p.is_file());
+            found = pick.iter().chain(names.iter()).flat_map(|n| ["/usr/share", "/usr/local/share"].into_iter().flat_map(move |d| ["svg", "png"].map(|ext| PathBuf::from(format!("{d}/pixmaps/{n}.{ext}"))))).find(|p| p.is_file());
         }
         self.paths.insert(key, found.clone());
         found
@@ -848,6 +851,25 @@ mod tests {
         assert!(set.find("folder", 16).unwrap().ends_with("places/16/folder.png"));
         assert!(set.find("folder", 96).unwrap().ends_with("places/scalable/folder.svg"));
         assert!(set.find("nothing", 96).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a folder's icon picked by hand is found in a set further down too (monolith #123: the top
+    /// set's plain folder was shown for every pick it didn't hold itself)
+    #[test]
+    fn a_picked_icon_is_found_in_any_set() {
+        let d = std::env::temp_dir().join(format!("strata-icons-p-{}", std::process::id()));
+        for (set, icon) in [("Top", "folder"), ("Under", "applications-games")] {
+            std::fs::create_dir_all(d.join(set).join("x/scalable")).unwrap();
+            std::fs::write(d.join(set).join("index.theme"), format!("[Icon Theme]\nName={set}\nDirectories=x/scalable\n\n[x/scalable]\nSize=64\nMinSize=8\nMaxSize=512\nType=Scalable\n")).unwrap();
+            std::fs::write(d.join(set).join(format!("x/scalable/{icon}.svg")), "<svg/>").unwrap();
+        }
+        let chain = vec![parse(&d.join("Top")).unwrap().0, parse(&d.join("Under")).unwrap().0];
+        assert!(in_chain(&chain, Some("applications-games"), &["folder"], 96).unwrap().ends_with("Under/x/scalable/applications-games.svg"));
+        // (a pick no set has any more: the usual one)
+        assert!(in_chain(&chain, Some("gone"), &["folder"], 96).unwrap().ends_with("Top/x/scalable/folder.svg"));
+        // (the usual names: set by set, as before)
+        assert!(in_chain(&chain, None, &["applications-games", "folder"], 96).unwrap().ends_with("Top/x/scalable/folder.svg"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

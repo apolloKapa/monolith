@@ -879,6 +879,41 @@ pub fn glass_free() {
     SHAPES.with(|s| s.borrow_mut().clear()); FINALS.with(|s| s.borrow_mut().clear()); SEEN.with(|s| s.borrow_mut().clear());
 }
 
+thread_local! {
+    /// (the light there was when a menu opened; when the last menu closed; how far the steps below have got)
+    static MENU_GLASS: RefCell<Option<(Vec<usize>, Option<std::time::Instant>, u8)>> = const { RefCell::new(None) };
+}
+fn light_ids() -> Vec<usize> { LIGHTS.with(|l| l.borrow().iter().map(|e| std::rc::Rc::as_ptr(&e.1) as *const u8 as usize).collect()) }
+/// Asked once a second with whether a menu is open. What a closed menu freed stayed the shell's
+/// until the glass went, 75 to 90 seconds later; now it goes back to the system two seconds after
+/// the last menu closed, and again at ten (the pictures kept ten seconds have gone by then): 1.
+/// The glass itself keeps its 75 seconds, so a menu opened again soon is drawn as fast as it was
+/// (let go after ten, Settings' first picture took 16 ms instead of 9.5). At 75 seconds: 2, and
+/// the light made while a menu was open goes with the glass (it stayed for good: 1.5 MB), unless
+/// something still on screen was drawn with it since
+pub fn glass_menus(open: bool) -> u8 { glass_menus_at(open, std::time::Instant::now()) }
+fn glass_menus_at(open: bool, now: std::time::Instant) -> u8 {
+    let s = std::time::Duration::from_secs;
+    MENU_GLASS.with(|m| {
+        let mut m = m.borrow_mut();
+        let Some(st) = m.as_mut() else { if open { *m = Some((light_ids(), None, 0)); } return 0 };
+        if open { st.1 = None; st.2 = 0; return 0; }
+        let at = *st.1.get_or_insert(now);
+        let since = now.saturating_duration_since(at);
+        if since < s(75) {
+            let step = if since >= s(10) { 2 } else if since >= s(2) { 1 } else { 0 };
+            let first = step > st.2;
+            st.2 = st.2.max(step);
+            return first as u8;
+        }
+        let (before, ..) = m.take().unwrap_or_default();
+        // (drawn with after the menu was gone: something else's)
+        let late = at + std::time::Duration::from_millis(1500);
+        LIGHTS.with(|l| { let mut l = l.borrow_mut(); l.retain(|e| e.2 > late || before.contains(&(std::rc::Rc::as_ptr(&e.1) as *const u8 as usize))); if l.is_empty() { l.shrink_to_fit(); } });
+        2
+    })
+}
+
 /// the panes and lenses nothing was drawn with for a while, let go (asked once a second). Settings
 /// or the picker, closed, left up to 24 MB of theirs for the rest of the session. What stays on
 /// screen (the bar, the dock, the widgets) is drawn oftener than that, or made again in a moment
@@ -993,6 +1028,18 @@ pub fn tap_back(k: &TapOutside, x0: usize, x1: usize) {
             t.a[y * w + x0..y * w + x1].copy_from_slice(&src.0[at + x0..at + x1]);
             t.b[y * w + x0..y * w + x1].copy_from_slice(&src.1[at + x0..at + x1]);
         }
+    });
+}
+
+/// the same from `y1` down only (draw::Outside::back_under)
+pub fn tap_back_under(k: &TapOutside, y1: usize) {
+    TAP.with(|t| {
+        let mut t = t.borrow_mut();
+        let Some(t) = t.as_mut() else { return };
+        let (w, h) = (t.w as usize, t.h as usize);
+        if w != k.w || y1 < k.y1 || y1 >= h { return; }
+        t.a[y1 * w..].copy_from_slice(&k.bottom.0[(y1 - k.y1) * w..]);
+        t.b[y1 * w..].copy_from_slice(&k.bottom.1[(y1 - k.y1) * w..]);
     });
 }
 
@@ -1121,6 +1168,8 @@ pub fn carry_end(name: &str, origin: (i32, i32), scale: f32) -> Option<Recipe> {
 impl Recipe {
     /// what it's made of (the test session's log)
     pub fn stats(&self) -> String { format!("{}x{}: {} runs ({} px), {} bevel px, {} looking twice", self.w, self.h, self.runs.len(), self.runs.iter().map(|r| r.1 as usize).sum::<usize>(), self.odd.len(), self.more.len()) }
+    /// whether the wallpaper shows through any of it
+    pub fn shows(&self) -> bool { !self.runs.is_empty() || !self.odd.is_empty() }
     /// its picture `d` logical px from where it was worked out, into `out` (the canvas's bytes)
     pub fn frame(&self, out: &mut [u8], d: (i32, i32)) {
         let n = self.w * self.h;
@@ -3513,6 +3562,44 @@ mod ear_tests {
 #[cfg(test)]
 mod light_tests {
     use super::*;
+
+    /// what a closed menu freed goes back after two seconds and after ten; the light made while a
+    /// menu was open goes at 75; what was there before, and what's drawn with again after, stays
+    #[test]
+    fn what_a_menu_left_goes_after_it_closed() {
+        LIGHTS.with(|l| l.borrow_mut().clear());
+        MENU_GLASS.with(|m| *m.borrow_mut() = None);
+        let t0 = std::time::Instant::now();
+        let s = std::time::Duration::from_secs;
+        let new = || std::rc::Rc::new(light_px(0.0, 0.0, 60.0, 40.0, 8.0, 0.5));
+        let keys = || LIGHTS.with(|l| l.borrow().iter().map(|e| e.0 .0).collect::<Vec<_>>());
+        let put = |k: u32, at: u64| LIGHTS.with(|l| l.borrow_mut().push(((k, k, k, k, k), new(), t0 + s(at))));
+        assert_eq!(glass_menus_at(false, t0), 0);
+        put(1, 0);
+        assert_eq!(glass_menus_at(true, t0 + s(1)), 0);
+        put(2, 2); put(3, 3);
+        // (closed at 5: the freed room goes back at two seconds and at ten, once each)
+        assert_eq!([5, 6, 7, 8, 14, 15, 16, 60].map(|t| glass_menus_at(false, t0 + s(t))), [0, 0, 1, 0, 0, 1, 0, 0]);
+        assert_eq!(keys(), [1, 2, 3]);
+        // (the third is drawn with again at 9, by something still on screen)
+        LIGHTS.with(|l| l.borrow_mut()[2].2 = t0 + s(9));
+        assert_eq!(glass_menus_at(false, t0 + s(79)), 0);
+        assert_eq!(glass_menus_at(false, t0 + s(80)), 2);
+        assert_eq!(keys(), [1, 3]);
+        assert_eq!(glass_menus_at(false, t0 + s(81)), 0);
+        // (a menu opened again before the time was over: what the first one made is still a
+        // menu's when the second closes)
+        assert_eq!(glass_menus_at(true, t0 + s(100)), 0);
+        put(4, 101);
+        assert_eq!(glass_menus_at(false, t0 + s(102)), 0);
+        assert_eq!(glass_menus_at(true, t0 + s(125)), 0);
+        put(5, 126);
+        assert_eq!(glass_menus_at(false, t0 + s(127)), 0);
+        assert_eq!(glass_menus_at(false, t0 + s(129)), 1);
+        assert_eq!(glass_menus_at(false, t0 + s(202)), 2);
+        assert_eq!(keys(), [1, 3]);
+        LIGHTS.with(|l| l.borrow_mut().clear());
+    }
 
     /// what wasn't drawn for a while is let go by the rest, down to what may stay; what was
     /// drawn just now stays whatever its size

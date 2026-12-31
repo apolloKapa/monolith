@@ -158,7 +158,9 @@ impl Obj {
         let (mx, my) = (sw as f32 / 2.0, sh as f32 / 2.0);
         const ONE: f32 = 65536.0;
         let (du, dv) = ((co * ONE) as i32, (-si * ONE) as i32);
-        let (tu, tv) = (((sw - 1) as f32 * ONE - 2.0) as i64, ((sh - 1) as f32 * ONE - 2.0) as i64);
+        // (in whole numbers: past 256 px an f32 has no room for the "- 2", so the last row and column
+        // counted as inside, and the four pixels round one there reached past the picture's end: the shell went down)
+        let (tu, tv) = ((sw as i64 - 1) * 65536 - 2, (sh as i64 - 1) * 65536 - 2);
         for y in y0..y1 {
             let fy = y as f32 + 0.5 - self.y * s;
             let fx = x0 as f32 + 0.5 - self.x * s;
@@ -421,7 +423,7 @@ impl Wall {
             let lit = lit_mini(e);
             for (i, g) in e.on(name) {
                 let o = g.own();
-                let turn = g.turn().map(|(x, y, a)| { let q = room.onto([x, y, 0.0, 0.0]); (q[0], q[1], a) });
+                let turn = g.turn().map(|t| t.moved(room.k, room.small[0], room.small[1]));
                 self.zones.push(Zone { r: room.onto(o), turn, hit: Hit::Mini(i) });
                 // (the way from it to its handle and bin is still it, so they don't go as the pointer crosses)
                 if lit == Some(i) { for r in way(room.onto(o)) { self.zones.push(Zone { r, turn, hit: Hit::Mini(i) }); } }
@@ -599,8 +601,8 @@ impl Wall {
                 // corner. They were only in the editor, a click and its settings away)
                 if lit && !matches!(e.drag, Some(Drag::Move { .. } | Drag::Resize { .. })) {
                     let (knob, bin) = knobs(room.onto(g.own()));
-                    let turn = g.turn().map(|(x, y, a)| { let c = room.onto([x, y, 0.0, 0.0]); (c[0], c[1], a) });
-                    let turned = |pt: (f32, f32)| match turn { Some((cx, cy, a)) => { let r = a.to_radians(); let (dx, dy) = (pt.0 - cx, pt.1 - cy); (cx + dx * r.cos() - dy * r.sin(), cy + dx * r.sin() + dy * r.cos()) }, None => pt };
+                    let turn = g.turn().map(|t| t.moved(room.k, room.small[0], room.small[1]));
+                    let turned = |pt: (f32, f32)| turn.map_or(pt, |t| t.onto(pt.0, pt.1));
                     let twisting = matches!(e.drag, Some(Drag::Twist { .. }));
                     for (j, (at, icon, hit)) in [(knob, "rotate_right", Hit::Twist(*i)), (bin, "delete", Hit::Remove(*i))].into_iter().enumerate() {
                         if twisting && j == 1 { continue; }
@@ -740,7 +742,7 @@ impl Wall {
         let slide = (1.0 - far) * -60.0;
         // (typed: on a paper of its own above them)
         let find = e.find.clone();
-        if let Some(px) = self.typed(p, m, pal, s, &find, cw, ch) { next.push(Obj { key: 50, look: Look::Pic(px), x: x + slide, y: top + ch / 2.0, a: 0.0, k: 1.0, o: far, cut: None }); }
+        if let Some(px) = crate::typed::laid_at((x - cw / 2.0) * s, top * s, || self.typed(p, m, pal, s, &find, cw, ch)) { next.push(Obj { key: 50, look: Look::Pic(px), x: x + slide, y: top + ch / 2.0, a: 0.0, k: 1.0, o: far, cut: None }); }
         for (j, c) in cats.iter().enumerate() {
             let on = *c == e.cat && e.find.is_empty();
             let (id, name, _) = wspec::CATEGORIES[*c];
@@ -765,8 +767,9 @@ impl Wall {
         let (dx, dy) = (room.lw - SIDE / 2.0, room.lh - 46.0 - dh / 2.0);
         let hov = m.to(mid("deck", 0), (e.hover == Some(Hit::Deck)) as u8 as f32, 200.0, OUT_CUBIC);
         if let Some(px) = self.pic("deck".into(), p, m, pal, s, dw, dh, |ui| {
-            ui.panel(0.0, 0.0, dw, dh, 14.0);
-            ui.rect(7.0, 7.0, dw - 14.0, dh - 14.0, 9.0, pal.high);
+            let z = ui.s;
+            held(14.0, dw, dh, z, || ui.panel(0.0, 0.0, dw, dh, 14.0));
+            held(9.0, dw - 14.0, dh - 14.0, z, || ui.rect(7.0, 7.0, dw - 14.0, dh - 14.0, 9.0, pal.high));
             ui.icon("widgets", dw / 2.0, dh / 2.0, 34.0, pal.accent, false);
         }) {
             for j in 0..4 {
@@ -781,16 +784,18 @@ impl Wall {
     #[allow(clippy::too_many_arguments)]
     fn typed(&mut self, p: &mut Painter, m: &mut Motion, pal: Pal, s: f32, find: &str, w: f32, h: f32) -> Option<Arc<Pixmap>> {
         // (one of these at a time is kept)
-        let key = format!("find {find}");
+        let key = format!("find {find} {:?}", crate::typed::stamp(find));
         if !self.pics.contains_key(&key) { self.pics.retain(|k, _| !k.starts_with("find ")); }
         self.pic(key, p, m, pal, s, w, h, |ui| {
             ui.panel(0.0, 0.0, w, h, 12.0);
             ui.icon("search", 20.0, h / 2.0, 18.0, pal.sub, false);
             if find.is_empty() { let t = ui.fit("Type to find", 12.0, 0, w - 46.0); ui.text(&t, 38.0, h / 2.0, 12.0, pal.sub, 0); }
             else {
-                let mut t = format!("{find}|");
-                while t.chars().count() > 1 && ui.w(&t, 12.5, 5) > w - 48.0 { t.remove(0); }
-                ui.text(&t, 38.0, h / 2.0, 12.5, pal.text, 5);
+                let s = ui.s;
+                // (its place on the window: laid_at has it from the card's corner)
+                let at = ui.p.typed_in(&mut ui.pm, crate::draw::mid("typed-widget", 2), find, (38.0 - ui.ox) * s, (h / 2.0 - ui.oy) * s, 12.5 * s, (w - 50.0) * s, pal.text, 5, true) / s + ui.ox;
+                crate::typed::moved_by(ui.ox * s, ui.oy * s);
+                ui.rect(at + 0.5, h / 2.0 - 8.0, 1.5, 16.0, 0.0, pal.accent);
             }
         })
     }
@@ -871,7 +876,7 @@ impl Wall {
                     let (l, r) = picked_span(x, cw, e.ptr.0, &mut e.rose_at);
                     zones.push(Zone { r: [l, y - ch * 0.84, r - l, ch * 1.9], turn: None, hit: Hit::Card(i) });
                 }
-                else { zones.push(Zone { r: [x - cw / 2.0, y - ch / 2.0, cw, ch * 1.6], turn: Some((x, y, a)), hit: Hit::Card(i) }); }
+                else { zones.push(Zone { r: [x - cw / 2.0, y - ch / 2.0, cw, ch * 1.6], turn: Some(Turn::By(x, y, a)), hit: Hit::Card(i) }); }
             }
         }
         self.zones.extend(zones);
@@ -1083,10 +1088,17 @@ fn picture(ui: &mut Ui, kind: &str, face: &str, b: [f32; 4], ctx: &crate::widget
     if let Some(q) = px { let (w, h) = (q.width() as f32, q.height() as f32); crate::draw::blit_over(&mut ui.pm, &q, ((b[0] + b[2] / 2.0 - ui.ox) * ui.s - w / 2.0).round() as i32, ((b[1] + b[3] / 2.0 - ui.oy) * ui.s - h / 2.0).round() as i32, None); }
     if empty { let c = ui.c.sub; ui.icon(wspec::type_name(kind).1, b[0] + b[2] / 2.0, b[1] + b[3] / 2.0, 30.0, c, false); }
 }
+/// a card's corner as Roundness has it, and no rounder than suits its size: its words and its
+/// picture stay on it
+fn held<R>(r: f32, w: f32, h: f32, s: f32, f: impl FnOnce() -> R) -> R {
+    let most = crate::draw::held_corner(r, w.min(h) * 0.17);
+    // (as round as Roundness says: nothing to hold)
+    if most >= crate::draw::themed(r) - 0.01 { f() } else { crate::draw::capped(most * s, f) }
+}
 /// a look hung on the wall: its picture, the pin, its name under it
 fn pin_card(ui: &mut Ui, kind: &str, face: &str, name: &str, (w, h): (f32, f32), ctx: &crate::widgets::Ctx) {
     let c = ui.c;
-    ui.panel(0.0, 0.0, w, h, 12.0);
+    held(12.0, w, h, ui.s, || ui.panel(0.0, 0.0, w, h, 12.0));
     picture(ui, kind, face, [10.0, 10.0, w - 20.0, h - 20.0], ctx);
     crate::draw::exact(|| {
         ui.rect(w / 2.0 - 6.0, -4.0, 13.0, 13.0, 6.5, crate::draw::c(0, 0, 0, 90));
@@ -1099,18 +1111,21 @@ fn pin_card(ui: &mut Ui, kind: &str, face: &str, name: &str, (w, h): (f32, f32),
 /// a card of the hand: the kind's name in two corners, its widget in the middle
 fn card(ui: &mut Ui, k: &wspec::Kind, face: &str, w: f32, h: f32, lit: bool, ctx: &crate::widgets::Ctx) {
     let c = ui.c;
-    ui.panel(0.0, 0.0, w, h, 18.0);
+    let r = crate::draw::held_corner(18.0, w.min(h) * 0.17);
+    held(18.0, w, h, ui.s, || ui.panel(0.0, 0.0, w, h, 18.0));
     let (paper, ink) = if lit { (c.accent, c.on_accent) } else { (c.high, c.text) };
-    ui.rect(1.0, 1.0, w - 2.0, h - 2.0, 17.0, paper);
+    held(18.0, w, h, ui.s, || ui.rect(1.0, 1.0, w - 2.0, h - 2.0, 17.0, paper));
+    // (its name and mark keep clear of the corner)
+    let g = crate::draw::clear_of(r, 12.0) - 12.0;
     let head = |ui: &mut Ui| {
-        ui.icon(k.icon, 22.0, 21.0, 18.0, if lit { ink } else { c.accent }, lit);
-        let t = ui.fit(k.name, 12.5, 5, w - 48.0);
-        ui.text(&t, 36.0, 21.0, 12.5, ink, 5);
+        ui.icon(k.icon, 22.0 + g, 21.0, 18.0, if lit { ink } else { c.accent }, lit);
+        let t = ui.fit(k.name, 12.5, 5, w - 48.0 - 2.0 * g);
+        ui.text(&t, 36.0 + g, 21.0, 12.5, ink, 5);
     };
     head(ui);
     let foot = h > 190.0;
     let b = [10.0, 40.0, w - 20.0, h - 40.0 - if foot { 40.0 } else { 10.0 }];
-    ui.rect(b[0], b[1], b[2], b[3], 11.0, lerp(c.frame, crate::draw::c(0, 0, 0, 255), 0.18));
+    crate::draw::capped(crate::draw::held_corner(11.0, r - 8.0) * ui.s, || ui.rect(b[0], b[1], b[2], b[3], 11.0, lerp(c.frame, crate::draw::c(0, 0, 0, 255), 0.18)));
     picture(ui, k.id, face, [b[0] + 8.0, b[1] + 8.0, b[2] - 16.0, b[3] - 16.0], ctx);
     if foot {
         // (the other corner, upside down as on a playing card)

@@ -1,0 +1,32 @@
+#: sky #04120f #08231d
+#: +glow 0 585 700 130 #35bfa4 0.26
+#: pic ground W 316 0 743
+#: <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b3029"/><stop offset=".35" stop-color="#08211b"/><stop offset="1" stop-color="#07211b"/></linearGradient></defs><rect x="-3000" y="-158" width="6000" height="316" fill="url(#g)"/>
+#: pic bar 30 232
+#: <rect x="-15" y="-116" width="30" height="232" fill="#35bfa4" opacity=".18"/>
+#: apart _a
+#: join _x _a 0
+#: join _y _a 2
+#: join _z _a 1
+#: band ba _x 40 up
+#: band bb _y 28 up
+#: band bc _z 40 up
+#: pic tip 100 5
+#: <rect x="-50" y="-2.5" width="100" height="5" fill="#c4fff2" opacity=".85"/>
+# Three towers jump up and down like an equaliser, each beat higher, until they stand
+fun Scene() { A.ground = One("ground"); A.bar = One("bar"); A.b[0] = All("ba"); A.b[1] = All("bb"); A.b[2] = All("bc"); A.tip = One("tip"); A.x[0] = 0 - 135; A.x[1] = 0; A.x[2] = 135; }
+fun Act() {
+  for (i = 0; i < 50; i++) if (!Rests(i)) {
+    x = (i - 24.5) * 46.6; h = (30 + 200 * Math.Abs(Math.Sin(T * (2.6 + R[i] * 2.5) + i))) * (1 - E * 0.72) * Cl(I * 2) * (0.4 + 0.6 * R[i + 4]);
+    At(A.bar, x, 701 - h, x < 0 - 210 || x > 210);
+  }
+  e = P * P * (3 - 2 * P);
+  for (i = 0; i < 3; i++) {
+    h = Cl(e * 0.96 + (1 - e) * Math.Abs(Math.Sin(T * (5.2 + i * 0.9) + i * 1.3)) * (0.35 + e * 0.7)); if (P >= 1) h = 1;
+    if (E < 1) { if (h < 1) Upto(A.b[i], 0, 0, h, 1, 0.6); else Upto(A.b[i], 0, 0, 1, 1, 0.6); }
+    if (i == 1) y = 585 - 237 * h; else y = 585 - 370 * h;
+    At(A.tip, A.x[i], y, h < 0.995);
+  }
+  Show(A.ground, 0, 0, 1);
+  Done(1, 0.7);
+}

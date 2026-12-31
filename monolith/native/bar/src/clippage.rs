@@ -400,9 +400,12 @@ fn whole(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mut St
         Some(cl) => {
             let shown = crate::i18n::theirs(&st.typing.clone().unwrap_or_else(|| cl.name.clone()));
             let l = p.fit(&shown, 17.0 * s, 5, room - 30.0 * s);
-            let lw = p.width_k(&l, 17.0 * s, 5);
-            if st.typing.is_some() { crate::draw::capped(8.0 * s, || Painter::pill(pm, tx - 8.0 * s, (m - 2.0) * s, (lw + 30.0 * s).max(200.0 * s), 28.0 * s, 8.0 * s, t.high)); Painter::pill(pm, tx + lw + 2.0 * s, (m + 3.0) * s, 1.5 * s, 18.0 * s, 0.0, t.accent); }
-            p.text_k(pm, &l, tx, (m + 12.0) * s, 17.0 * s, t.text, 5);
+            let lw = if st.typing.is_some() { p.width_k(&shown, 17.0 * s, 5).min(room - 30.0 * s) } else { p.width_k(&l, 17.0 * s, 5) };
+            if st.typing.is_some() { crate::draw::capped(8.0 * s, || Painter::pill(pm, tx - 8.0 * s, (m - 2.0) * s, (lw + 30.0 * s).max(200.0 * s), 28.0 * s, 8.0 * s, t.high)); }
+            if let Some(q) = &st.typing {
+                let e = p.typed_in(pm, crate::draw::mid("typed-clip", 0), q, tx, (m + 12.0) * s, 17.0 * s, room - 28.0 * s, t.text, 5, true);
+                Painter::pill(pm, e + s, (m + 3.0) * s, 1.5 * s, 18.0 * s, 0.0, t.accent);
+            } else { p.text_k(pm, &l, tx, (m + 12.0) * s, 17.0 * s, t.text, 5); }
             if st.typing.is_none() { glyph_f(p, pm, "edit", tx / s + lw / s + 16.0, m + 12.0, 16.0, if st.hover == Some(Hit::Title) { t.text } else { t.sub }, s, false); }
             hits.push((m + 52.0, m - 2.0, lw / s + 40.0, 28.0, Hit::Title));
             let mut what = vec![when(cl.at)];
@@ -549,9 +552,10 @@ fn bar(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &State, t: &Tones, m: f3
     crate::draw::capped(crate::draw::theme_corner(36.0, 8.0) * s, || Painter::pill(pm, rx * s, top * s, fw * s, 36.0 * s, 18.0 * s, if st.hover == Some(Hit::Find) && !st.finding { t.highest } else { t.high }));
     if st.finding { Painter::ring_plain(pm, rx * s, top * s, fw * s, 36.0 * s, crate::draw::theme_corner(36.0, 8.0) * s, 1.5 * s, t.accent); }
     glyph_f(p, pm, "search", rx + 19.0, top + 18.0, 18.0, t.sub, s, false);
-    let (shown, col) = if st.find.is_empty() && !st.finding { (crate::i18n::tr("Find a clip").to_string(), t.sub) } else { (tail_fit(p, &st.find, 12.5 * s, (fw - 54.0) * s), t.text) };
-    p.text_k(pm, &shown, (rx + 34.0) * s, (top + 18.0) * s, 12.5 * s, col, 0);
-    if st.finding { let w = p.width_k(&shown, 12.5 * s, 0); Painter::pill(pm, (rx + 34.0) * s + w + 1.0 * s, (top + 10.0) * s, 1.5 * s, 16.0 * s, 0.0, t.accent); }
+    if st.find.is_empty() && !st.finding { p.text_k(pm, "Find a clip", (rx + 34.0) * s, (top + 18.0) * s, 12.5 * s, t.sub, 0); } else {
+        let e = p.typed_in(pm, crate::draw::mid("typed-clip", 1), &st.find, (rx + 34.0) * s, (top + 18.0) * s, 12.5 * s, (fw - 54.0) * s, t.text, 0, true);
+        if st.finding { Painter::pill(pm, e + s, (top + 10.0) * s, 1.5 * s, 16.0 * s, 0.0, t.accent); }
+    }
     hits.push((rx, top, fw, 36.0, Hit::Find));
     // (from the left: as many as there's room for, the one that's on always among them)
     let mut x = m;
@@ -567,13 +571,6 @@ fn bar(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &State, t: &Tones, m: f3
     }
     end
 }
-/// the end of what's being written, when it's longer than its place
-fn tail_fit(p: &mut Painter, t: &str, px: f32, room: f32) -> String {
-    let mut l = t;
-    while p.width_k(l, px, 0) > room { let Some(c) = l.chars().next() else { break }; l = &l[c.len_utf8()..]; }
-    l.to_string()
-}
-
 #[allow(clippy::too_many_arguments)]
 fn clip(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &mut State, t: &Tones, m: f32, top: f32, wl: f32, hl: f32, hits: &mut Hits) {
     let w = wl - 2.0 * m;
@@ -769,9 +766,10 @@ fn version(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &State, t: &Tones, r
     let (fx, fw) = (x + g + lead, w - 2.0 * g - lead - bw - 8.0);
     crate::draw::capped(crate::draw::theme_corner(36.0, 8.0) * s, || Painter::pill(pm, fx * s, ly * s, fw * s, 36.0 * s, 18.0 * s, if st.hover == Some(Hit::Words) && !st.wording { crate::draw::lerp(t.highest, t.text, 0.1) } else { t.highest }));
     if st.wording { Painter::ring_plain(pm, fx * s, ly * s, fw * s, 36.0 * s, crate::draw::theme_corner(36.0, 8.0) * s, 1.5 * s, t.accent); }
-    let (shown, col) = if k.text.is_empty() && !st.wording { (p.fit(crate::i18n::tr("Written on the picture, if you like"), 12.5 * s, 0, (fw - 30.0) * s), t.sub) } else { (tail_fit(p, &k.text, 12.5 * s, (fw - 34.0) * s), t.text) };
-    p.text_k(pm, &shown, (fx + 15.0) * s, (ly + 18.0) * s, 12.5 * s, col, 0);
-    if st.wording { let lw = p.width_k(&shown, 12.5 * s, 0); Painter::pill(pm, (fx + 15.0) * s + lw + s, (ly + 10.0) * s, 1.5 * s, 16.0 * s, 0.0, t.accent); }
+    if k.text.is_empty() && !st.wording { let l = p.fit(crate::i18n::tr("Written on the picture, if you like"), 12.5 * s, 0, (fw - 30.0) * s); p.text_k(pm, &l, (fx + 15.0) * s, (ly + 18.0) * s, 12.5 * s, t.sub, 0); } else {
+        let e = p.typed_in(pm, crate::draw::mid("typed-clip", 2), &k.text, (fx + 15.0) * s, (ly + 18.0) * s, 12.5 * s, (fw - 34.0) * s, t.text, 0, true);
+        if st.wording { Painter::pill(pm, e + s, (ly + 10.0) * s, 1.5 * s, 16.0 * s, 0.0, t.accent); }
+    }
     own.push((fx, ly, fw, 36.0, Hit::Words));
     button(p, pm, t, &mut own, st.hover, fx + fw + 8.0, ly, label, "", Hit::Top, 3, false, s);
     ly += 42.0;

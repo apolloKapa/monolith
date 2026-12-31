@@ -445,8 +445,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     crate::cc::glyph_f(p, &mut pm, "search", fx + 26.0, my, 20.0, c.accent, s, false);
     let tx = (fx + 46.0) * s;
     let id = mid("typed-launcher", 0);
-    let shown = crate::typed::fit_end(p, v.query, 15.0 * s, (fx + fw - 48.0) * s - tx);
-    let end = p.typed(&mut pm, id, &shown, tx, my * s, 15.0 * s, c.text, 0);
+    let end = p.typed_in(&mut pm, id, v.query, tx, my * s, 15.0 * s, (fx + fw - 48.0) * s - tx, c.text, 0, false);
     let ha = crate::typed::hint(id, !typed);
     if ha > 0.01 {
         // (longer in another language than the field is wide)

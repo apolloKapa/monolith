@@ -243,6 +243,106 @@ fn guard() -> Option<(PathBuf, PathBuf)> {
     Some((out, util::home()))
 }
 
+/// the window asked to close while a copy goes on: a question first; stopped, it tidies up and
+/// closes; "when it's done": it closes by itself after. Run: --ignored closing_while_copying
+#[test]
+#[ignore]
+fn closing_while_copying() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let dir = home.join("Closing");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("there")).unwrap();
+    std::fs::write(dir.join("film.mkv"), vec![9u8; 40 << 20]).unwrap();
+    let closes = |b: &Bench| b.h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Close)));
+    let mut b = Bench::new(1040.0, 680.0, &out);
+    b.wait(200);
+    b.settled();
+    b.go(&dir);
+    for (stop, name) in [(true, "a"), (false, "b")] {
+        crate::ops::LIMIT.store(if stop { 4 << 20 } else { 30 << 20 }, std::sync::atomic::Ordering::Relaxed);
+        std::fs::create_dir_all(dir.join(format!("there/{name}"))).unwrap();
+        let ctx = b.h.ctx.clone();
+        let j = crate::ops::transfer(&ctx, vec![dir.join("film.mkv")], dir.join(format!("there/{name}")), crate::ops::Conflict::KeepBoth, false);
+        b.app(|a| { a.sh.jobs.push(j); a.dialog = Some(Dialog::Closing); });
+        b.wait(300);
+        b.shot(&format!("closing-{name}"));
+        assert!(!closes(&b));
+        b.app(|a| a.answer(&ctx, Some(if stop { crate::ops::Conflict::Replace } else { crate::ops::Conflict::KeepBoth })));
+        let mut closed = false;
+        for _ in 0..400 { b.wait(20); if closes(&b) { closed = true; break; } }
+        assert!(closed, "it closes once nothing is going on");
+        let left: Vec<u64> = std::fs::read_dir(dir.join(format!("there/{name}"))).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).collect();
+        assert_eq!(left, if stop { vec![] } else { vec![40u64 << 20] }, "nothing cut off is left");
+        b.app(|a| a.sh.closing = false);
+    }
+    crate::ops::LIMIT.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// the 31 December batch from Monolith's issues, on a real window: a JPEG XL picture gets its own
+/// small picture and shows in Quick look (#131); the status bar says how much is here, and with its
+/// setting how much the folder holds all the way down (#130); the Trash has a button to empty it
+/// (#123). Run: --ignored issue_batch_1231 (it needs ffmpeg, djxl or magick for the first part)
+#[test]
+#[ignore]
+fn issue_batch_1231() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let dir = home.join("Batch1231");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Inside/Deeper")).unwrap();
+    std::fs::write(dir.join("notes.txt"), vec![b'x'; 1500]).unwrap();
+    std::fs::write(dir.join("Inside/big.bin"), vec![0u8; 3_000_000]).unwrap();
+    std::fs::write(dir.join("Inside/Deeper/more.bin"), vec![0u8; 2_000_000]).unwrap();
+    // (a JPEG XL made here, by whichever tool this computer has)
+    let png = dir.join("sky.png");
+    image::RgbaImage::from_fn(640, 360, |x, y| image::Rgba([(x / 3) as u8, (y / 2) as u8, 160, 255])).save(&png).unwrap();
+    let jxl = dir.join("sky.jxl");
+    let made = std::process::Command::new("cjxl").arg(&png).arg(&jxl).output().is_ok_and(|o| o.status.success()) || std::process::Command::new("magick").arg(&png).arg(&jxl).output().is_ok_and(|o| o.status.success());
+    let mut b = Bench::new(1040.0, 680.0, &out);
+    b.wait(200);
+    b.settled();
+    b.go(&dir);
+    if made && jxl.is_file() {
+        assert!(crate::thumbs::decode(&std::fs::read(&jxl).unwrap()).is_none(), "the readers built in can read it now: the tools aren't needed");
+        b.until("both pictures have their small picture", |a| a.sh.thumbs.ready() >= 2);
+        b.shot("batch-jxl-thumb");
+        let at = b.at("sky.jxl");
+        b.click(at);
+        b.key(Modifiers::NONE, Key::Space);
+        b.until("Quick look shows the picture", |a| a.preview.as_ref().is_some_and(|p| matches!(p.shown, crate::preview::Shown::Picture { .. })));
+        b.wait(200);
+        b.shot("batch-jxl-quicklook");
+        b.key(Modifiers::NONE, Key::Escape);
+        b.wait(100);
+    } else {
+        eprintln!("no cjxl or magick here: the JPEG XL part was left out");
+    }
+    // (nothing chosen: the files here added up; then the whole folder, once it is counted)
+    let empty = Pos2::new(900.0, 560.0);
+    b.click(empty);
+    b.wait(100);
+    b.shot("batch-status-here");
+    b.app(|a| a.sh.settings.status_folder = true);
+    let d2 = dir.clone();
+    b.until("the folder is added up", move |a| { let m = std::fs::metadata(&d2).map(|m| std::os::unix::fs::MetadataExt::mtime(&m)).unwrap_or(0); a.sh.sizes.get(&d2, m).is_some_and(|t| t.bytes >= 5_000_000) });
+    b.shot("batch-status-whole");
+    b.app(|a| a.sh.settings.status_folder = false);
+    // (the Trash: empty, no button; with something in it, the button, and it asks first)
+    let id = b.app(|a| a.active());
+    b.act(Action::Go(id, Place::Trash));
+    b.settled();
+    b.shot("batch-trash-empty");
+    assert!(b.h.query_by_label("Empty the trash…").is_none(), "nothing to empty: no button");
+    crate::ops::trash_one(&dir.join("notes.txt")).unwrap();
+    b.act(Action::Reload);
+    b.settled();
+    b.until("the Trash shows it", |a| !a.tabs[id.0].panes[id.1].entries.is_empty());
+    b.shot("batch-trash-button");
+    b.h.get_by_label("Empty the trash…").click();
+    b.wait(200);
+    assert!(b.app(|a| matches!(a.dialog, Some(Dialog::EmptyTrash(_)))), "the button asks before it empties");
+    b.shot("batch-trash-asks");
+}
+
 /// the Convert to menu on a video and on a song, with everything they can become
 #[test]
 #[ignore]

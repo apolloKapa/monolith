@@ -82,6 +82,8 @@ fn at_edge(edge: &str, size: (f32, f32), w: f32) -> Vec<(f32, f32)> {
 }
 
 impl Map {
+    /// how far down its search field goes (nothing till it's laid out)
+    pub fn find_low(&self) -> i32 { (self.find.1 + self.find.3).ceil() as i32 }
     pub fn new(seen: Seen) -> Map {
         Map { seen, pieces: Vec::new(), rail: (0.0, 0.0, 0.0, 0.0), cell: 43.0, find: (0.0, 0.0, 0.0, 0.0), on: None, q: String::new(), found: Vec::new(), fat: 0, list: Vec::new(), motion: Default::default(), laid: false }
     }
@@ -197,10 +199,17 @@ impl Map {
     }
 
     pub fn key(&mut self, k: K, said: Option<&str>, ctrl: bool, shift: bool) -> Act {
+        // (the search, as any field: selected, copied, pasted, a word at a time)
+        if !self.q.is_empty() && !matches!(k, K::Escape) || k == K::XF86_Paste || ctrl && matches!(crate::typed::latin(k), K::v | K::V) || shift && k == K::Insert {
+            match crate::typed::edit(&mut self.q, k, said, ctrl, shift, None, 60) {
+                crate::typed::Edit::Changed => { self.look_for(); return Act::None; }
+                crate::typed::Edit::Handled => return Act::None,
+                crate::typed::Edit::None => {}
+            }
+        }
         match k {
-            K::Escape if !self.q.is_empty() => { self.q.clear(); self.look_for(); }
+            K::Escape if !self.q.is_empty() => { crate::typed::unselect(); self.q.clear(); self.look_for(); }
             K::Escape => return Act::Close,
-            K::BackSpace => { if ctrl { self.q.clear(); } else { self.q.pop(); } self.look_for(); }
             K::Return | K::KP_Enter => return if !self.q.is_empty() { self.found.get(self.fat).map_or(Act::None, |f| Act::Go(f.0, Some(f.1))) } else { self.on.and_then(|i| self.pieces.get(i)).map_or(Act::None, |q| Act::Go(q.tab, None)) },
             K::Up | K::Down | K::Tab | K::ISO_Left_Tab if !self.q.is_empty() => {
                 let n = self.found.len().max(1);
@@ -211,10 +220,11 @@ impl Map {
                 let back = k == K::ISO_Left_Tab || shift;
                 self.on = Some(match self.on { None => if back { n - 1 } else { 0 }, Some(i) => if back { (i + n - 1) % n } else { (i + 1) % n } });
             }
+            K::Left | K::Right if !self.q.is_empty() => {}
             K::Left | K::Right | K::Up | K::Down => self.on = Some(self.toward(match k { K::Left => (-1.0, 0.0), K::Right => (1.0, 0.0), K::Up => (0.0, -1.0), _ => (0.0, 1.0) })),
             _ => if let Some(t) = said.filter(|t| !ctrl && !t.is_empty() && !t.chars().any(|c| c.is_control())) {
-                if self.q.is_empty() && t.trim().is_empty() { return if t == " " { self.key(K::Return, None, false, false) } else { Act::None }; }
-                if self.q.chars().count() < 60 { self.q.push_str(t); self.look_for(); }
+                if t.trim().is_empty() { return if t == " " { self.key(K::Return, None, false, false) } else { Act::None }; }
+                crate::typed::insert(&mut self.q, t, 60); self.look_for();
             },
         }
         Act::None
@@ -299,8 +309,9 @@ impl Map {
         let typing = !self.q.is_empty();
         boxed(pm, f.0, f.1, f.2, f.3, 21.0, ground, if typing { ow.max(2.0) } else { ow }, alpha(if typing { accent } else { oc }, k), s);
         glyph_f(p, pm, "search", f.0 + 22.0, f.1 + f.3 / 2.0, 17.0, alpha(if typing { accent } else { sub }, k), s, false);
-        let said = if typing { crate::typed::fit_end(p, &self.q, 13.5 * s, (f.2 - 62.0) * s).into_owned() } else { p.fit("Search settings", 13.5 * s, 0, (f.2 - 62.0) * s) };
-        let e = p.text_k(pm, &said, (f.0 + 42.0) * s, (f.1 + f.3 / 2.0) * s, 13.5 * s, alpha(if typing { text } else { sub }, k), 0) / s;
+        let (tx, tm, room) = ((f.0 + 42.0) * s, (f.1 + f.3 / 2.0) * s, (f.2 - 62.0) * s);
+        let e = if typing { p.typed_in(pm, crate::draw::mid("typed-map", 0), &self.q, tx, tm, 13.5 * s, room, alpha(text, k), 0, false) }
+            else { let said = p.fit("Search settings", 13.5 * s, 0, room); p.text_k(pm, &said, tx, tm, 13.5 * s, alpha(sub, k), 0) } / s;
         if typing {
             Painter::pill(pm, (e + 1.5) * s, (f.1 + 12.0) * s, 1.5 * s, 18.0 * s, 0.0, accent);
             let n = self.found.len();
@@ -380,6 +391,22 @@ mod tests {
     }
 
     /// its picture, to look at: `MAP_OUT=… cargo test -- --ignored desk_map_picture`
+    /// its search is a field like any other
+    #[test]
+    fn its_search_takes_a_fields_keys() {
+        let mut p = Painter::new();
+        let mut m = Map::new(some((1920.0, 1080.0), "top"));
+        m.lay(&mut p);
+        for c in ["n", "i", "g", "h", "t", " ", "l"] { m.key(K::NoSymbol, Some(c), false, false); }
+        m.key(K::BackSpace, None, true, false);
+        assert_eq!(m.q, "night ");
+        m.key(K::Left, None, false, true); m.key(K::BackSpace, None, false, false);
+        assert_eq!(m.q, "night");
+        m.key(K::a, None, true, false); m.key(K::b, Some("b"), false, false);
+        assert_eq!(m.q, "b");
+        m.key(K::Escape, None, false, false);
+        assert!(m.q.is_empty() && matches!(m.key(K::Escape, None, false, false), Act::Close));
+    }
     #[test]
     #[ignore]
     fn desk_map_picture() {

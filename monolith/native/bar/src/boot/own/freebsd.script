@@ -1,0 +1,30 @@
+#: sky #120404 #260806
+#: +glow 0 566 760 150 #ff5a24 0.3
+#: apart a
+#: tint hot a #ffd98a 1
+#: glow air 265 265 #ff7a2c 0.6
+#: glow tail 112 112 #ff7a2c 0.34
+#: glow tailb 110 110 #ffc46b 0.34
+#: dots em #ff8a3c 1.4 2.4 3.6
+#: dots emb #ffd98a 2.2
+#: dots spark #ffc46b 2.5 4.5
+#: pics ring 12 1130 176
+#: <ellipse rx="{100:560}" ry="{16:86}" fill="none" stroke="#ffb067" stroke-width="{4:1}"/>
+# A ball of fire crashes down, cools to red, and its two horns pop out
+fun Scene() { A.a = All("a"); A.hot = One("hot"); A.air = One("air"); A.tail = One("tail"); A.tailb = One("tailb"); A.em = All("em"); A.emb = One("emb"); A.spark = All("spark"); A.ring = All("ring"); }
+fun Act() {
+  f = P / 0.56; y = 0 - 720 * (1 - Drop(f)); hot = 1 - Io(G(0.3, 0.5)); in = E < 1;
+  for (i = 0; i < 44; i++) if (!Rests(i)) { c = Wrap(R[i] + T * (0.25 + 0.3 * R[i + 5]), 1); o = A.em[i % 3]; if (i % 4 == 0) o = A.emb; At(o, (R[i + 8] - 0.5) * WIDE + Math.Sin(c * 9 + i) * 26, 900 - c * 640, 0.75 * Math.Sin(c * Math.Pi)); }
+  for (i = 12; i > 0; i--) { o = A.tail; if (i % 2) o = A.tailb; At(o, (R[i] - 0.5) * 60, 400 + y - i * 50, (1 - i / 13) * (f < 0.37)); }
+  At(A.air, 0, 400 + y, Step((0.75 * hot + 0.25) * (1 - E * 0.5)));
+  n = 0; if (f < 1) n = Math.Max(0, 1 - Math.Abs(y) / 50) * (1 - f) * 0.34;
+  Turn(A.a[0], 0, y, in, 1 + n, 1 - n, 0, 0.5, 0.95); Turn(A.hot, 0, y, 0.85 * hot * in, 1 + n, 1 - n, 0, 0.5, 0.95);
+  for (m = 0; m < 3; m++) {
+    c = (f - 0.364 - m * 0.2725 - (m == 1) * 0.0905) / 0.3; on = (c > 0 && c < 1);
+    At(Frame(A.ring, Out3(c) / (m + 1)), 0, 566, 0.7 * (1 - c) * on);
+    for (i = 0; i < 16 - m * 5; i++) { v = (120 + 330 * R[i + m * 9]) / (m + 1); d = v * c; if (i % 2) d = 0 - d; At(A.spark[i % 2], d, 566 - Math.Sin(c * 2.8) * v * 0.8, (1 - c) * on); }
+  }
+  s = Spring(G(0.62, 0.3)); Turn(A.a[1], 0, 0, G(0.62, 0.04) * in, s, s, 0, 0.8, 0.3);
+  s = Spring(G(0.74, 0.26)); Turn(A.a[2], 0, 0, G(0.74, 0.04) * in, s, s, 0, 0.13, 0.2);
+  Done(1, 0.7);
+}

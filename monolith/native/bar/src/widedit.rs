@@ -15,6 +15,7 @@ use tiny_skia::Pixmap;
 
 use crate::lockdesign::{Design, Group, On, Places, Put, Sample, SIZES};
 use crate::widgets::LOCK_PART;
+use crate::wshape::{Map, Pose, Turn, P};
 use crate::wspec::{self, Ctl, Opt};
 
 #[path = "widbuild.rs"]
@@ -32,7 +33,7 @@ pub enum Hit {
     Twist(usize),
     Password,
     // the chosen widget's little bar
-    Bar, Look(usize), Picture(usize), Turn(usize), Tune, Remove(usize), Twin(usize),
+    Bar, Look(usize), Picture(usize), Turn(usize), Shape(usize), Tune, Remove(usize), Twin(usize),
     // the look gallery on its settings: a look (its place in the kind's list), a group's tab
     Face(usize), Group(usize),
     // its settings (the option's place in the list)
@@ -58,29 +59,27 @@ pub enum Hit {
     Style,
 }
 
-/// somewhere to press: its box (turned about a point by so many degrees when the widget is)
+/// somewhere to press: its box, and how it lies (turned, or laid down in 3D, as the widget is)
 #[derive(Clone, Copy, Debug)]
-pub struct Zone { pub r: [f32; 4], pub turn: Option<(f32, f32, f32)>, pub hit: Hit }
+pub struct Zone { pub r: [f32; 4], pub turn: Option<Turn>, pub hit: Hit }
 
 /// what's under the pointer: the one drawn last is on top
 pub fn hit_at(zones: &[Zone], x: f32, y: f32) -> Option<&Zone> {
     zones.iter().rev().find(|z| {
-        let (px, py) = match z.turn { Some((cx, cy, a)) => unturn(x, y, cx, cy, a), None => (x, y) };
+        let (px, py) = match z.turn { Some(t) => t.from(x, y), None => (x, y) };
         px >= z.r[0] && px <= z.r[0] + z.r[2] && py >= z.r[1] && py <= z.r[1] + z.r[3]
     })
-}
-/// a point on screen as the turned widget sees it (turned back about its middle)
-pub fn unturn(x: f32, y: f32, cx: f32, cy: f32, a: f32) -> (f32, f32) {
-    let r = (-a).to_radians();
-    let (dx, dy) = (x - cx, y - cy);
-    (cx + dx * r.cos() - dy * r.sin(), cy + dx * r.sin() + dy * r.cos())
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Drag {
     Move { i: usize, dx: f32, dy: f32 },
-    /// an edge held: the sides, where the pointer started, the box and the widget's own size and middle then
-    Resize { i: usize, edges: u8, x0: f32, y0: f32, b0: [f32; 4], w0: f32, h0: f32, c0: (f32, f32) },
+    /// an edge held: the sides, where the pointer started, the box and the widget's own size then,
+    /// how it lay, and the point across from it, which stays where it is
+    Resize { i: usize, edges: u8, x0: f32, y0: f32, b0: [f32; 4], w0: f32, h0: f32, t0: Option<Turn>, pin: P },
+    /// its corners pulled: which (as edges: a corner's two sides, or a side, which moves both of
+    /// its), where the pointer started, how far each was then, where its middle is
+    Shape { i: usize, edges: u8, x0: f32, y0: f32, was: [f32; 8], c: P },
     Twist { i: usize, cx: f32, cy: f32 },
     Password(f32, f32),
     /// a setting's slider: the option, the track's start and length
@@ -214,6 +213,8 @@ pub struct Edit {
     /// Reset pressed once: again within a few seconds does it
     pub reset_armed: Option<Instant>,
     pub ctrl: bool,
+    /// the key itself, for the fields (typed::edit): what `Key` has no name for
+    pub raw: Option<crate::Keysym>,
     pub shift: bool,
     /// the last press (for a double click)
     last_press: Option<(Hit, Instant)>,
@@ -249,7 +250,17 @@ pub struct Edit {
     wished: Option<usize>,
     due: bool,
     laid_for: String,
+    /// how it all was before each change, to go back to (Ctrl+Z, the toolbar's Undo), and what was
+    /// undone; how it was before what's being done now; that waits for a part to be put there
+    pub undo: Vec<Step>, pub redo: Vec<Step>,
+    mark: Option<Step>,
+    mark_late: bool,
+    /// the widget (its id) whose corners are pulled, each by itself, instead of sizing it
+    pub shape: Option<String>,
 }
+/// all that arranging changes, as it was at one moment (the workbench has its own, piece by piece: widbuild.rs)
+#[derive(Clone, PartialEq, Debug)]
+pub struct Step { items: Vec<Value>, places: Places, pw: Option<(String, f32, f32)>, pw_at: Option<Vec<(String, f32, f32)>>, words: Value }
 /// the widgets put on a design are marked with it while they're arranged
 const ON: &str = "_on";
 
@@ -317,6 +328,7 @@ impl Edit {
         }
         self.cache = (0..self.items.len()).map(|_| None).collect();
         crate::lockdesign::arrange(Some((d, self.places)));
+        if self.mark_late { self.mark_all_done(); }
     }
     fn wish(&mut self, i: usize) { self.wished = Some(i); self.changed = true; }
     /// a part of the design taken away (its switches in Settings off, or by itself), or back
@@ -353,12 +365,17 @@ impl Edit {
 /// a widget on its screen: its box's top-left and size (turned), its own size and angle, the
 /// scale its size is shown at (a layout made on a taller screen)
 #[derive(Clone, Copy, Debug)]
-pub struct Geo { pub x: f32, pub y: f32, pub bw: f32, pub bh: f32, pub w: f32, pub h: f32, pub a: f32, pub k: f32 }
+pub struct Geo { pub x: f32, pub y: f32, pub bw: f32, pub bh: f32, pub w: f32, pub h: f32, pub a: f32, pub k: f32,
+    /// how it lies: that, its middle in its box, its own points in it
+    pub pose: Pose, pub m: P, pub map: Option<Map> }
 impl Geo {
-    pub fn mid(&self) -> (f32, f32) { (self.x + self.bw / 2.0, self.y + self.bh / 2.0) }
+    pub fn mid(&self) -> (f32, f32) { (self.x + self.m.0, self.y + self.m.1) }
     /// its own (unturned) box about its middle
     pub fn own(&self) -> [f32; 4] { let (cx, cy) = self.mid(); [cx - self.w / 2.0, cy - self.h / 2.0, self.w, self.h] }
-    pub fn turn(&self) -> Option<(f32, f32, f32)> { (self.a != 0.0).then(|| { let (cx, cy) = self.mid(); (cx, cy, self.a) }) }
+    pub fn turn(&self) -> Option<Turn> {
+        if let Some(m) = &self.map { let o = self.own(); return Some(Turn::Warp(m.placed(o[0], o[1], self.x, self.y))); }
+        (self.a != 0.0).then(|| { let (cx, cy) = self.mid(); Turn::By(cx, cy, self.a) })
+    }
 }
 /// a scrolled place moved by the wheel: a notch glides there (as every list of the shell's), a
 /// touchpad's move is there at once. `now` is where it is; what comes back is where it's drawn now
@@ -375,11 +392,12 @@ pub fn geo(it: &Value, sw: f32, sh: f32) -> Geo {
     let k = if dh > 0.0 { (sh / dh).min(1.0) } else { 1.0 };
     let (w0, h0) = wspec::size(it);
     let (w, h) = ((w0 * k).round().max(1.0), (h0 * k).round().max(1.0));
-    let a = wspec::rot(&it["opts"]);
-    let (bw, bh) = wspec::turned_box(w, h, a);
+    let pose = Pose::of(&it["opts"]);
+    let l = pose.lay(w, h);
+    let (bw, bh) = (l.bw, l.bh);
     let x = (it["x"].as_f64().unwrap_or(0.0) as f32 * sw).clamp(0.0, (sw - bw).max(0.0));
     let y = (it["y"].as_f64().unwrap_or(0.0) as f32 * sh).clamp(0.0, (sh - bh).max(0.0));
-    Geo { x, y, bw, bh, w, h, a, k }
+    Geo { x, y, bw, bh, w, h, a: pose.a, k, pose, m: l.mid, map: l.map }
 }
 
 pub fn spec_of(it: &Value, w: f32, h: f32) -> Option<crate::widgets::Spec> {
@@ -428,9 +446,9 @@ struct Best { pos: f32, diff: f32, line: f32, refs: Vec<Measure> }
 
 impl Edit {
     pub fn new(screens: Vec<(String, (f32, f32))>, focused: String, lock: bool) -> Edit {
-        let mut e = Edit { build: None, again: false, clip: None, lock, profile: Value::Null, pw: None, pw_at: None, pw_from: String::new(), items: Vec::new(), screens, drag: None, hover: None, focused, selected: None, adding: false, cat: 0, hand: 0, deal: 0, picked: None, look_page: 0, style: "", find: String::new(), over_at: None, ptr: (0.0, 0.0), rose_at: None, land: None, put: None, wheel_left: 0.0, down_at: None, presets_open: false,
+        let mut e = Edit { raw: None, build: None, again: false, clip: None, lock, profile: Value::Null, pw: None, pw_at: None, pw_from: String::new(), items: Vec::new(), screens, drag: None, hover: None, focused, selected: None, adding: false, cat: 0, hand: 0, deal: 0, picked: None, look_page: 0, style: "", find: String::new(), over_at: None, ptr: (0.0, 0.0), rose_at: None, land: None, put: None, wheel_left: 0.0, down_at: None, presets_open: false,
             opts_open: true, look_tab: None, opt_scroll: 0.0, opt_glide: Default::default(), drop_glide: Default::default(), opt_strip: None, opt_key: 0, opt_last: (0, 0.0), opt_room: 0.0, drop: None, drop_room: 0.0, drop_track: [0.0; 3], cpick: None, cp_screen: String::new(), cp_bounds: (0.0, 0.0, 0.0, 0.0), cp_presets: Vec::new(), cp_shown: Default::default(), opt_track: [0.0; 3], field: None, guides: Vec::new(), measures: Vec::new(), guide_screen: String::new(), reset_armed: None,
-            lifted: false, ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, apps: None, recent: None, thumbs: Default::default(), changed: false, more: false, settled: 0, quiet: false, design: None, places: crate::lockdesign::HOME, aside: Vec::new(), scales: Default::default(), wished: None, due: true, laid_for: String::new() };
+            lifted: false, ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, apps: None, recent: None, thumbs: Default::default(), changed: false, more: false, settled: 0, quiet: false, design: None, places: crate::lockdesign::HOME, aside: Vec::new(), scales: Default::default(), wished: None, due: true, laid_for: String::new(), undo: Vec::new(), redo: Vec::new(), mark: None, mark_late: false, shape: None };
         e.load(lock);
         e
     }
@@ -458,10 +476,61 @@ impl Edit {
         // (a design has the password in it: a part of it like the others)
         if self.design.is_some() { self.pw = None; self.pw_at = None; }
         self.selected = None; self.drop = None; self.field = None; self.adding = false; self.presets_open = false; self.changed = false;
+        self.undo.clear(); self.redo.clear(); self.mark = None; self.mark_late = false;
         self.previews.clear();
     }
     /// Desktop ↔ Lock screen: this one kept, the other's shown
     pub fn switch(&mut self, lock: bool) { if lock != self.lock && self.save() { self.load(lock); } }
+
+    // ── undo ──
+
+    fn step_now(&self) -> Step {
+        // (a design's own parts are laid out from its places: those are what's kept of them)
+        Step { items: self.items.iter().filter(|it| it["type"] != LOCK_PART).cloned().collect(), places: self.places, pw: self.pw.clone(), pw_at: self.pw_at.clone(),
+            words: if self.design.is_some() { crate::settings::get("lock.part") } else { Value::Null } }
+    }
+    /// before anything's done: how it is now
+    fn mark_all(&mut self) { if self.mark.is_none() { self.mark = Some(self.step_now()); } }
+    /// after it: kept to go back to, if something changed. What's typed is one change once it's
+    /// taken; all that's done on the workbench is one, once it's shut
+    fn mark_all_done(&mut self) {
+        if self.build.is_some() || self.field.is_some() || self.drag.is_some() { return; }
+        if self.design.is_some() && (self.wished.is_some() || self.due) { self.mark_late = true; return; }
+        self.mark_late = false;
+        let Some(m) = self.mark.take() else { return };
+        if m == self.step_now() { return; }
+        self.undo.push(m);
+        if self.undo.len() > 100 { self.undo.remove(0); }
+        self.redo.clear();
+    }
+    /// the last change taken back, or done again
+    pub fn step_back(&mut self, back: bool) {
+        if self.drag.is_some() || self.build.is_some() { return; }
+        self.mark = None; self.mark_late = false;
+        let Some(to) = (if back { &mut self.undo } else { &mut self.redo }).pop() else { return };
+        let now = self.step_now();
+        (if back { &mut self.redo } else { &mut self.undo }).push(now);
+        let sel = self.selected.and_then(|i| self.items.get(i)).and_then(|it| it["id"].as_str()).map(str::to_string);
+        let parts = self.parts_len();
+        self.items.truncate(parts);
+        self.items.extend(to.items);
+        self.places = to.places; self.pw = to.pw; self.pw_at = to.pw_at;
+        if self.design.is_some() {
+            let v = crate::settings::get("lock.part");
+            let on = |v: &Value, k: &str| v[k].as_bool() != Some(false);
+            let mut keys: Vec<String> = v.as_object().into_iter().chain(to.words.as_object()).flat_map(|m| m.keys().cloned()).filter(|k| on(&v, k) != on(&to.words, k)).collect();
+            keys.sort(); keys.dedup();
+            let rows: Vec<(String, Value)> = keys.iter().map(|k| (format!("lock.part.{k}"), json!(on(&to.words, k)))).collect();
+            if !rows.is_empty() { crate::settings::write_all(&rows.iter().map(|(k, v)| (k.as_str(), v.clone())).collect::<Vec<_>>()); }
+            self.wished = None; self.due = true;
+        }
+        self.cache = (0..self.items.len()).map(|_| None).collect();
+        // (the one chosen stays chosen, when it's still there)
+        self.selected = sel.and_then(|s| self.items.iter().position(|it| it["id"].as_str() == Some(s.as_str())));
+        self.drop = None; self.field = None; self.cpick = None; self.hover = None; self.lifted = false; self.reset_armed = None;
+        self.guides.clear(); self.measures.clear();
+        self.settled += 1; self.changed = true;
+    }
 
     pub fn snap(&self) -> bool { crate::settings::get("widgets.snap").as_bool() != Some(false) }
     pub fn grid(&self) -> f32 { crate::settings::get("widgets.gridSize").as_f64().filter(|g| *g >= 4.0).unwrap_or(40.0) as f32 }
@@ -684,16 +753,30 @@ impl Edit {
     }
     /// turn a widget to `a` degrees about its middle (`c`, else where it is), its box kept on the screen
     pub fn angle_to(&mut self, i: usize, a: f32, c: Option<(f32, f32)>) {
+        let a = wspec::norm_angle(a);
+        self.lie(i, c, |m| { if a == 0.0 { m.remove("rotation"); } else { m.insert("rotation".into(), json!(a)); } });
+    }
+    /// flat again: not leaned, its corners back in their places (its angle stays)
+    pub fn flatten(&mut self, i: usize) { self.lie(i, None, |m| for k in ["tiltX", "tiltY", "corners"] { m.remove(k); }); }
+    /// its corners pulled now, by the button on its bar
+    pub fn shaping(&self, i: usize) -> bool { self.shape.is_some() && self.shape.as_deref() == self.items.get(i).and_then(|it| it["id"].as_str()) }
+    /// how a widget lies changed, its middle staying at `c` (else where it is), its box kept on the
+    /// screen. One it can't lie in (a corner over another) isn't taken
+    fn lie(&mut self, i: usize, c: Option<P>, f: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+        if self.part(i).is_some() { return; }
         let screen = self.screen_of(i);
         let (sw, sh) = self.size_of(&screen);
         let Some(it) = self.items.get_mut(i) else { return };
         let g = geo(it, sw, sh);
         let c = c.unwrap_or(g.mid());
-        let a = wspec::norm_angle(a);
-        let (bw, bh) = wspec::turned_box(g.w, g.h, a);
-        let (x, y) = ((c.0 - bw / 2.0).clamp(0.0, (sw - bw).max(0.0)), (c.1 - bh / 2.0).clamp(0.0, (sh - bh).max(0.0)));
-        if !it["opts"].is_object() { it["opts"] = json!({}); }
-        if a == 0.0 { if let Some(m) = it["opts"].as_object_mut() { m.remove("rotation"); } } else { it["opts"]["rotation"] = json!(a); }
+        let mut opts = it["opts"].as_object().cloned().unwrap_or_default();
+        f(&mut opts);
+        let opts = Value::Object(opts);
+        let pose = Pose::of(&opts);
+        if !pose.fits(g.w, g.h) { return; }
+        it["opts"] = opts;
+        let l = pose.lay(g.w, g.h);
+        let (x, y) = ((c.0 - l.mid.0).clamp(0.0, (sw - l.bw).max(0.0)), (c.1 - l.mid.1).clamp(0.0, (sh - l.bh).max(0.0)));
         it["x"] = (x / sw).into(); it["y"] = (y / sh).into();
         Self::fit_here(it, &g, sh);
         self.touch(i);
@@ -736,6 +819,7 @@ impl Edit {
         }
         if self.build_set(i, key, &v) { return; }
         if key == "rotation" { self.angle_to(i, v.as_f64().unwrap_or(0.0) as f32, None); return; }
+        if matches!(key, "tiltX" | "tiltY") { let n = v.as_f64().unwrap_or(0.0); self.lie(i, None, |m| { if n == 0.0 { m.remove(key); } else { m.insert(key.into(), v); } }); return; }
         let Some(it) = self.items.get_mut(i) else { return };
         if !it["opts"].is_object() { it["opts"] = json!({}); }
         // ("": the setting taken out, the widget's own again)
@@ -813,7 +897,6 @@ impl Edit {
     /// your newest pictures (~/Pictures and one folder down), for a picture widget
     pub fn recent_list(&mut self) -> &Vec<String> {
         self.recent.get_or_insert_with(|| {
-            let home = std::env::var("HOME").unwrap_or_default();
             let mut found: Vec<(std::time::SystemTime, String)> = Vec::new();
             let is_pic = |p: &std::path::Path| p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "webp", "bmp"].contains(&e.to_ascii_lowercase().as_str()));
             let scan = |dir: &std::path::Path, deep: bool, found: &mut Vec<(std::time::SystemTime, String)>| {
@@ -824,7 +907,7 @@ impl Edit {
                 }
                 subs
             };
-            let top = std::path::PathBuf::from(format!("{home}/Pictures"));
+            let top = crate::deskicons::user_dir("PICTURES", "Pictures");
             for sub in scan(&top, true, &mut found) { scan(&sub, false, &mut found); }
             found.sort_by(|a, b| b.0.cmp(&a.0));
             found.into_iter().take(12).map(|f| f.1).collect()
@@ -1035,7 +1118,7 @@ impl Edit {
 
     // ── the pointer ──
 
-    pub fn press(&mut self, screen: &str, zone: Option<Zone>, x: f32, y: f32) -> Act { self.mark(); self.press_on(screen, zone, x, y) }
+    pub fn press(&mut self, screen: &str, zone: Option<Zone>, x: f32, y: f32) -> Act { self.mark_all(); self.mark(); self.press_on(screen, zone, x, y) }
     fn press_on(&mut self, screen: &str, zone: Option<Zone>, x: f32, y: f32) -> Act {
         let hit = zone.map(|z| z.hit);
         if told() { eprintln!("wedit press {hit:?} at {x:.0} {y:.0}, hover {:?}", self.hover); }
@@ -1088,7 +1171,10 @@ impl Edit {
                 // (on the wall: of the one on the small screen, in the desktop's measure)
                 let (x, y) = if self.adding { crate::widpaint::Room::of(sw, sh).desk(x, y) } else { (x, y) };
                 self.selected = Some(i);
-                self.drag = Some(Drag::Resize { i, edges, x0: x, y0: y, b0: [g.x, g.y, g.x + g.bw, g.y + g.bh], w0: g.w, h0: g.h, c0: g.mid() });
+                if self.shaping(i) { self.drag = Some(Drag::Shape { i, edges, x0: x, y0: y, was: g.pose.corners, c: g.mid() }); return Act::None; }
+                let (fx, fy) = (if edges & 4 != 0 { 0.0 } else if edges & 1 != 0 { 1.0 } else { 0.5 }, if edges & 8 != 0 { 0.0 } else if edges & 2 != 0 { 1.0 } else { 0.5 });
+                let at = g.pose.lay(g.w, g.h).at(g.w, g.h, fx, fy);
+                self.drag = Some(Drag::Resize { i, edges, x0: x, y0: y, b0: [g.x, g.y, g.x + g.bw, g.y + g.bh], w0: g.w, h0: g.h, t0: g.turn(), pin: (g.x + at.0, g.y + at.1) });
             }
             Some(Hit::Twist(i)) => {
                 if double { self.angle_to(i, 0.0, None); }
@@ -1104,6 +1190,7 @@ impl Edit {
             // (a part of the design: back where it was drawn, at its own size)
             Some(Hit::Turn(i)) if self.part(i).is_some() => { if let Some(g) = self.part(i) { self.places[g] = Put::HOME; self.due = true; self.changed = true; } }
             Some(Hit::Turn(i)) => { let a = wspec::rot(&self.items[i]["opts"]); self.angle_to(i, (a / 90.0).round() * 90.0 + 90.0, None); }
+            Some(Hit::Shape(i)) => { self.shape = if self.shaping(i) { None } else { self.items.get(i).and_then(|it| it["id"].as_str()).map(str::to_string) }; self.settled += 1; }
             Some(Hit::Tune) => { self.opts_open = !self.opts_open; self.opt_scroll = 0.0; }
             Some(Hit::Remove(i)) => self.remove(i),
             Some(Hit::Twin(i)) => self.twin(i),
@@ -1119,7 +1206,7 @@ impl Edit {
             Some(Hit::Choice(k, j)) => { if let Some(i) = self.selected { if let Some(Opt { key, ctl: Ctl::Choice(_, l), .. }) = self.options(i).get(k).cloned() { if let Some((v, _)) = l.get(j) { self.set_opt(i, &key, json!(v)); } } } }
             Some(Hit::Colour(k, j)) => { if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k).cloned() { if let Some((v, _)) = wspec::COLOURS.get(j) { self.set_opt(i, &o.key, json!(v)); } } } }
             // (the workbench's own: above)
-            Some(Hit::Go(_) | Hit::Build(_) | Hit::Scrim | Hit::Bench | Hit::Piece(_) | Hit::PieceEdge(..) | Hit::Pieces | Hit::AddPiece(_) | Hit::Row(_) | Hit::RowEye(_) | Hit::RowUp(_) | Hit::RowDown(_) | Hit::Dup | Hit::DelPiece | Hit::Undo | Hit::Redo | Hit::Start | Hit::BuildDone) => {}
+            Some(Hit::Go(_) | Hit::Build(_) | Hit::Scrim | Hit::Bench | Hit::Piece(_) | Hit::PieceEdge(..) | Hit::Pieces | Hit::AddPiece(_) | Hit::Row(_) | Hit::RowEye(_) | Hit::RowUp(_) | Hit::RowDown(_) | Hit::Dup | Hit::DelPiece | Hit::Start | Hit::BuildDone) => {}
             // (the picker's card, after it was shut by this press: nothing more)
             Some(Hit::Cp(_)) => {}
             Some(Hit::CpOpen(k)) => {
@@ -1162,6 +1249,8 @@ impl Edit {
             Some(Hit::Grid) => { let on = self.snap(); crate::settings::write("widgets.snap", json!(!on)); }
             Some(Hit::Style) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Style, at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); self.drop_at_current(); } }
             Some(Hit::GridSize) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Grid, at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); self.drop_at_current(); } }
+            Some(Hit::Undo) => self.step_back(true),
+            Some(Hit::Redo) => self.step_back(false),
             Some(Hit::Distances) => { let on = self.distances(); crate::settings::write("widgets.distances", json!(!on)); }
             Some(Hit::Reset) => {
                 if self.reset_armed.is_some_and(|t| t.elapsed().as_secs() < 4) { let s = self.focused.clone(); self.reset(&s); self.reset_armed = None; }
@@ -1305,7 +1394,7 @@ impl Edit {
         }
         if self.build_motion(screen, x, y) { return; }
         // (on the wall the desktop is the small screen: the pointer in its measure)
-        let (x, y) = if self.adding && matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. } | Drag::Twist { .. })) { crate::widpaint::Room::of(sw, sh).desk(x, y) } else { (x, y) };
+        let (x, y) = if self.adding && matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. } | Drag::Twist { .. } | Drag::Shape { .. })) { crate::widpaint::Room::of(sw, sh).desk(x, y) } else { (x, y) };
         match self.drag {
             // (a part of the design is on every screen: it stays on the one it's held on)
             Some(Drag::Move { i, .. }) if self.part(i).is_some() && self.screen_of(i) != screen => { self.guides.clear(); self.measures.clear(); }
@@ -1326,28 +1415,27 @@ impl Edit {
                 self.changed = true;
                 if self.part(i).is_some() { self.wish(i); }
             }
-            Some(Drag::Resize { i, edges, x0, y0, b0, w0, h0, c0 }) => {
+            Some(Drag::Resize { i, edges, x0, y0, b0, w0, h0, t0, pin }) => {
                 let Some(it) = self.items.get(i) else { return };
-                let a = wspec::rot(&it["opts"]);
+                let pose = Pose::of(&it["opts"]);
                 let (kind, face) = (it["type"].as_str().unwrap_or("").to_string(), it["face"].as_str().unwrap_or("").to_string());
                 let (w, h, bx, by);
-                if a == 0.0 {
+                if pose.flat() {
                     let b = self.resize_box(screen, i, b0, edges, x - x0, y - y0, free);
                     (w, h, bx, by) = (b[2] - b[0], b[3] - b[1], b[0], b[1]);
                 } else {
-                    // (turned: the handle moves the widget's own sides, the opposite side stays put on screen)
-                    let r = a.to_radians();
-                    let (co, si) = (r.cos(), r.sin());
-                    let (dx, dy) = (x - x0, y - y0);
-                    let (du, dv) = (dx * co + dy * si, -dx * si + dy * co);
+                    // (turned or in 3D: the handle moves the widget's own sides, the opposite side stays put on screen)
+                    let on = |x: f32, y: f32| t0.map_or((x, y), |t| t.from(x, y));
+                    let (to, fro) = (on(x, y), on(x0, y0));
+                    let (du, dv) = ((to.0 - fro.0).clamp(-sw, sw), (to.1 - fro.1).clamp(-sh, sh));
                     let nw = w0 + if edges & 4 != 0 { du } else { 0.0 } - if edges & 1 != 0 { du } else { 0.0 };
                     let nh = h0 + if edges & 8 != 0 { dv } else { 0.0 } - if edges & 2 != 0 { dv } else { 0.0 };
                     (w, h) = wspec::clamp(&kind, &face, nw.max(1.0), nh.max(1.0));
-                    let mu = if edges & 4 != 0 { (w - w0) / 2.0 } else if edges & 1 != 0 { -(w - w0) / 2.0 } else { 0.0 };
-                    let mv = if edges & 8 != 0 { (h - h0) / 2.0 } else if edges & 2 != 0 { -(h - h0) / 2.0 } else { 0.0 };
-                    let (cx, cy) = (c0.0 + mu * co - mv * si, c0.1 + mu * si + mv * co);
-                    let (bw, bh) = wspec::turned_box(w, h, a);
-                    (bx, by) = ((cx - bw / 2.0).clamp(0.0, (sw - bw).max(0.0)), (cy - bh / 2.0).clamp(0.0, (sh - bh).max(0.0)));
+                    if !pose.fits(w, h) { return; }
+                    let l = pose.lay(w, h);
+                    let (fx, fy) = (if edges & 4 != 0 { 0.0 } else if edges & 1 != 0 { 1.0 } else { 0.5 }, if edges & 8 != 0 { 0.0 } else if edges & 2 != 0 { 1.0 } else { 0.5 });
+                    let at = l.at(w, h, fx, fy);
+                    (bx, by) = ((pin.0 - at.0).clamp(0.0, (sw - l.bw).max(0.0)), (pin.1 - at.1).clamp(0.0, (sh - l.bh).max(0.0)));
                     self.guides.clear(); self.measures.clear();
                 }
                 let it = &mut self.items[i];
@@ -1356,11 +1444,29 @@ impl Edit {
                 self.touch(i);
                 if self.part(i).is_some() { self.wish(i); }
             }
+            Some(Drag::Shape { i, edges, x0, y0, was, c }) => {
+                let Some(it) = self.items.get(i) else { return };
+                let g = geo(it, sw, sh);
+                let (sa, ca) = g.a.to_radians().sin_cos();
+                let (dx, dy) = (x - x0, y - y0);
+                let (du, dv) = (dx * ca + dy * sa, -dx * sa + dy * ca);
+                let mut now = was;
+                for (n, sides) in [3u8, 6, 12, 9].into_iter().enumerate() {
+                    if edges & sides != edges { continue; }
+                    for (k, d, size) in [(2 * n, du, g.w), (2 * n + 1, dv, g.h)] {
+                        let v = was[k] * size + d;
+                        // (near its own place it catches on it; Ctrl: freely)
+                        now[k] = if v.abs() < 7.0 && !free { 0.0 } else { (v / size.max(1.0) * 1e4).round() / 1e4 };
+                    }
+                }
+                self.lie(i, Some(c), |m| { if now.iter().all(|v| *v == 0.0) { m.remove("corners"); } else { m.insert("corners".into(), json!(now.map(|v| (v as f64 * 1e4).round() / 1e4))); } });
+            }
             Some(Drag::Twist { i, cx, cy }) => {
                 let Some(it) = self.items.get(i) else { return };
                 let g = geo(it, sw, sh);
                 // (the handle sits off the top-right corner: where it points when upright)
-                let base = (-(g.h / 2.0)).atan2(g.w / 2.0).to_degrees();
+                let l = Pose { a: 0.0, ..g.pose }.lay(g.w, g.h);
+                let base = (l.quad[1].1 - l.mid.1).atan2(l.quad[1].0 - l.mid.0).to_degrees();
                 let mut a = wspec::norm_angle((y - cy).atan2(x - cx).to_degrees() - base);
                 if !self.ctrl {
                     if self.shift { a = (a / 15.0).round() * 15.0; }
@@ -1403,7 +1509,7 @@ impl Edit {
         // (a widget on the small screen only clicked: up to it, its settings open)
         if self.adding && !self.lifted && matches!(self.drag, Some(Drag::Move { .. })) { let i = self.selected; self.step(false); self.selected = i; }
         // (a widget moved, sized or turned: every picture made again at what it is now, the scene whole)
-        if matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. } | Drag::Twist { .. })) {
+        if matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. } | Drag::Twist { .. } | Drag::Shape { .. })) {
             for c in &mut self.cache { *c = None; }
             self.settled += 1;
         }
@@ -1411,6 +1517,7 @@ impl Edit {
         self.guides.clear(); self.measures.clear();
         if let Some(b) = &mut self.build { b.guides.clear(); }
         self.mark_done();
+        self.mark_all_done();
     }
 
     /// the card in the middle of the hand raised (all the cards there at once: they stay, the next one's raised)
@@ -1484,19 +1591,27 @@ impl Edit {
         if self.drag.is_some() && self.build.is_some() { return Act::None; }
         // (held: part of what its first press did, one step to undo)
         if std::mem::take(&mut self.again) { return self.key_in(sym, text); }
+        self.mark_all();
         self.mark();
         let a = self.key_in(sym, text);
         self.mark_done();
+        self.mark_all_done();
         a
     }
     fn key_in(&mut self, sym: Key, text: Option<&str>) -> Act {
+        // (the keys of a text: selected, copied, pasted, gone through as anywhere)
+        let (raw, ctrl, shift) = (self.raw.take(), self.ctrl, self.shift);
+        let write = |t: &mut String, max: usize| {
+            use crate::Keysym as K;
+            if raw.is_none() && sym == Key::Paste { crate::typed::paste_ask(); return crate::typed::Edit::Handled; }
+            let k = raw.unwrap_or(match sym { Key::Back => K::BackSpace, Key::Delete => K::Delete, Key::Left => K::Left, Key::Right => K::Right, Key::Copy => K::c, _ => K::NoSymbol });
+            crate::typed::edit(t, k, text, ctrl || sym == Key::Copy, shift, None, max)
+        };
         if let Some(f) = &mut self.field {
             match sym {
                 Key::Esc => self.field = None,
                 Key::Enter => self.field_accept(),
-                Key::Back => { f.buf.pop(); }
-                Key::Paste => crate::typed::paste_ask(),
-                _ => { if let Some(t) = text { f.buf.extend(t.chars().filter(|c| !c.is_control())); } }
+                _ => { write(&mut f.buf, 2000); }
             }
             if let Some(i) = self.selected { self.touch(i); }
             return Act::None;
@@ -1508,10 +1623,9 @@ impl Edit {
             match sym {
                 Key::Esc => self.drop = None,
                 Key::Enter => self.drop_pick(0),
-                Key::Back => { if let Some(d) = &mut self.drop { d.filter.pop(); d.scroll = 0.0; } }
                 Key::Up => { let r = self.drop_rh(); self.drop_scroll(-r, true) }
                 Key::Down => { let r = self.drop_rh(); self.drop_scroll(r, true) }
-                _ => { if let (Some(d), Some(t)) = (&mut self.drop, text) { d.filter.extend(t.chars().filter(|c| !c.is_control())); d.scroll = 0.0; } }
+                _ => { if let Some(d) = &mut self.drop { if write(&mut d.filter, 100) == crate::typed::Edit::Changed { d.scroll = 0.0; } } }
             }
             return Act::None;
         }
@@ -1519,6 +1633,22 @@ impl Edit {
         // on the wall: the arrows go along the hand and the looks' pages, Enter puts the raised one
         // down, letters find one
         if self.adding && self.drag.is_none() {
+            // (what's looked for, as any text; the plain arrows are the hand's, and Delete is the
+            // small screen's once there's nothing after the caret)
+            let paste = sym == Key::Paste || raw == Some(crate::Keysym::XF86_Paste);
+            let own = match sym {
+                Key::Esc | Key::Enter | Key::Up | Key::Down => false,
+                Key::Left | Key::Right => shift,
+                Key::Delete => crate::typed::selection(&self.find).is_some() || crate::typed::caret(&self.find) < self.find.chars().count(),
+                _ => true,
+            };
+            if paste || own && !self.find.is_empty() {
+                match write(&mut self.find, 60) {
+                    crate::typed::Edit::Changed => { self.deal_again(); return Act::None; }
+                    crate::typed::Edit::Handled => return Act::None,
+                    crate::typed::Edit::None => {}
+                }
+            }
             match sym {
                 Key::Esc => { if self.find.is_empty() { self.step(false); } else { self.find.clear(); self.deal_again(); } }
                 Key::Left | Key::Right => {
@@ -1535,19 +1665,20 @@ impl Edit {
                 Key::Up => self.look_page = self.look_page.saturating_sub(1),
                 Key::Down => self.look_page += 1,
                 Key::Enter => if let Some(kind) = self.picked { let s = self.focused.clone(); let (w, h) = self.size_of(&s); self.add(kind, self.card_face(kind), &s, None); self.put = self.items.last().and_then(|it| it["id"].as_str()).map(|id| (id.to_string(), (w / 2.0, h), false)); },
-                Key::Back => { if self.find.pop().is_some() { self.deal_again(); } }
                 // (the one on the small screen under the pointer, taken away)
                 Key::Delete => if let Some(Hit::Mini(i) | Hit::Edge(i, _) | Hit::Twist(i) | Hit::Remove(i)) = self.hover { self.remove(i); self.hover = None; },
-                Key::Other => if let Some(x) = text.map(|x| x.chars().filter(|c| !c.is_control()).collect::<String>()).filter(|x| !x.is_empty() && !self.ctrl) { if !(self.find.is_empty() && x == " ") { self.find.push_str(&x); self.deal_again(); } },
+                Key::Other => if let Some(x) = text.map(|x| x.chars().filter(|c| !c.is_control()).collect::<String>()).filter(|x| !x.is_empty() && !self.ctrl) { if !(self.find.is_empty() && x == " ") { crate::typed::insert(&mut self.find, &x, 60); self.deal_again(); } },
                 _ => {}
             }
             return Act::None;
         }
         match sym {
             Key::Esc => {
-                if self.presets_open { self.presets_open = false; } else if self.selected.is_some() { self.selected = None; } else { return Act::Close; }
+                if self.presets_open { self.presets_open = false; } else if self.selected.is_some_and(|i| self.shaping(i)) { self.shape = None; self.settled += 1; } else if self.selected.is_some() { self.selected = None; } else { return Act::Close; }
             }
             Key::Delete | Key::Back => { if let Some(i) = self.selected { self.remove(i); } }
+            Key::Undo => self.step_back(true),
+            Key::Redo => self.step_back(false),
             Key::Dup => { if let Some(i) = self.selected { self.twin(i); } }
             // (the arrows: the chosen one a pixel at a time, Shift ten)
             Key::Left | Key::Right | Key::Up | Key::Down => {
@@ -1577,6 +1708,7 @@ impl Edit {
         let Some(i) = self.items.iter().position(|it| it["id"].as_str() == Some(item)) else { return };
         self.recent = None;
         // (the piece it was asked for on the workbench)
+        self.mark_all();
         self.mark();
         let mine = self.build_set(i, key, &json!(path));
         self.mark_done();
@@ -1584,6 +1716,7 @@ impl Edit {
         if !self.items[i]["opts"].is_object() { self.items[i]["opts"] = json!({}); }
         self.items[i]["opts"][key] = json!(path);
         self.touch(i);
+        self.mark_all_done();
     }
 
     /// kept: the items as they are now
@@ -1866,7 +1999,7 @@ mod edit_test {
     #[test]
     fn a_turned_widget_is_found_where_it_is_drawn() {
         // (a 200 × 40 box turned a quarter about (100, 100): it now stands 40 wide, 200 tall)
-        let z = [Zone { r: [0.0, 80.0, 200.0, 40.0], turn: Some((100.0, 100.0, 90.0)), hit: Hit::Item(0) }];
+        let z = [Zone { r: [0.0, 80.0, 200.0, 40.0], turn: Some(Turn::By(100.0, 100.0, 90.0)), hit: Hit::Item(0) }];
         assert!(hit_at(&z, 100.0, 190.0).is_some());
         assert!(hit_at(&z, 190.0, 100.0).is_none());
     }
@@ -1955,6 +2088,31 @@ mod edit_test {
         e.release("A");
         assert!(!e.adding && e.selected == Some(1));
     }
+    // (its texts: a word at a time, all of it, part of it, whatever the field)
+    #[test]
+    fn its_texts_are_gone_through_as_any_field() {
+        use crate::Keysym as K;
+        let press = |e: &mut Edit, raw: K, text: Option<&str>, ctrl: bool, shift: bool| {
+            (e.raw, e.ctrl, e.shift) = (Some(raw), ctrl, shift);
+            e.key(match raw { K::BackSpace => Key::Back, K::Delete => Key::Delete, K::Left => Key::Left, K::Right => Key::Right, _ => Key::Other }, text);
+        };
+        let mut e = edit(vec![]);
+        e.step(true);
+        for c in ["c", "l", "o", " ", "k"] { press(&mut e, K::NoSymbol, Some(c), false, false); }
+        press(&mut e, K::BackSpace, None, true, false);
+        assert_eq!(e.find, "clo ");
+        press(&mut e, K::Left, None, false, true);
+        press(&mut e, K::BackSpace, None, false, false);
+        assert_eq!(e.find, "clo");
+        press(&mut e, K::a, None, true, false);
+        press(&mut e, K::NoSymbol, Some("w"), false, false);
+        assert_eq!(e.find, "w");
+        e.field = Some(Field { k: 0, kind: FieldKind::Text, buf: "good morning".into() });
+        press(&mut e, K::BackSpace, None, true, false);
+        press(&mut e, K::Home, None, false, false);
+        press(&mut e, K::NoSymbol, Some("a "), false, false);
+        assert_eq!(e.field.as_ref().unwrap().buf, "a good ");
+    }
     // (typing finds a card, the arrows go along the hand, Enter puts it down, Esc steps in)
     #[test]
     fn the_hand_goes_by_keys() {
@@ -1981,6 +2139,81 @@ mod edit_test {
         e.step(true);
         e.wheel(Some(Hit::Wall), 176.0, true);
         assert_eq!(e.picked, Some(e.cards()[1].id));
+    }
+
+    /// moved, turned, one gone: each taken back in turn, then done again; a new change ends "again"
+    #[test]
+    fn whats_done_is_undone_and_done_again() {
+        let one = |id: &str, x: f32| json!({ "id": id, "type": "clock", "face": "", "x": x, "y": 0.1, "w": 300, "h": 160, "screen": "A" });
+        let at = |hit| Some(Zone { r: [0.0; 4], turn: None, hit });
+        let mut e = edit(vec![one("a", 0.1), one("b", 0.5)]);
+        let first = e.items.clone();
+        e.key(Key::Undo, None);
+        assert!(e.items == first && e.undo.is_empty() && e.redo.is_empty());
+        // a press that changes nothing isn't a change
+        e.press("A", at(Hit::Item(0)), 250.0, 200.0); e.release("A");
+        assert!(e.undo.is_empty());
+        // dragged a long way: one change, however many steps the pointer made
+        e.press("A", at(Hit::Item(0)), 250.0, 200.0);
+        for k in 1..20 { e.motion("A", 250.0 + k as f32 * 10.0, 200.0 + k as f32 * 15.0); }
+        e.release("A");
+        let moved = e.items.clone();
+        assert!(moved != first && !e.undo.is_empty());
+        e.press("A", at(Hit::Turn(e.selected.unwrap())), 0.0, 0.0); e.release("A");
+        let turned = e.items.clone();
+        e.key(Key::Delete, None);
+        assert_eq!(e.items.len(), 1);
+        e.key(Key::Undo, None); assert_eq!(e.items, turned);
+        e.press("A", at(Hit::Undo), 0.0, 0.0); e.release("A"); assert_eq!(e.items, moved);
+        e.key(Key::Undo, None); assert!(e.items == first && e.undo.is_empty());
+        e.key(Key::Redo, None); assert_eq!(e.items, moved);
+        e.press("A", at(Hit::Redo), 0.0, 0.0); e.release("A"); assert_eq!(e.items, turned);
+        assert!(e.cache.len() == e.items.len() && !e.redo.is_empty());
+        e.selected = Some(0); e.key(Key::Dup, None);
+        assert!(e.redo.is_empty() && e.items.len() == 3);
+    }
+
+    /// leaned and pulled by a corner: found where it's drawn, one corner alone moves, its middle
+    /// stays, sizing keeps the point across; flat again it's as it was
+    #[test]
+    fn a_widget_in_3d_goes_where_its_pulled() {
+        let at = |hit| Some(Zone { r: [0.0; 4], turn: None, hit });
+        let mut e = edit(vec![json!({ "id": "a", "type": "clock", "face": "", "x": 0.3, "y": 0.3, "w": 400, "h": 200, "screen": "A" })]);
+        let flat = geo(&e.items[0], 1920.0, 1080.0);
+        e.set_opt(0, "tiltY", json!(40));
+        let g = geo(&e.items[0], 1920.0, 1080.0);
+        assert!(g.map.is_some() && g.bw < 400.0 && (g.mid().0 - flat.mid().0).abs() < 1.0);
+        let (o, t) = (g.own(), g.turn().unwrap());
+        let p = t.onto(o[0] + 30.0, o[1] + 170.0);
+        let z = [Zone { r: o, turn: Some(t), hit: Hit::Item(0) }];
+        assert_eq!(hit_at(&z, p.0, p.1).map(|z| z.hit), Some(Hit::Item(0)));
+        assert!(hit_at(&z, g.x + g.bw - 2.0, g.y + 2.0).is_none(), "the far side is lower than the box");
+        // (its right side pulled out: the left one stays where it was)
+        let side = |g: &Geo, fx: f32| { let o = g.own(); g.turn().unwrap().onto(o[0] + o[2] * fx, o[1] + o[3] / 2.0) };
+        let (l0, r0) = (side(&g, 0.0), side(&g, 1.0));
+        e.press("A", at(Hit::Edge(0, 4)), r0.0, r0.1); e.motion("A", r0.0 + 60.0, r0.1); e.release("A");
+        let g = geo(&e.items[0], 1920.0, 1080.0);
+        assert!(g.w > 440.0, "{}", g.w);
+        assert!((side(&g, 0.0).0 - l0.0).abs() < 2.0 && (side(&g, 0.0).1 - l0.1).abs() < 2.0, "{:?} {l0:?}", side(&g, 0.0));
+        e.selected = Some(0);
+        let k = e.options(0).iter().position(|o| o.key == "flat").expect("a way back");
+        e.press("A", at(Hit::Go(k)), 0.0, 0.0); e.release("A");
+        assert!(geo(&e.items[0], 1920.0, 1080.0).map.is_none() && !e.options(0).iter().any(|o| o.key == "flat"));
+        // the corners button: its top right corner alone
+        e.press("A", at(Hit::Shape(0)), 0.0, 0.0); e.release("A");
+        assert!(e.shaping(0));
+        let mid = geo(&e.items[0], 1920.0, 1080.0).mid();
+        e.press("A", at(Hit::Edge(0, 6)), 500.0, 500.0); e.motion("A", 500.0, 440.0); e.release("A");
+        let c: Vec<f64> = e.items[0]["opts"]["corners"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!(c[3] < -0.2 && c.iter().enumerate().all(|(n, v)| n == 3 || *v == 0.0), "{c:?}");
+        let g = geo(&e.items[0], 1920.0, 1080.0);
+        assert!((g.mid().0 - mid.0).abs() < 1.0 && (g.mid().1 - mid.1).abs() < 1.0);
+        // (pulled over the one across from it: not taken)
+        e.press("A", at(Hit::Edge(0, 6)), 500.0, 500.0); e.motion("A", 0.0, 1000.0); e.release("A");
+        assert!(geo(&e.items[0], 1920.0, 1080.0).map.is_some());
+        e.key(Key::Esc, None);
+        assert!(!e.shaping(0) && e.selected == Some(0));
+        e.key(Key::Undo, None); e.key(Key::Undo, None);
     }
 
     #[test]

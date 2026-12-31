@@ -1,0 +1,18 @@
+#: sky #050d16 #0a1c30
+#: +glow 0 400 560 560 #3c6eb4 0.28
+#: pic _ln 370 370
+#: <g fill="none" stroke-linecap="round" stroke-linejoin="round"><path id="a" d="M87-37C91-60 81-88 67-94C52-101 21-98 4-78C-9-62-5-12-5 18C-5 42-9 88-22 104C-36 120-78 125-96 104C-113 86-114 48-98 30C-81 12-37 11-15 11H41" stroke="#51a2da" stroke-opacity=".2" stroke-width="32"/><path d="M87-37C91-60 81-88 67-94C52-101 21-98 4-78C-9-62-5-12-5 18C-5 42-9 88-22 104C-36 120-78 125-96 104C-113 86-114 48-98 30C-81 12-37 11-15 11H41" stroke="#8fcbf2" stroke-opacity=".4" stroke-width="17"/><path d="M87-37C91-60 81-88 67-94C52-101 21-98 4-78C-9-62-5-12-5 18C-5 42-9 88-22 104C-36 120-78 125-96 104C-113 86-114 48-98 30C-81 12-37 11-15 11H41" stroke="#eef8ff" stroke-width="7"/></g>
+#: along ln _ln 46 0.735,0.4 0.74,0.31 0.68,0.245 0.6,0.24 0.51,0.29 0.485,0.4 0.487,0.55 0.485,0.68 0.44,0.78 0.34,0.82 0.24,0.78 0.2,0.68 0.235,0.58 0.33,0.525 0.46,0.53 0.61,0.53
+#: glow tip 85 85 #dff2ff 1
+#: dots core #ffffff 8
+# A point of light runs along the infinity f, and the blue grows out around it
+fun Scene() { A.ln = All("ln"); A.tip = One("tip"); A.core = One("core"); }
+fun Act() {
+  q = Io(G(0, 0.62)); g = Back(G(0.5, 0.5)); lit = Step(1 - Io(E * 1.3));
+  Turn(A.all, 0, 0, G(0.5, 0.1), g, g, 0, 0, 1);
+  Upto(A.ln, 0, 0, q, lit, 1.5);
+  c = q; if (q >= 1) c = Wrap(T * 0.5, 1);
+  Way("ln", c); At(A.tip, VX, VY, lit); At(A.core, VX, VY, lit);
+  f = Math.Sin(Cl(E * 1.2) * Math.Pi);
+  Show(A.halo, 0, 0, Math.Max(f * 0.95, Io((E - 0.4) * 2) * (0.5 + 0.14 * Math.Sin(T * 2.2)))); Show(A.white, 0, 0, f * 0.7);
+}

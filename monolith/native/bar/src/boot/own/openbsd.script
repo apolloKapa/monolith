@@ -1,0 +1,23 @@
+#: sky #04202c #02101a
+#: <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="700"><stop offset="0" stop-color="#78d7eb" stop-opacity=".17"/><stop offset="1" stop-color="#78d7eb" stop-opacity="0"/></linearGradient></defs><path fill="url(#g)" d="M-900 0h90L-960 700h-210zM-620 0h90L-680 700h-210zM-370 0h90L-430 700h-210zM-95 0h90L-155 700h-210zM140 0h90L80 700h-210zM425 0h90L365 700h-210zM680 0h90L620 700h-210zM940 0h90L880 700h-210z"/>
+#: turns sm all 0.5,0.5 0.36 -0.22 0.22 9
+#: glow _air 420 420 #f2ca30 0.22
+#: stand air _air 0 400
+#: glow small 190 190 #f2ca30 0.12
+#: pics bub 4 32 32
+#: <circle r="{3:14}" fill="none" stroke="#bdeefc" stroke-width="{1.5:2}"/>
+#: pics ring 9 760 760
+#: <circle r="{100:300}" fill="none" stroke="#ffe27a" stroke-width="{5:1}"/><g transform="scale({0.4:1})"><path d="M335 0H372M290 168L322 186M168 290L186 322M0 335V372M-168 290L-186 322M-290 168L-322 186M-335 0H-372M-290-168L-322-186M-168-290L-186-322M0-335V-372M168-290L186-322M290-168L322-186" stroke="#ffe27a" stroke-width="4"/></g>
+# Puffy swims in small and shy, takes a breath and puffs up with all his spikes
+fun Scene() { A.sm = All("sm"); A.air = Stand("air"); A.small = One("small"); A.bub = All("bub"); A.ring = All("ring"); }
+fun Act() {
+  q = 1 - Io(G(0, 0.56)); g = G(0.6, 0.34); x = 0 - q * 1000; y = Math.Sin(P * 16) * 46 * q + Math.Sin(T * 2.1) * 7; r = Math.Cos(P * 16) * 0.2 * q + Math.Sin(T * 1.6) * 0.03 * (g <= 0);
+  for (i = 0; i < 30; i++) { b = R[i] * 0.6; a = (P - b) * 2.4 + E * 1.2; At(A.bub[Math.Int(R[i + 5] * 4)], (0 - 1000) * (1 - Io(b / 0.56)) + 40 + Math.Sin(a * 9 + i) * 12, 400 - a * 420 + (R[i + 3] - 0.5) * 60, 0.7 * (1 - a / 1.5) * (a > 0 && a < 1.5)); }
+  for (i = 0; i < 18; i++) if (!Rests(i)) { c = Wrap(R[i + 70] + T * 0.13, 1); At(A.bub[Math.Int(R[i] * 2.4)], (R[i + 40] - 0.5) * WIDE + Math.Sin(c * 12 + i) * 14, 950 - c * 1000, 0.4); }
+  z = (P - 0.62) / 0.3; At(Frame(A.ring, Out3(z)), 0, 400, 0.7 * (1 - z) * (z > 0 && z < 1));
+  At(A.small, x, 400 + y, g <= 0); Glow(A.air, Io((P - 0.52) / 0.2));
+  Show(A.sm[Math.Int((r + 0.22) / 0.44 * 8 + 0.5)], x, y, g <= 0);
+  s = Mix(0.36, 1, Spring(g)); Turn(A.all, x, y, g > 0, s, s, 0, 0.5, 0.5);
+  f = Math.Sin(Cl(E * 1.2) * Math.Pi);
+  Show(A.halo, x, y, Io(E) * (0.65 + 0.12 * Math.Sin(T * 2))); Show(A.white, x, y, 0.5 * f);
+}

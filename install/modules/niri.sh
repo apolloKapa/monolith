@@ -101,7 +101,7 @@ personal_startup_lines() {
     grep -rhE '^\s*spawn(-sh)?-at-startup' "$NIRI_DIR" --include='*.kdl' 2>/dev/null | sed 's/^\s*//' \
         | grep -v -e serpantinum -e monolithd -e '/monolith" "start"' -e '"monolith" "start"' \
         | grep -vxF -f <(printf '%s\n' "$defaults") \
-        | awk '!seen[$0]++'
+        | awk '!seen[$0]++' | python3 "$NIRI_MODULES/merge_keys.py" startup-keep "$NIRI_DIR" 2>/dev/null
 }
 
 # niri runs spawn-at-startup and keybinds with its own PATH, and on a PC where niri isn't

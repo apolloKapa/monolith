@@ -35,6 +35,7 @@ pub mod places;
 pub mod lock;
 pub mod contain;
 pub mod lostcard;
+pub mod coderest;
 pub mod mem;
 pub mod nvpool;
 pub mod onefont;

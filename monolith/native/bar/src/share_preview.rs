@@ -226,8 +226,10 @@ fn faces(
         let Some(mut pic) = Pixmap::new(w, h) else {
             continue;
         };
-        let a = crate::wspec::rot(&item.opts);
-        let (bw, bh) = crate::wspec::turned_box(w as f32, h as f32, a);
+        let pose = crate::wshape::Pose::of(&item.opts);
+        let a = pose.a;
+        let l = pose.lay(w as f32, h as f32);
+        let (bw, bh) = (l.bw, l.bh);
         let x = (item.x as f32 * width).clamp(0., (width - bw).max(0.));
         let y = (item.y as f32 * height).clamp(0., (height - bh).max(0.));
         let frosted = soft.as_ref().filter(|_| widgets::glass(&item));
@@ -239,6 +241,10 @@ fn faces(
             };
             let who = me.as_deref().unwrap_or("Guest");
             widgets::paint_as(p, pic.data_mut(), w, h, s, &item, &ctx, who);
+        }
+        if let Some(m) = &l.map {
+            crate::wshape::blit(&mut out.as_mut(), &pic, m, 1., 0., -x, -y);
+            continue;
         }
         if a == 0. {
             panel(out, &pic, x, y, frosted);

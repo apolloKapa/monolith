@@ -37,7 +37,7 @@ pub fn dir() -> PathBuf {
     let full = |d: &str| match d.trim().strip_prefix('~') { Some(r) if r.is_empty() || r.starts_with('/') => PathBuf::from(format!("{home}{r}")), _ => PathBuf::from(d) };
     read(settings().to_string_lossy().to_string()).and_then(|v| v["wallpaper"]["dir"].as_str().filter(|d| !d.is_empty()).map(full))
         .or_else(|| read(format!("{home}/.config/monolith/settings.json")).and_then(|v| v["wallpaperDir"].as_str().filter(|d| !d.is_empty()).map(full)))
-        .unwrap_or_else(|| PathBuf::from(format!("{home}/Pictures/Wallpapers")))
+        .unwrap_or_else(|| crate::deskicons::own_dir("PICTURES", "Pictures", "Wallpapers"))
 }
 
 /// A wallpaper whose file isn't where it was (Downloads tidied, a folder renamed): the one of the
@@ -584,8 +584,6 @@ pub struct State {
     /// resolution shows); `side_k` 0 → 1 as it slides in, back to 0 as it goes (`side` kept then)
     pub side: u8,
     pub side_k: crate::draw::Tween,
-    /// when the search field was last pressed (a second press soon after: all of it selected)
-    pub field_press: Option<std::time::Instant>,
     pub tune_drag: Option<(Tune, f32, f32)>,
     pub tune_val: Option<(Tune, f64)>,
     pub preview_play: Option<(usize, crate::wall::Live)>,
@@ -599,7 +597,7 @@ impl State {
         let mut st = State { list, tab, gal: Gal::new(view, desk), left: [None; 4], now_on: current.map(String::from), pitch: 400.0, flow_wheel: 0.0, scroll: [0.0; 4], scroll_to: [0.0; 4], sel: [0; 4], keyed: false, hover: None, favs, thumbs: Default::default(), old: Default::default(), tiles: Default::default(), overlays: Default::default(), tab_k: crate::draw::Tween::at(1.0), tab_from: tab,
             glide: Default::default(), wh_glide: Default::default(), jump: false, apart: None, cell_w: 0.0, warm: false, preview_n: 0,
             online: false, wh: WhSearch { query: String::new(), sort: "toplist".into(), cats: "100".into(), fit: true, screen: String::new() }, wh_typing: None, ws: false, ws_q: crate::wengine::Search { query: String::new(), sort: "trend".into(), days: 7, age: "Everyone".into(), res: String::new(), genres: Vec::new(), misc: Vec::new(), screen: String::new() }, ws_filters: false, type_gen: 0, ws_warn: false, wh_scroll: 0.0, wh_scroll_to: 0.0, wh_more: false,
-            wh_seen: Default::default(), wh_tiles: Default::default(), wh_anim: false, skel: None, born: std::time::Instant::now(), preview_play: None, preview: None, side: 0, side_k: crate::draw::Tween::at(0.0), field_press: None, tune_drag: None, tune_val: None, menu: None };
+            wh_seen: Default::default(), wh_tiles: Default::default(), wh_anim: false, skel: None, born: std::time::Instant::now(), preview_play: None, preview: None, side: 0, side_k: crate::draw::Tween::at(0.0), tune_drag: None, tune_val: None, menu: None };
         // (each tab on the wallpaper that's on, where it's in it)
         if let Some(i) = current.and_then(|c| st.list.iter().position(|p| p.to_string_lossy() == c)) { st.left = [Some(i); 4]; }
         // (the grids where they were left: not back at the top each time it opens; kept in range as
@@ -1775,9 +1773,9 @@ fn wh_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
         if p.width(&sh, 12.0 * s) > room { if text.is_empty() { while !sh.is_empty() && p.width(&format!("{sh}…"), 12.0 * s) > room { sh.pop(); } sh.push('…'); } else { while !sh.is_empty() && p.width(&format!("…{sh}"), 12.0 * s) > room { sh.remove(0); } sh = format!("…{sh}"); } }
         // (being typed in, all of it showing: its letters arrive one by one, typed.rs. Cut at its
         // start it moves along as a whole, so it's drawn as it is)
-        if typing.is_some() && !sh.starts_with('…') {
+        if typing.is_some() {
             let tid = crate::draw::mid("typed-wallhaven", 0);
-            let end = p.typed(pm, tid, &text, (ox + 14.0) * s, mid * s, 12.0 * s, t.text, 0) / s;
+            let end = p.typed_in(pm, tid, &text, (ox + 14.0) * s, mid * s, 12.0 * s, room, t.text, 0, false) / s;
             let ha = crate::typed::hint(tid, text.is_empty());
             if ha > 0.01 { let hint = if text.is_empty() { sh.clone() } else { "Search Wallhaven…".to_string() }; p.text_k(pm, &hint, (ox + 14.0) * s, mid * s, 12.0 * s, crate::typed::faded(t.sub, ha), 0); }
             if let Some(c) = round_rect((end + 1.0 - ha) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0) { fill(pm, &c, t.accent); }
@@ -2029,9 +2027,9 @@ fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
         let room = (field_w - 28.0) * s;
         let mut sh = shown;
         if p.width(&sh, 12.0 * s) > room { if text.is_empty() { while !sh.is_empty() && p.width(&format!("{sh}…"), 12.0 * s) > room { sh.pop(); } sh.push('…'); } else { while !sh.is_empty() && p.width(&format!("…{sh}"), 12.0 * s) > room { sh.remove(0); } sh = format!("…{sh}"); } }
-        if typing.is_some() && !sh.starts_with('…') {
+        if typing.is_some() {
             let tid = crate::draw::mid("typed-workshop", 0);
-            let end = p.typed(pm, tid, &text, (ox + 14.0) * s, mid * s, 12.0 * s, t.text, 0) / s;
+            let end = p.typed_in(pm, tid, &text, (ox + 14.0) * s, mid * s, 12.0 * s, room, t.text, 0, false) / s;
             let ha = crate::typed::hint(tid, text.is_empty());
             if ha > 0.01 { let hint = if text.is_empty() { sh.clone() } else { "Search the Workshop…".to_string() }; p.text_k(pm, &hint, (ox + 14.0) * s, mid * s, 12.0 * s, crate::typed::faded(t.sub, ha), 0); }
             if let Some(c) = round_rect((end + 1.0 - ha) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0) { fill(pm, &c, t.accent); }

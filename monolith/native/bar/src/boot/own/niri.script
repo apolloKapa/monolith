@@ -1,0 +1,28 @@
+#: sky #120b0a #1c0f0c
+#: pic wa 400 474
+#: <rect x="-198" y="-215" width="396" height="430" rx="18" fill="#1d1615" stroke="#3a2623" stroke-width="2"/><path d="M-162-170h110" stroke="#e0705a" stroke-width="12" stroke-linecap="round" opacity=".8"/><path d="M-162-126h220M-136-82h150M-162-38h280M-162 6h190M-136 50h230M-162 94h260M-162 138h130" stroke="#4a322d" stroke-width="12" stroke-linecap="round" opacity=".75" fill="none"/>
+#: pic wb 400 474
+#: <rect x="-198" y="-235" width="396" height="470" rx="18" fill="#211614" stroke="#3a2623" stroke-width="2"/><path d="M-162-190h110" stroke="#e0705a" stroke-width="12" stroke-linecap="round" opacity=".8"/><path d="M-162-146h180M-136-102h210M-162-58h250M-162-14h140M-136 30h170M-162 74h290M-162 118h220M-136 162h90" stroke="#4a322d" stroke-width="12" stroke-linecap="round" opacity=".75" fill="none"/>
+#: pic wc 400 474
+#: <rect x="-198" y="-195" width="396" height="390" rx="18" fill="#1a1413" stroke="#3a2623" stroke-width="2"/><path d="M-162-150h110" stroke="#e0705a" stroke-width="12" stroke-linecap="round" opacity=".8"/><path d="M-162-106h270M-136-62h120M-162-18h200M-162 26h240M-136 70h180M-162 114h150" stroke="#4a322d" stroke-width="12" stroke-linecap="round" opacity=".75" fill="none"/>
+#: pic last 408 478
+#: <rect x="-200" y="-235" width="400" height="470" rx="18" fill="#1f1412" stroke="#3a2623" stroke-width="2"/>
+#: pics lit 3 408 478
+#: <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9a6b"/><stop offset="1" stop-color="#d5445c"/></linearGradient></defs><rect x="-199" y="-{195:235}" width="398" height="{390:470}" rx="18" fill="none" stroke="url(#g)" stroke-width="5"/>
+# An endless row of windows scrolls past, column by column, and stops at the logo
+fun Scene() { A.w[0] = One("wa"); A.w[1] = One("wb"); A.w[2] = One("wc"); A.w[3] = One("wb"); A.w[4] = One("wa"); A.w[5] = One("last"); A.w[6] = One("wc"); A.w[7] = One("wb"); A.lit = All("lit"); }
+fun Act() {
+  q = P * 5; n = Math.Int(q); at = Math.Min(5, n + Back((q - n) * 1.7)); if (P >= 1) at = 5;
+  gone = Io(E * 1.3); if (E > 0) gone = Step(gone);
+  for (i = 0; i < 8; i++) {
+    x = (i - at) * 430; if (i != 5) x *= 1 + gone * 0.7;
+    near = Cl(1 - Math.Abs(i - at)); seen = (1 - gone) * (x > 0 - 1300 && x < 1300);
+    At(A.w[i], x, 400, seen);
+    s = 2; if (i == 0 || i == 4) s = 1; if (i == 2 || i == 6) s = 0;
+    At(A.lit[s], x, 400, near * seen);
+  }
+  s = Mix(0.86, 1, Io(E * 1.4));
+  Turn(A.all, (5 - at) * 430, 0, at > 1.5, s, s, 0, 0.5, 0.5);
+  f = Math.Sin(Cl(E * 1.2) * Math.Pi);
+  Show(A.halo, 0, 0, Math.Max(f * 0.9, Io((E - 0.4) * 2) * (0.5 + 0.14 * Math.Sin(T * 2.2)))); Show(A.white, 0, 0, f * 0.7 * (E > 0.6));
+}

@@ -115,18 +115,25 @@ struct Installer {
     checked: f64,
 }
 
+/// what comes after the folder `from` in a path that's in it (None: it isn't)
+fn in_moved(p: &str, from: &str) -> Option<String> {
+    let p = util::expanduser(p.trim());
+    [from.to_string(), util::resolve(from)].iter().find(|f| p.starts_with('/') && util::within(&p, f)).map(|f| p[f.trim_end_matches('/').len()..].to_string())
+}
+
 /// the installers that are running, written down: a Vessel opened later still asks what they installed (#974)
 fn installing_file() -> String {
     join(&store::data_dir(), "installing.json")
 }
 
-fn note_installers(list: &[Installer]) {
+fn note_installers(list: &[Installer], ended: &[(Entry, f64)]) {
     let path = installing_file();
-    if list.is_empty() {
+    if list.is_empty() && ended.is_empty() {
         let _ = std::fs::remove_file(&path);
         return;
     }
-    let all: Vec<serde_json::Value> = list.iter().map(|i| serde_json::json!({"entry": i.e.to_json(), "started": i.started})).collect();
+    let all: Vec<serde_json::Value> = list.iter().map(|i| (&i.e, i.started)).chain(ended.iter().map(|(e, at)| (e, *at)))
+        .map(|(e, at)| serde_json::json!({"entry": e.to_json(), "started": at})).collect();
     if let Err(e) = store::write_json(&path, &serde_json::Value::Array(all)) {
         eprintln!("vessel: couldn't write down the installer that runs: {e}");
     }
@@ -215,6 +222,9 @@ pub struct VesselApp {
     opened_at: f64,
     checked_update: bool,
     installers: Vec<Installer>,
+    /// the ones that ended, until what they installed is added or not: still written down, so a Vessel that
+    /// quits before that asks again
+    installed: Vec<(Entry, f64)>,
     pending_drop: Option<PendingDrop>,
     hit: Vec<(String, Rect)>,
     pick: Option<Pick<VesselApp>>,
@@ -305,6 +315,7 @@ impl VesselApp {
             opened_at: util::now(),
             checked_update: false,
             installers: vec![],
+            installed: vec![],
             pending_drop: None,
             hit: vec![],
             pick: None,
@@ -1394,7 +1405,7 @@ impl VesselApp {
             return;
         }
         let p = self.pending_drop.take().unwrap();
-        let paths: Vec<String> = p.paths.into_iter().filter(|x| util::exists(x)).collect();
+        let paths: Vec<String> = p.paths.into_iter().filter(|x| util::exists(x) || x.contains('\u{FFFD}')).collect();
         if paths.is_empty() || self.edit.is_some() || self.settings.is_some() {
             return;
         }
@@ -1561,6 +1572,9 @@ impl VesselApp {
     }
 
     fn edit_closed(&mut self, d: EditDialog, purpose: Purpose, saved: bool) {
+        if let Purpose::Installer(e) = &purpose {
+            self.installer_answered(e);
+        }
         if saved {
             if !d.trouble.is_empty() {
                 self.warn(format!("{} is saved, but not all of it worked", d.e.name), d.trouble.join("\n"));
@@ -1586,8 +1600,8 @@ impl VesselApp {
     /// nothing of an installer was added: its prefix can go
     fn ask_installer_prefix(&mut self, e: Entry) {
         if isdir(&e.prefix) {
-            self.dialogs.push(Dialog::new("Delete the prefix?", format!("Not added. Delete the prefix the installer used?\n{}", e.prefix))
-                .yes_no().then(move |a: &mut VesselApp, ans| {
+            self.dialogs.push(Dialog::new("Delete the prefix?", format!("Not added. Delete the prefix the installer used, with everything it installed?\n{}", e.prefix))
+                .buttons(&[("No", Kind::Primary), ("Yes", Kind::Stop)], Some(0)).then(move |a: &mut VesselApp, ans| {
                     if ans.button == Some(1) {
                         a.delete_prefix(e);
                     }
@@ -1649,7 +1663,17 @@ impl VesselApp {
     }
 
     /// what dropping on the window (or opening files with Vessel) does
-    pub fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<String>) {
+    pub fn import_paths(&mut self, ctx: &egui::Context, mut paths: Vec<String>) {
+        // (names out of an old archive, in letters of another time: such a file can't be named to Vessel)
+        let odd: Vec<String> = paths.iter().filter(|p| p.contains('\u{FFFD}') && !util::exists(p)).map(|p| basename(p)).collect();
+        if !odd.is_empty() {
+            paths.retain(|p| !p.contains('\u{FFFD}') || util::exists(p));
+            self.dialogs.push(Dialog::new("Can't open it", format!("The name of it, or of a folder it's in, has letters that can't be read:\n{}", odd.join("\n")))
+                .info("It probably comes from an old archive. Rename it (and its folders) in your file manager, then try again."));
+            if paths.is_empty() {
+                return;
+            }
+        }
         let mut new = sort_paths(&paths);
         // a picture on its own is for a game that's there already; along with one program it's that one's
         let alone = new.archives.is_empty() && new.folders.is_empty() && new.installers.is_empty() && new.programs.is_empty();
@@ -1780,6 +1804,13 @@ impl VesselApp {
     fn bring_folder(&mut self, f: &str, root: &str, name: &str, mv: bool) {
         let Some(ctx) = self.wake.lock().unwrap().clone() else { return };
         let failed = if mv { "Couldn't move it" } else { "Couldn't copy it" };
+        if mv {
+            let there = |e: &&Entry| in_moved(&e.exe, f).is_some() || in_moved(&e.prefix, f).is_some();
+            if let Some(e) = self.entries.iter().filter(there).find(|e| self.launcher.is_running(&e.id) || !runners::prefix_procs(e, &self.s).is_empty() || runners::native_runs(e)) {
+                let name = runners::shown_name(e, &self.s);
+                return self.warn(failed, format!("{name} is in that folder, and it's running. Close it first."));
+            }
+        }
         let dest = match files::claim_dir(root, &basename(f)) {
             Ok(d) => d,
             Err(e) => return self.warn(failed, e),
@@ -1802,13 +1833,45 @@ impl VesselApp {
         }, move |app, r| match r {
             Err(e) => app.warn(failed, e),
             Ok(path) => {
-                app.add_from_folder(&path, &name);
+                // (one that's in the library already goes on from its new place)
+                let names = if mv { app.follow_move(&f, &path) } else { vec![] };
+                if names.is_empty() {
+                    app.add_from_folder(&path, &name);
+                } else {
+                    app.say(format!("Moved to {path}. {} from there now.", if names.len() == 1 { format!("{} starts", names[0]) } else { format!("{} start", names.join(", ")) }), 12.0);
+                }
                 let left = std::mem::take(&mut *stayed.lock().unwrap());
                 if !left.is_empty() {
                     app.dialogs.push(stayed_behind(&f, &path, &left));
                 }
             }
         });
+    }
+
+    /// the entries with something in a folder that was moved, pointed at where it is now; their names
+    fn follow_move(&mut self, from: &str, to: &str) -> Vec<String> {
+        let (mut names, all) = (Vec::new(), self.entries.clone());
+        for e in all {
+            let at = |p: &str| in_moved(p, from).map(|rest| format!("{to}{rest}"));
+            if [&e.exe, &e.cwd, &e.prefix].into_iter().chain(&e.saves).chain(&e.saves_seen).all(|p| at(p).is_none()) {
+                continue;
+            }
+            let done = store::update_entry(&e.id, |x| {
+                for p in [&mut x.exe, &mut x.cwd, &mut x.prefix].into_iter().chain(&mut x.saves).chain(&mut x.saves_seen) {
+                    if let Some(new) = at(p) {
+                        *p = new;
+                    }
+                }
+            });
+            match done {
+                Ok(_) => names.push(runners::shown_name(&e, &self.s)),
+                Err(x) => self.not_saved(&x),
+            }
+        }
+        if !names.is_empty() {
+            self.reload();
+        }
+        names
     }
 
     fn add_from_folder(&mut self, folder: &str, name: &str) {
@@ -1867,7 +1930,7 @@ impl VesselApp {
                 e.mangohud = i.mangohud;
                 e.gamemode = i.gamemode;
                 self.installers.push(Installer { child: Some(child), e, started, checked: 0.0 });
-                note_installers(&self.installers);
+                note_installers(&self.installers, &self.installed);
             }
             Err(ex) => self.warn("Can't run the installer", ex.0),
         }
@@ -1882,7 +1945,13 @@ impl VesselApp {
                 self.installers.push(Installer { child: None, e, started, checked: 0.0 });
             }
         }
-        note_installers(&self.installers);
+        note_installers(&self.installers, &self.installed);
+    }
+
+    /// what an installer left was added, or won't be: it isn't asked about again
+    fn installer_answered(&mut self, e: &Entry) {
+        self.installed.retain(|(x, _)| x.prefix != e.prefix);
+        note_installers(&self.installers, &self.installed);
     }
 
     fn poll_installers(&mut self) {
@@ -1908,7 +1977,16 @@ impl VesselApp {
                 continue;
             };
             let inst = self.installers.remove(i);
-            note_installers(&self.installers);
+            self.installed.push((inst.e.clone(), inst.started));
+            note_installers(&self.installers, &self.installed);
+            // (in the tray nobody sees the window that asks)
+            if self.hidden {
+                let name = runners::shown_name(&inst.e, &self.s);
+                match &why {
+                    None => runners::notify(&format!("The installer of {name} has finished"), "Open Vessel to add the game."),
+                    Some(_) => runners::notify(&format!("{name} wasn't installed"), "Open Vessel to see why."),
+                }
+            }
             match why {
                 None => self.add_installed(inst.e, inst.started),
                 Some(why) => self.ask_installer_failed(inst.e, inst.started, why),
@@ -1949,7 +2027,10 @@ impl VesselApp {
                     app.ask_installer_failed(e, started, why);
                 }
                 Some(2) => app.add_installed(e, started),
-                _ => app.ask_installer_prefix(e),
+                _ => {
+                    app.installer_answered(&e);
+                    app.ask_installer_prefix(e);
+                }
             }));
     }
 
@@ -1992,6 +2073,10 @@ impl VesselApp {
     pub fn play(&mut self, _ctx: &egui::Context, eid: &str) {
         let Some(e) = self.entry(eid) else { return };
         if self.launcher.is_running(eid) {
+            // (a double click on Play: its second half isn't a Stop)
+            if self.launcher.just_started(eid, 1.0) {
+                return;
+            }
             self.launcher.stop(eid);
             self.say(format!("Stopping {}…", e.name), 7.0);
             return;
@@ -2132,13 +2217,17 @@ impl VesselApp {
         let pfx = runners::prefix_of(&e, &self.s);
         let mut d = Dialog::new("Remove", format!("Remove {} from Vessel?", e.name))
             .buttons(&[("Cancel", Kind::Normal), ("Remove", Kind::Stop)], None);
-        let mut info = "The program's own files stay where they are.".to_string();
+        let inside = isdir(&pfx) && runners::lives_in_prefix(&e, &self.s);
+        let mut info = if inside { "The game itself is in its prefix: it stays there, unless you delete that too." } else { "The program's own files stay where they are." }.to_string();
+        if self.launcher.is_running(eid) {
+            info = format!("It's running, and is closed first: save in the game before you go on. {info}");
+        }
         if !crate::saves::backups(&e, &self.s).is_empty() {
             info += " So do the backups of its saves: add it again, and they're on its page.";
         }
         if e.runner != "native" && isdir(&pfx) {
             match runners::prefix_deletable(&e, &self.entries, &self.s) {
-                Ok(()) => d = d.check(format!("Also delete its prefix (saves inside it are lost):\n{pfx}")),
+                Ok(()) => d = d.check(format!("Also delete its prefix{} (saves inside it are lost):\n{pfx}", if inside { ", with the game in it" } else { "" })),
                 Err(why) => info += &format!(" Its prefix stays too: {why}."),
             }
         }
@@ -2458,7 +2547,7 @@ impl VesselApp {
     fn restart_as(&mut self, ctx: &egui::Context, cmd: &[String]) {
         // (the new one would find this one else, and hand over to it)
         let place = crate::instance::step_aside();
-        let env: runners::Env = std::env::vars().collect();
+        let env: runners::Env = util::env_vars().collect();
         let failed = match runners::detach(cmd, &env) {
             Ok(child) => crate::instance::wait_for_next(child),
             Err(e) => Some(e.to_string()),
@@ -2622,6 +2711,15 @@ impl eframe::App for Wrapper {
 mod tests {
     use super::*;
     use crate::util::scratch;
+
+    #[test]
+    fn a_path_in_a_folder_that_was_moved() {
+        assert_eq!(in_moved("/a/Game/bin/x.exe", "/a/Game").as_deref(), Some("/bin/x.exe"));
+        assert_eq!(in_moved("/a/Game", "/a/Game/").as_deref(), Some(""));
+        assert_eq!(in_moved("/a/Game 2/x.exe", "/a/Game"), None);
+        assert_eq!(in_moved("steam", "/a/Game"), None);
+        assert_eq!(in_moved("", "/a/Game"), None);
+    }
 
     #[test]
     fn new_protons_are_named() {
@@ -3239,9 +3337,17 @@ mod tests {
         });
         let e = b.edit.take().unwrap().0.e;
         assert!(e.name == "Thing" && e.exe.ends_with("Game/game.exe"), "{e:?}");
-        // asked once: the next Vessel knows of none
-        let (c, _ctx) = app();
-        assert!(c.installers.is_empty() && !util::exists(&installing_file()));
+        // closed before it was answered: the next Vessel asks again
+        let (mut c, _ctx) = app();
+        assert!(c.installers.len() == 1 && util::exists(&installing_file()));
+        c.poll_installers();
+        assert!(c.installers.is_empty());
+        let (d, purpose) = c.edit.take().unwrap();
+        assert!(d.e.exe.ends_with("Game/game.exe"), "{:?}", d.e);
+        // answered: the one after knows of none
+        c.edit_closed(d, purpose, false);
+        let (d, _ctx) = app();
+        assert!(d.installers.is_empty() && !util::exists(&installing_file()));
         drop(a);
     }
 

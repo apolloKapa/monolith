@@ -8,6 +8,27 @@ use crate::glyphs::icon;
 use crate::notify::Note;
 
 pub const W: u32 = 420;
+/// under a short bar it's as wide as the bar: never narrower than this (its head and a card's
+/// buttons still fit), and a bar longer than MATCH has it at its own width again
+pub const MIN_W: u32 = 300;
+pub const MATCH: f32 = 520.0;
+thread_local! { static WIDE: std::cell::Cell<u32> = const { std::cell::Cell::new(W) }; }
+/// how wide the list is now (logical): W, or its bar's width (`fit`)
+pub fn w() -> u32 { WIDE.with(|c| c.get()) }
+pub fn set_w(w: u32) { WIDE.with(|c| c.set(w)); }
+/// the width under a bar whose body is that long (None: no bar along the top or bottom to match)
+pub fn fit(body: Option<f32>) -> u32 {
+    match body { Some(len) if len <= MATCH => (len.round() as u32).max(MIN_W), _ => W }
+}
+/// where a menu `w` wide that would start at `left` goes under a bar whose body runs from `b0`,
+/// `len` long, on a screen `sw` wide: inside the bar's ends when it fits there, else centred on it
+pub fn under(left: i32, w: i32, (b0, len): (f32, f32), sw: i32) -> i32 {
+    let (lo, hi) = (b0.round() as i32, (b0 + len).round() as i32 - w);
+    let x = if hi >= lo { left.clamp(lo, hi) } else { (b0 + len / 2.0 - w as f32 / 2.0).round() as i32 };
+    // (and on the screen, a little in from its sides, as any of them)
+    let m = 12.min((sw - w).max(0) / 2);
+    x.clamp(m, (sw - w - m).max(m))
+}
 /// the margin: 12.0, more as Roundness makes the window's corners cut in (what's inside stays
 /// clear of the curve; the window grows by it, what's inside keeps its size)
 fn pad() -> f32 { crate::draw::pad_in(24.0, 2000.0, 2000.0, 12.0) }
@@ -270,7 +291,7 @@ fn content(p: &mut Painter, notes: &[Note]) -> f32 {
     // (measured as they're drawn: Fluid's cards keep their words further in, and measured without
     // it the last card was cut off at the bottom)
     let _bubbly = crate::draw::bubbly();
-    let w = W as f32 - 2.0 * pad();
+    let w = w() as f32 - 2.0 * pad();
     plan(notes).iter().map(|(_, i, over)| over + item_h(p, i, w)).sum::<f32>()
 }
 
@@ -454,6 +475,32 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn under_a_short_bar_it_is_as_wide_as_the_bar_and_inside_its_ends() {
+        // (how wide: the bar's own width when that's near its own, never too narrow for its head)
+        assert_eq!(fit(None), W);
+        assert_eq!(fit(Some(326.0)), 326);
+        assert_eq!(fit(Some(480.4)), 480);
+        assert_eq!(fit(Some(240.0)), MIN_W);
+        assert_eq!(fit(Some(MATCH + 1.0)), W);
+        assert_eq!(fit(Some(1896.0)), W);
+        // (where: as wide as the bar, it starts where the bar does, whichever button it's from)
+        assert_eq!(under(900, 326, (797.0, 326.0), 1920), 797);
+        assert_eq!(under(600, 326, (797.0, 326.0), 1920), 797);
+        // (wider than the bar: centred on it)
+        assert_eq!(under(900, 460, (797.0, 326.0), 1920), 730);
+        // (a long bar that stops short of the screen's sides: under its button, but not out past the bar's end)
+        assert_eq!(under(700, 420, (160.0, 1600.0), 1920), 700);
+        assert_eq!(under(1480, 420, (160.0, 1600.0), 1920), 1340);
+        assert_eq!(under(20, 420, (160.0, 1600.0), 1920), 160);
+        // (a bar from side to side: as it was, a little in from the screen's sides)
+        assert_eq!(under(1488, 420, (0.0, 1920.0), 1920), 1488);
+        assert_eq!(under(1500, 420, (0.0, 1920.0), 1920), 1488);
+        assert_eq!(under(0, 420, (0.0, 1920.0), 1920), 12);
+        // (a screen narrower than the menu: at its left, not off it)
+        assert_eq!(under(50, 420, (10.0, 380.0), 400), 0);
+    }
+
     use super::*;
     fn note(id: u32, app: &str) -> Note { Note { id, app: app.into(), summary: "S".into(), body: String::new(), actions: vec![], critical: false, quiet: false, icon: String::new(), expires: None, at: std::time::SystemTime::now(), paused: None, born: Instant::now() } }
 

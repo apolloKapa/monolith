@@ -653,7 +653,7 @@ pub fn grid(p: &mut Painter, pm: &mut PixmapMut, (mx, top, mw, mh): (f32, f32, f
     cal.place = None;
     let c = inks(p);
     let faint = alpha(c.text, 0.45);
-    Painter::pill(pm, mx * s, top * s, mw * s, mh * s, 20.0 * s, c.card);
+    crate::draw::capped(crate::draw::card_corner(20.0, mw, mh) * s, || Painter::pill(pm, mx * s, top * s, mw * s, mh * s, 20.0 * s, c.card));
     let g = Cells::of((mx, top, mw, mh));
     let Cells { ix, iy, iw, gy, cw, rh } = g;
     let (said, dx, a) = cal.title_now();
@@ -936,7 +936,7 @@ fn side(p: &mut Painter, pm: &mut PixmapMut, (x, y, w, h): (f32, f32, f32, f32),
     let (day, _) = today();
     let pad = crate::draw::pad_in(20.0, w, 220.0, 16.0);
     let hh = 186.0 + 2.0 * pad;
-    Painter::pill(pm, x * s, y * s, w * s, hh * s, 20.0 * s, c.card);
+    crate::draw::capped(crate::draw::card_corner(20.0, w, hh) * s, || Painter::pill(pm, x * s, y * s, w * s, hh * s, 20.0 * s, c.card));
     let (lx, iw) = (x + pad, w - 2.0 * pad);
     let (a, dy) = part(60.0);
     p.text_k(pm, day_name(day), lx * s, (y + pad + 8.0 + dy) * s, 13.0 * s, alpha(c.sub, a), 5);
@@ -958,7 +958,7 @@ fn side(p: &mut Painter, pm: &mut PixmapMut, (x, y, w, h): (f32, f32, f32, f32),
     let (a, dy) = part(240.0);
     let (y, h) = (y + hh + 12.0, h - hh - 12.0);
     if h < 60.0 { return; }
-    Painter::pill(pm, x * s, (y + dy) * s, w * s, h * s, 20.0 * s, alpha(c.card, a));
+    crate::draw::capped(crate::draw::card_corner(20.0, w, h) * s, || Painter::pill(pm, x * s, (y + dy) * s, w * s, h * s, 20.0 * s, alpha(c.card, a)));
     let pad = crate::draw::pad_in(20.0, w, h, 16.0);
     let (lx, iw, y) = (x + pad, w - 2.0 * pad, y + dy + pad - 2.0);
     crate::cc::caps(p, pm, "Selected day", lx, y + 6.0, iw, s, alpha(c.sub, a));

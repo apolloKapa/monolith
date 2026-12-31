@@ -14,7 +14,7 @@ use tiny_skia::{Color, Mask, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Transf
 use crate::cc::glyph_f;
 use crate::cpick::{self, CPick};
 use crate::draw::Painter;
-use crate::quickdraw::{self as qd, Grip, Line, Sketch, WKey};
+use crate::quickdraw::{self as qd, Grip, Line, Sketch};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Paper { Theme, White, Black, Glass }
@@ -46,7 +46,7 @@ pub enum Act { None, Close, Save, Copy, CopyPicked, CutPicked, Paste, Prefs, Inp
 pub type Box4 = (f32, f32, f32, f32);
 fn within(b: &Box4, x: f32, y: f32) -> bool { x >= b.0 && x <= b.0 + b.2 && y >= b.1 && y <= b.1 + b.3 }
 
-enum Drag { Page, Slider(Hit, Option<Vec<Line>>), Pick(u8) }
+enum Drag { Page, Slider(Hit, Option<Vec<Line>>), Pick(u8), /** along the text being written: its letters */ Text(Vec<Vec<f32>>) }
 
 pub struct Board {
     pub paper: Paper, pub full: bool, pub side: Side,
@@ -86,7 +86,7 @@ pub fn opts() -> Opts {
     let v = &crate::settings::current()["board"];
     let f = v["folder"].as_str().unwrap_or("").trim().to_string();
     let home = std::env::var("HOME").unwrap_or_default();
-    let f = if f.is_empty() { format!("{home}/Pictures/Drawings") } else if let Some(r) = f.strip_prefix("~/") { format!("{home}/{r}") } else { f };
+    let f = if f.is_empty() { crate::deskicons::user_dir("PICTURES", "Pictures").join("Drawings").to_string_lossy().to_string() } else if let Some(r) = f.strip_prefix("~/") { format!("{home}/{r}") } else { f };
     Opts { keep_ink: v["keepInk"].as_bool() == Some(true), folder: f, paper_saved: v["savePaper"].as_bool() != Some(false) }
 }
 
@@ -221,7 +221,7 @@ impl Board {
     }
 
     /// pressed at (x, y); `button` 0 the left, 1 the right or the middle
-    pub fn press(&mut self, p: &Painter, sk: &mut Sketch, x: f32, y: f32, button: u8, shift: bool, screen: (f32, f32)) -> Act {
+    pub fn press(&mut self, p: &mut Painter, sk: &mut Sketch, x: f32, y: f32, button: u8, shift: bool, screen: (f32, f32)) -> Act {
         self.at = (x, y);
         let Some(hit) = self.hit(x, y) else { return Act::None };
         // (the colour card is open: its own parts; anywhere else puts it away, and on the
@@ -248,6 +248,19 @@ impl Board {
                 let Some(b) = self.pad() else { return Act::None };
                 let (px, py) = (x - b.0, y - b.1);
                 if button != 0 { if !self.glass() { sk.press(px, py, 1, "", false); self.drag = Some(Drag::Page); } return Act::None; }
+                // (in the text being written: its caret there, Shift or dragged selects, twice a word)
+                if sk.typing.is_some() {
+                    let rows = sk.letter_ends(p);
+                    if let Some(n) = sk.letter_at(&rows, px, py, true) {
+                        let text = sk.written().unwrap_or("").to_string();
+                        match crate::typed::presses(&text, x + y, 6.0, shift) {
+                            2 => { let (a, b) = crate::typed::word_at(&text, n); sk.caret_to(a, false); sk.caret_to(b, true); }
+                            3 => { sk.caret_to(0, false); sk.caret_to(text.chars().count(), true); }
+                            _ => { sk.caret_to(n, shift); self.drag = Some(Drag::Text(rows)); }
+                        }
+                        return Act::None;
+                    }
+                }
                 // (a click while writing ends the text: it doesn't start another)
                 if sk.write_end() && sk.tool == "text" { return Act::None; }
                 match sk.tool {
@@ -344,6 +357,11 @@ impl Board {
                 let ring = sk.tool == "eraser";
                 return if sk.tool == "select" && !sk.panning() { sk.pick_motion(px, py, shift, s) } else { let m = sk.motion(px, py, s); if shift { sk.straighten(); } m || ring };
             }
+            Some(Drag::Text(rows)) => {
+                let Some(b) = self.pad() else { return false };
+                if let Some(n) = sk.letter_at(rows, x - b.0, y - b.1, false) { sk.caret_to(n, true); }
+                return true;
+            }
             Some(Drag::Slider(h, before)) => { let (h, live) = (*h, before.is_some()); self.slide(sk, h, x, live); self.letters_now(sk); return true; }
             Some(Drag::Pick(part)) => {
                 let part = *part;
@@ -405,8 +423,7 @@ impl Board {
                 _ if ctrl && matches!(l, K::v | K::V) => return Act::Paste,
                 _ if ctrl && matches!(l, K::s | K::S) => { sk.write_end(); return Act::Save; }
                 _ => {
-                    let k = match sym { K::BackSpace => Some(WKey::Back), K::Delete => Some(WKey::Delete), K::Left => Some(WKey::Left), K::Right => Some(WKey::Right), K::Up => Some(WKey::Up), K::Down => Some(WKey::Down), K::Home => Some(WKey::Home), K::End => Some(WKey::End), _ => None };
-                    if let Some(k) = k { sk.write_key(k); } else if !ctrl { if let Some(t) = utf8.filter(|t| t.chars().all(|c| !c.is_control())) { sk.write(t); } }
+                    sk.write_edit(sym, utf8, ctrl, shift);
                 }
             }
             return Act::None;
@@ -639,6 +656,7 @@ impl Board {
                 });
             }
         }
+        for b in sk.marked(p) { Painter::pill_plain(pm, (pg.0 + b[0]) * s, (pg.1 + b[1]) * s, b[2] * s, b[3] * s, 3.0 * s, alpha(accent, 0.3)); }
         if let Some((x, y, ht)) = sk.caret(p) { Painter::pill_plain(pm, (pg.0 + x) * s, (pg.1 + y) * s, (2.0 * s).max(1.0), ht * s, 0.0, accent); }
         if sk.tool == "eraser" && !self.through && within(&pg, self.at.0, self.at.1) && self.hover.is_none() {
             let r = (sk.size + 6.0) * s;

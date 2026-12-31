@@ -730,6 +730,10 @@ pub fn put_back(e: &Entry, s: &Settings, b: &Backup, found: &Places) -> Result<(
     if e.runner != "native" && !runners::prefix_procs(e, s).is_empty() {
         return Err("something still runs in its prefix; close it first".into());
     }
+    // (started from the menu, or by a Vessel that has quit since: it would write its own over them)
+    if runners::native_runs(e) {
+        return Err("the game is running; close it first".into());
+    }
     let mut to = Vec::new();
     for (n, i) in b.items.iter().enumerate() {
         let from = join(&b.dir, &n.to_string());

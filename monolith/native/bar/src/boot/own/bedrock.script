@@ -1,0 +1,28 @@
+#: sky #0b0b0c #141415
+#: +glow 0 585 520 130 #8a8a90 0.15
+#: only ra 5,6
+#: only rb 3,4
+#: only rc 1,2
+#: only rd 0,7
+#: dots grit #b9b9bb 1.5 2.5 4
+#: pics ring 12 970 262
+#: <ellipse rx="{150:480}" ry="{44:128}" fill="none" stroke="#c9c9c9" stroke-width="{3:0.8}"/>
+# Four layers of rock fall one on another. Each lands hard and shakes the ground
+fun Scene() { A.r[0] = One("ra"); A.r[1] = One("rb"); A.r[2] = One("rc"); A.r[3] = One("rd"); A.grit = All("grit"); A.ring = All("ring"); }
+fun Act() {
+  sh = 0; now = 0 - 1;
+  for (n = 0; n < 4; n++) { h = (P - 0.18 - n * 0.22) / 0.2; if (n == 3) h = (P - 0.84) / 0.16; if (h > 0 && h < 1) { now = n; at = h; sh = Math.Sin(h * 40) * 9 * (1 - h) * (1 - h); } }
+  global.SY = sh;
+  for (n = 0; n < 4; n++) {
+    f = G(0.02 + n * 0.22, 0.16); y = 0 - (1 - Inn(f)) * 620;
+    for (j = 3; j > 0; j--) Show(A.r[n], 0, y - j * 26, 0.14 * (f > 0 && f < 1));
+    Show(A.r[n], 0, y, f * 5);
+  }
+  if (now >= 0) {
+    y = 563 - now * 61; c = Out3(at);
+    At(Frame(A.ring, c), 0, y, 0.55 * (1 - at));
+    for (i = 0; i < 20; i++) { a = R[i + now * 40] * 6.283; d = 130 + c * (90 + 190 * R[i]); At(A.grit[i % 3], Math.Cos(a) * d, y + Math.Sin(a) * d * 0.3 - Math.Sin(at * 3.1) * 90 * R[i + 3], 0.8 * (1 - at)); }
+  } else for (i = 0; i < 21; i++) At(NULL, 0, 0, 0);
+  Done(0.7, 0.7);
+  global.SY = 0;
+}

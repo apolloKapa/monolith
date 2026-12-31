@@ -356,6 +356,10 @@ fn part(p: &mut Painter, pm: &mut PixmapMut, s: f32, kind: &'static str, face: &
     })
 }
 
+/// the panel's kept back let go (every menu closed 75 seconds ago, when their glass goes too:
+/// 1.6 MB stayed for the rest of the session after one look at the panel). Made again when it opens
+pub fn rest() { BACK.with(|b| *b.borrow_mut() = None); }
+
 /// the card and its top part (the time, the weather, the calendar, the song) on a canvas `w` × `h`
 /// px; the song's buttons (logical). `key`: what the faces show (top_key), to make them again
 /// only when it changes

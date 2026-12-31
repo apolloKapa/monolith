@@ -8,9 +8,9 @@ use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use tiny_skia::PixmapMut;
 
-struct Done { key: u64, used: u32, under: Vec<u8>, out: Vec<u8> }
+struct Done { key: u64, used: u32, sec: u32, page: bool, under: Vec<u8>, out: Vec<u8> }
 #[derive(Default)]
-struct Kept { l: Vec<Done>, bytes: usize, n: u32, at: Option<std::time::Instant> }
+struct Kept { l: Vec<Done>, bytes: usize, n: u32, at: Option<std::time::Instant>, sec: u32, went: usize, seen: (u32, u32) }
 thread_local! { static KEPT: RefCell<Kept> = RefCell::new(Kept::default()); }
 
 /// the most kept (bytes): a big menu's page and all its buttons, before and after
@@ -20,7 +20,13 @@ const EACH: usize = 4;
 
 /// `draw` done on the box (x0, y0) to (x1, y1) of `pm`, or what it made there before with the same
 /// `key` (everything it goes by but the pixels) over the same pixels
-pub fn over(pm: &mut PixmapMut, key: impl Hash, (x0, y0, x1, y1): (i32, i32, i32, i32), draw: impl FnOnce(&mut PixmapMut)) {
+pub fn over(pm: &mut PixmapMut, key: impl Hash, area: (i32, i32, i32, i32), draw: impl FnOnce(&mut PixmapMut)) { over_as(pm, key, area, false, draw) }
+/// The same for a Settings page's cards (a style's little window, a theme's picture): these go
+/// ten seconds after their own last use, whatever else is being drawn. The others go all at
+/// once, when nothing was asked for in ten seconds: so a look at Settings' styles (15 MB of
+/// cards) stayed for as long as any other page, or a bar in a glossy style, kept asking
+pub fn over_page(pm: &mut PixmapMut, key: impl Hash, area: (i32, i32, i32, i32), draw: impl FnOnce(&mut PixmapMut)) { over_as(pm, key, area, true, draw) }
+fn over_as(pm: &mut PixmapMut, key: impl Hash, (x0, y0, x1, y1): (i32, i32, i32, i32), page: bool, draw: impl FnOnce(&mut PixmapMut)) {
     let (cw, ch) = (pm.width() as i32, pm.height() as i32);
     let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(cw), y1.min(ch));
     if x0 >= x1 || y0 >= y1 { return; }
@@ -32,11 +38,12 @@ pub fn over(pm: &mut PixmapMut, key: impl Hash, (x0, y0, x1, y1): (i32, i32, i32
     let hit = KEPT.with(|k| {
         let mut k = k.borrow_mut();
         k.n = k.n.wrapping_add(1);
-        let n = k.n;
+        let (n, sec) = (k.n, k.sec);
         let data = pm.data_mut();
         let Some(e) = k.l.iter_mut().find(|e| e.key == key && rows().all(|(j, i)| data[i..i + bw] == e.under[j..j + bw])) else { return false };
         for (j, i) in rows() { data[i..i + bw].copy_from_slice(&e.out[j..j + bw]); }
         e.used = n;
+        e.sec = sec;
         true
     });
     if hit { return; }
@@ -50,10 +57,10 @@ pub fn over(pm: &mut PixmapMut, key: impl Hash, (x0, y0, x1, y1): (i32, i32, i32
         if size > MOST { return; }
         if k.l.iter().filter(|e| e.key == key).count() >= EACH { k.drop_oldest(Some(key)); }
         while k.bytes + size > MOST { if !k.drop_oldest(None) { break; } }
-        let n = k.n;
+        let (n, sec) = (k.n, k.sec);
         k.bytes += size;
         k.at = Some(std::time::Instant::now());
-        k.l.push(Done { key, used: n, under, out });
+        k.l.push(Done { key, used: n, sec, page, under, out });
     });
 }
 impl Kept {
@@ -66,20 +73,27 @@ impl Kept {
     }
 }
 
-/// once a second: nothing asked for in the last ten, all of it let go (no menu's open). True:
-/// something went (the shell then hands the room back: a look through Settings' styles left 15 MB
-/// of it free in the shell's own keeping until something else gave memory back)
+/// how many seconds a picture stays after it was last used
+const STAYS: u32 = 10;
+/// once a second: nothing asked for in the last ten, all of it let go; a Settings page's cards
+/// (`over_page`) each ten seconds after their own last use. True: enough went for the shell to
+/// hand the room back (a megabyte since the last time, or all there was)
 pub fn rest() -> bool {
-    thread_local! { static SEEN: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) }; }
     KEPT.with(|k| {
         let mut k = k.borrow_mut();
+        k.sec = k.sec.wrapping_add(1);
         if k.l.is_empty() { return false; }
-        let (n, idle) = SEEN.with(|s| s.get());
+        let (n, idle) = k.seen;
         let idle = if n == k.n { idle + 1 } else { 0 };
-        SEEN.with(|s| s.set((k.n, idle)));
-        if idle < 10 { return false; }
-        *k = Kept { n: k.n, ..Kept::default() };
-        true
+        k.seen = (k.n, idle);
+        let (sec, before) = (k.sec, k.bytes);
+        if idle >= STAYS { k.l.clear(); } else { k.l.retain(|e| !e.page || sec.wrapping_sub(e.sec) < STAYS); }
+        k.bytes = k.l.iter().map(|e| e.under.len() + e.out.len()).sum();
+        k.went += before - k.bytes;
+        if k.l.is_empty() { k.l.shrink_to_fit(); }
+        let enough = k.went >= 1 << 20 || (k.l.is_empty() && k.went > 0);
+        if enough { k.went = 0; }
+        enough
     })
 }
 
@@ -104,6 +118,27 @@ mod tests {
         // (half off the picture: its own size, not the whole one's)
         let mut e = new(10); go(&mut e, 1, -10);
         assert_eq!((made.get(), px(&e, 9, 3), px(&e, 10, 3)), (4, 18, 10));
+    }
+    #[test]
+    fn a_pages_cards_go_ten_seconds_after_their_own_last_use() {
+        KEPT.with(|k| *k.borrow_mut() = Kept::default());
+        let made = std::cell::Cell::new(0);
+        let go = |key: u8, page: bool| { let mut p = tiny_skia::Pixmap::new(400, 400).unwrap(); over_as(&mut p.as_mut(), key, (0, 0, 400, 400), page, |_| made.set(made.get() + 1)); };
+        go(1, false); go(2, true); go(3, false);
+        // (the first asked for every second: the card goes by itself, and the room is said;
+        // the third, not a card, stays as long as anything is asked for)
+        let mut said = false;
+        for _ in 0..STAYS + 1 { go(1, false); said |= rest(); }
+        assert!(said);
+        assert_eq!(made.get(), 3);
+        go(1, false); go(3, false); assert_eq!(made.get(), 3);
+        go(2, true); assert_eq!(made.get(), 4);
+        // (nothing asked for: the card goes at ten seconds, the others all at once a second
+        // later, and there's nothing more to say after)
+        let mut n = 0; for _ in 0..STAYS + 2 { n += rest() as u32; }
+        assert_eq!(n, 2);
+        KEPT.with(|k| assert!(k.borrow().l.is_empty() && k.borrow().bytes == 0));
+        assert!(!rest());
     }
     #[test]
     fn it_never_grows_past_its_share() {

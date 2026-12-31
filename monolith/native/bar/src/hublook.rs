@@ -95,18 +95,20 @@ pub fn found() -> Vec<usize> {
 pub enum Typed { No, /** the filter changed */ Drawn, To(usize) }
 /// a key typed on the list: a letter filters it, a number goes to that page, Enter to the first
 /// one left, Escape clears it
-pub fn typed(key: crate::Keysym, text: Option<&str>) -> Typed {
+/// (selected, copied, pasted and moved about in as any field is)
+pub fn typed(key: crate::Keysym, text: Option<&str>, ctrl: bool, shift: bool) -> Typed {
     use crate::Keysym;
     let full = !find().is_empty();
     match key {
-        Keysym::Escape if full => { FIND.with(|f| f.borrow_mut().clear()); Typed::Drawn }
-        Keysym::BackSpace if full => { FIND.with(|f| f.borrow_mut().pop()); Typed::Drawn }
-        Keysym::Return | Keysym::KP_Enter if full => match found().first() { Some(i) => { let i = *i; FIND.with(|f| f.borrow_mut().clear()); Typed::To(i) } None => Typed::Drawn },
+        Keysym::Escape if full => { crate::typed::unselect(); FIND.with(|f| f.borrow_mut().clear()); Typed::Drawn }
+        _ if full || key == Keysym::XF86_Paste || ctrl && matches!(crate::typed::latin(key), Keysym::v | Keysym::V) || shift && key == Keysym::Insert => {
+            if matches!(key, Keysym::Return | Keysym::KP_Enter) { return match found().first() { Some(i) => { let i = *i; FIND.with(|f| f.borrow_mut().clear()); Typed::To(i) } None => Typed::Drawn }; }
+            if FIND.with(|f| crate::typed::edit(&mut f.borrow_mut(), key, text, ctrl, shift, None, 24)) == crate::typed::Edit::None { Typed::No } else { Typed::Drawn }
+        }
         _ => {
-            let Some(t) = text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control)) else { return Typed::No };
-            if !full { if let Ok(n) = t.parse::<usize>() { return if n < PAGES.len() { Typed::To(n) } else { Typed::No }; } }
-            if !full && t.trim().is_empty() { return Typed::No; }
-            FIND.with(|f| { let mut f = f.borrow_mut(); if f.chars().count() < 24 { f.push_str(t); } });
+            let Some(t) = text.filter(|t| !ctrl && !t.trim().is_empty() && !t.chars().any(char::is_control)) else { return Typed::No };
+            if let Ok(n) = t.parse::<usize>() { return if n < PAGES.len() { Typed::To(n) } else { Typed::No }; }
+            FIND.with(|f| crate::typed::insert(&mut f.borrow_mut(), t, 24));
             Typed::Drawn
         }
     }
@@ -466,7 +468,13 @@ fn tint(body: Color, ink: Color, k: f32) -> Color { crate::draw::lerp(body, Colo
 #[allow(clippy::too_many_arguments)]
 fn fill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, c: Color) { crate::draw::capped(crate::draw::theme_corner(h, 2.0) * s, || Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, c)); }
 #[allow(clippy::too_many_arguments)]
-fn card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, k: &Ink) { crate::draw::capped(crate::draw::theme_corner(h, 8.0) * s, || edged(pm, x, y, w, h, 18.0, s, k.well, k.line)); }
+fn card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, k: &Ink) { crate::draw::capped(card_r(w, h) * s, || edged(pm, x, y, w, h, 18.0, s, k.well, k.line)); }
+
+/// how round a card is: as Roundness says, in proportion to its size (turned up, a small card was
+/// a blob its title and its rows stuck out of)
+fn card_r(w: f32, h: f32) -> f32 { crate::draw::theme_corner(h, 8.0).min(crate::draw::card_corner(18.0, w, h)) }
+/// how much further in than `base` a card's content keeps, for its corners (Roundness turned up)
+fn into(w: f32, h: f32, base: f32) -> f32 { if !crate::draw::turned_up() { return (crate::draw::pad_in(18.0, w, h, base) - base).min(if base < 13.0 { 12.0 } else { 10.0 }); } (crate::draw::curve_in(card_r(w, h), w.min(h) / 2.0, 13.0) + 5.0 - base).ceil().clamp(0.0, 12.0) }
 
 /// a card of the page, coming in by itself
 #[allow(clippy::too_many_arguments)]
@@ -510,12 +518,8 @@ fn filter(p: &mut Painter, pm: &mut PixmapMut, (x, y, w, h): (f32, f32, f32, f32
         p.text_k(pm, &t, (x + 11.0) * s, (y + h / 2.0) * s, px * s, k.sub, 0);
         return;
     }
-    let mut t = f;
-    while p.width_k(&t, 12.0 * s, 0) > (room - 4.0) * s && t.chars().count() > 1 { t.remove(0); }
-    let t = crate::i18n::theirs(&t);
-    p.text_k(pm, &t, (x + 11.0) * s, (y + h / 2.0) * s, 12.0 * s, k.text, 0);
-    let end = x + 12.0 + p.width_k(&t, 12.0 * s, 0) / s;
-    Painter::pill_plain(pm, end * s, (y + h / 2.0 - 7.5) * s, 1.5 * s, 15.0 * s, 0.0, k.accent);
+    let end = p.typed_in(pm, crate::draw::mid("typed-pages", 0), &f, (x + 11.0) * s, (y + h / 2.0) * s, 12.0 * s, (room - 2.0) * s, k.text, 0, false) / s;
+    Painter::pill_plain(pm, (end + 1.0) * s, (y + h / 2.0 - 7.5) * s, 1.5 * s, 15.0 * s, 0.0, k.accent);
 }
 
 /// the list down the side: its name, the filter, the pages with their numbers, what the keys do
@@ -660,16 +664,22 @@ mod tests {
         FIND.with(|f| f.borrow_mut().clear());
         assert_eq!(found().len(), PAGES.len());
         // (a number goes there; one there's no page for does nothing)
-        assert_eq!((typed(Keysym::_2, Some("2")), typed(Keysym::_9, Some("9")), typed(Keysym::Escape, None), typed(Keysym::space, Some(" "))), (Typed::To(2), Typed::No, Typed::No, Typed::No));
-        assert_eq!((typed(Keysym::m, Some("m")), typed(Keysym::e, Some("e"))), (Typed::Drawn, Typed::Drawn));
+        assert_eq!((typed(Keysym::_2, Some("2"), false, false), typed(Keysym::_9, Some("9"), false, false), typed(Keysym::Escape, None, false, false), typed(Keysym::space, Some(" "), false, false)), (Typed::To(2), Typed::No, Typed::No, Typed::No));
+        assert_eq!((typed(Keysym::m, Some("m"), false, false), typed(Keysym::e, Some("e"), false, false)), (Typed::Drawn, Typed::Drawn));
         assert!(found().contains(&6), "{:?}", found());
         assert!(!found().contains(&5));
-        typed(Keysym::d, Some("d"));
-        assert_eq!((found(), step(0, false), typed(Keysym::Return, Some("\r"))), (vec![6], 6, Typed::To(6)));
+        typed(Keysym::d, Some("d"), false, false);
+        assert_eq!((found(), step(0, false), typed(Keysym::Return, Some("\r"), false, false)), (vec![6], 6, Typed::To(6)));
         assert!(find().is_empty(), "gone there: the whole list again");
-        for c in ["x", "q", "z"] { typed(Keysym::x, Some(c)); }
-        assert_eq!((found().len(), step(3, false), typed(Keysym::Return, None)), (0, 3, Typed::Drawn));
-        assert_eq!((typed(Keysym::BackSpace, None), find().len(), typed(Keysym::Escape, Some("\u{1b}")), find().len()), (Typed::Drawn, 2, Typed::Drawn, 0));
+        for c in ["x", "q", "z"] { typed(Keysym::x, Some(c), false, false); }
+        assert_eq!((found().len(), step(3, false), typed(Keysym::Return, None, false, false)), (0, 3, Typed::Drawn));
+        assert_eq!((typed(Keysym::BackSpace, None, false, false), find().len(), typed(Keysym::Escape, Some("\u{1b}"), false, false), find().len()), (Typed::Drawn, 2, Typed::Drawn, 0));
+        // (a field like any other: a word at a time, all of it selected and typed over)
+        for c in ["n", "o", " ", "t"] { typed(Keysym::NoSymbol, Some(c), false, false); }
+        typed(Keysym::BackSpace, None, true, false);
+        assert_eq!(find(), "no ");
+        typed(Keysym::a, None, true, false); typed(Keysym::m, Some("m"), false, false);
+        assert_eq!((find().as_str(), typed(Keysym::Escape, None, false, false)), ("m", Typed::Drawn));
     }
 
     #[test]

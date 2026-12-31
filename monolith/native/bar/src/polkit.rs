@@ -97,7 +97,7 @@ pub fn serve(tx: Sender<Ev>) {
                 Err(_) => std::thread::sleep(std::time::Duration::from_secs(30)),
             }
         };
-        let locale = std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".into());
+        let locale = locale_for(&crate::i18n::lang(), |k| std::env::var(k).ok());
         // (polkit started again, updated say, knows no agent any more: told again then. No password was asked
         // for till the shell was restarted)
         const POLKIT: &str = "org.freedesktop.PolicyKit1";
@@ -251,25 +251,29 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let tid = crate::draw::mid("typed-admin", 0);
     let end = p.typed(&mut pm, tid, &"•".repeat(q.typed.chars().count().min(40)), (x0 + 18.0) * s, mid * s, 15.0 * s, text, 0) / s;
     let ha = crate::typed::hint(tid, q.typed.is_empty());
-    if ha > 0.01 { p.text_k(&mut pm, &format!("{}'s password", r.user), (x0 + 18.0) * s, mid * s, 15.0 * s, crate::typed::faded(sub, ha), 0); }
+    if ha > 0.01 { p.text_k(&mut pm, &crate::i18n::trf("{}'s password", &[&r.user]), (x0 + 18.0) * s, mid * s, 15.0 * s, crate::typed::faded(sub, ha), 0); }
     if !q.busy { Painter::pill(&mut pm, (end + 1.0) * s, (mid - 10.0) * s, 1.5 * s, 20.0 * s, 0.0, text); }
     y += 52.0;
     if !q.error.is_empty() { y += 12.0; p.text_k(&mut pm, &q.error, x0 * s, (y + 7.0) * s, 11.0 * s, danger, 0); y += 15.0; }
     y += 12.0;
     let mut hits = Vec::new();
-    let gx = x0 + cw - 130.0;
-    let cx = gx - 8.0 - 110.0;
+    // (each button as wide as its word needs in the language spoken: "Έλεγχος ταυτότητας" filled
+    // the 130 from edge to edge. The wider of its two words, so it stays as it is while checking)
+    let gw = ["Checking…", "Authenticate"].iter().map(|l| p.width_k(l, 13.0 * s, 5) / s + 36.0).fold(130.0f32, f32::max).min(cw * 0.6);
+    let nw = (p.width_k("Cancel", 13.0 * s, 0) / s + 36.0).max(110.0).min(cw - gw - 8.0);
+    let gx = x0 + cw - gw;
+    let cx = gx - 8.0 - nw;
     let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
     let ctl = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
-    Painter::pill(&mut pm, cx * s, y * s, 110.0 * s, 42.0 * s, 10.0 * s, if hover == Some(Hit::Cancel) { ctl } else { high });
+    Painter::pill(&mut pm, cx * s, y * s, nw * s, 42.0 * s, 10.0 * s, if hover == Some(Hit::Cancel) { ctl } else { high });
     let tw = p.width_k("Cancel", 13.0 * s, 0) / s;
-    p.text_k(&mut pm, "Cancel", (cx + (110.0 - tw) / 2.0) * s, (y + 21.0) * s, 13.0 * s, text, 0);
-    hits.push((cx, y, 110.0, 42.0, Hit::Cancel));
-    Painter::pill(&mut pm, gx * s, y * s, 130.0 * s, 42.0 * s, 10.0 * s, alpha(accent, if q.busy { 0.6 } else { 1.0 }));
+    p.text_k(&mut pm, "Cancel", (cx + (nw - tw) / 2.0) * s, (y + 21.0) * s, 13.0 * s, text, 0);
+    hits.push((cx, y, nw, 42.0, Hit::Cancel));
+    Painter::pill(&mut pm, gx * s, y * s, gw * s, 42.0 * s, 10.0 * s, alpha(accent, if q.busy { 0.6 } else { 1.0 }));
     let label = if q.busy { "Checking…" } else { "Authenticate" };
     let tw = p.width_k(label, 13.0 * s, 5) / s;
-    p.text_k(&mut pm, label, (gx + (130.0 - tw) / 2.0) * s, (y + 21.0) * s, 13.0 * s, p.colors.m("on_primary", (0, 0, 0), 1.0), 5);
-    hits.push((gx, y, 130.0, 42.0, Hit::Go));
+    p.text_k(&mut pm, label, (gx + (gw - tw) / 2.0) * s, (y + 21.0) * s, 13.0 * s, p.colors.m("on_primary", (0, 0, 0), 1.0), 5);
+    hits.push((gx, y, gw, 42.0, Hit::Go));
     if progress < 0.999 {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
@@ -277,8 +281,32 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     hits
 }
 
+
+/// the language polkit writes its own sentences in ("Authentication is required to mount…"): the
+/// system's locale when that is the language the shell speaks, else the shell's own. It was LANG
+/// alone: with the language picked in Settings, or set by LC_MESSAGES, the prompt's window was
+/// in that language and polkit's sentence in English (#129)
+fn locale_for(lang: &str, env: impl Fn(&str) -> Option<String>) -> String {
+    let sys = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| env(k)).find(|v| !v.is_empty() && v != "C" && v != "POSIX");
+    let want = lang.replace('-', "_");
+    let two = |s: &str| s.split(['_', '.', '@']).next().unwrap_or("").to_lowercase();
+    match sys { Some(s) if two(&s) == two(&want) => s, _ if want.is_empty() => "en_US.UTF-8".into(), _ => want }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn polkit_is_told_the_language_the_shell_speaks() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string());
+        // (the system's own locale when it is that language: its country and writing kept)
+        assert_eq!(super::locale_for("es", env(&[("LANG", "es_CO.UTF-8")])), "es_CO.UTF-8");
+        assert_eq!(super::locale_for("es", env(&[("LANG", "en_US.UTF-8"), ("LC_MESSAGES", "es_ES.UTF-8")])), "es_ES.UTF-8");
+        // (Spanish picked in Settings on an English system)
+        assert_eq!(super::locale_for("es", env(&[("LANG", "en_US.UTF-8")])), "es");
+        assert_eq!(super::locale_for("zh-CN", env(&[("LANG", "C")])), "zh_CN");
+        assert_eq!(super::locale_for("en", env(&[])), "en");
+        assert_eq!(super::locale_for("", env(&[])), "en_US.UTF-8");
+    }
     /// the socket polkit 126+ uses (systemd): run inside a sandbox with a stand-in helper at
     /// /run/polkit/agent-helper.socket (it wants "user", "cookie", the password "right")
     #[test]

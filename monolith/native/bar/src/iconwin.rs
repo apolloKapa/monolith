@@ -38,10 +38,10 @@ struct Band { from: (f64, f64), at: (f64, f64), surf: Option<IconSurf>, size: (u
 /// (`ghosts`: the copies that follow the pointer, the held icon's first, each with where its icon lies)
 struct Press { key: String, from: (f64, f64), at: (f64, f64), moved: bool, ghosts: Vec<(IconSurf, (i32, i32))> }
 
-/// A file's name being typed anew: what's before the caret and what's after it. It starts with
+/// A file's name being typed anew. It starts with
 /// the caret before the name's ending (".txt" stays behind it) and the name itself as good as
-/// selected (`fresh`: the first letter typed replaces it)
-pub struct Rename { key: String, before: String, after: String, fresh: bool, p: Panel }
+/// selected (the first letter typed replaces it)
+pub struct Rename { key: String, text: String, p: Panel }
 
 #[derive(Default)]
 pub struct DeskIcons {
@@ -1029,7 +1029,8 @@ impl App {
         p.layer.commit();
         // (a folder's name has no ending to keep)
         let cut = if it.kind == Kind::File { it.key.rfind('.').filter(|i| *i > 0).unwrap_or(it.key.len()) } else { it.key.len() };
-        self.icons.rename = Some(Rename { key: key.to_string(), before: it.key[..cut].to_string(), after: it.key[cut..].to_string(), fresh: true, p });
+        crate::typed::put(&it.key, it.key[..cut].chars().count(), 0);
+        self.icons.rename = Some(Rename { key: key.to_string(), text: it.key.clone(), p });
     }
 
     /// the box shut: the name taken (when a file can have it), or left as it was
@@ -1037,7 +1038,7 @@ impl App {
         let Some(mut r) = self.icons.rename.take() else { return };
         if !take { r.p.gone(); return; }
         let Some(it) = self.icons.item(&r.key).cloned() else { r.p.gone(); return };
-        let want = format!("{}{}", r.before, r.after);
+        let want = r.text.clone();
         let Some(new) = deskicons::rename(&it.path, &want) else {
             // (the box stays with what was typed, and why it can't be is said: it shut, and the
             // name typed was lost (#286))
@@ -1059,34 +1060,27 @@ impl App {
         self.icons_draw_all();
     }
 
+    pub(crate) fn icon_rename_panel(&self) -> Option<&Panel> { self.icons.rename.as_ref().map(|r| &r.p) }
     pub(crate) fn icon_renaming(&self) -> bool { self.icons.rename.is_some() }
 
     pub(crate) fn icon_rename_key(&mut self, e: &KeyEvent) {
-        let ctrl = self.ctrl;
+        let (ctrl, shift) = (self.ctrl, self.mods4[3]);
         let Some(r) = &mut self.icons.rename else { return };
         match e.keysym {
             Keysym::Return | Keysym::KP_Enter => { self.icon_rename_end(true); return; }
             Keysym::Escape => { self.icon_rename_end(false); return; }
-            Keysym::BackSpace => { if r.fresh { r.before.clear(); } else { r.before.pop(); } }
-            Keysym::Delete => { if r.fresh { r.before.clear(); } else if !r.after.is_empty() { r.after.remove(0); } }
-            Keysym::Left => { if !r.fresh { if let Some(c) = r.before.pop() { r.after.insert(0, c); } } }
-            Keysym::Right => { if let Some(c) = r.after.chars().next() { r.after.remove(0); r.before.push(c); } }
-            Keysym::Home => { let b = std::mem::take(&mut r.before); r.after.insert_str(0, &b); }
-            Keysym::End => { let a = std::mem::take(&mut r.after); r.before.push_str(&a); }
             _ => {
-                let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && !t.chars().any(|c| c.is_control() || c == '/')) else { return };
-                // (what's selected goes: counted without it, a 255-byte name took no letter (#287))
-                let kept = if r.fresh { r.after.len() } else { r.before.len() + r.after.len() };
-                if ctrl || kept + t.len() > 255 { return; }
-                if r.fresh { r.before.clear(); }
-                r.before.push_str(t);
+                // (a name has no "/" in it, and 255 bytes at most (#287))
+                let (was, at) = (r.text.clone(), crate::typed::stamp(&r.text));
+                if e.utf8.as_deref() == Some("/") || crate::typed::edit(&mut r.text, e.keysym, e.utf8.as_deref(), ctrl, shift, None, 255) == crate::typed::Edit::None { return; }
+                crate::typed::only(&mut r.text, |c| c != '/');
+                if r.text.len() > 255 { r.text = was; crate::typed::put(&r.text, at.0, at.1); }
             }
         }
-        r.fresh = false;
         self.draw_icon_rename();
     }
 
-    fn draw_icon_rename(&mut self) {
+    pub(crate) fn draw_icon_rename(&mut self) {
         let Some(r) = &mut self.icons.rename else { return };
         if !r.p.configured { return; }
         let sc = r.p.scale;
@@ -1102,20 +1096,8 @@ impl App {
             draw::Painter::pill(&mut pm, 0.0, 0.0, w, h, 12.0 * s, accent);
             draw::Painter::pill(&mut pm, 1.5 * s, 1.5 * s, w - 3.0 * s, h - 3.0 * s, 10.5 * s, panel);
             let px = 13.0 * s;
-            // (longer than the box: what's just before the caret shown, where the typing is)
-            let (mut before, mut after) = (r.before.clone(), r.after.clone());
-            let room = w - 28.0 * s;
-            while p.width_k(&format!("{before}{after}"), px, 0) > room && after.chars().count() > 6 { after.pop(); }
-            while p.width_k(&format!("{before}{after}"), px, 0) > room && before.chars().count() > 1 { before.remove(0); }
-            let x = 14.0 * s;
-            let bw = p.width_k(&before, px, 0);
-            if r.fresh && !before.is_empty() {
-                let mut a = accent; a.set_alpha(0.35);
-                draw::Painter::pill(&mut pm, x - 3.0 * s, h / 2.0 - 11.0 * s, bw + 6.0 * s, 22.0 * s, 5.0 * s, a);
-            }
-            p.text_k(&mut pm, &before, x, h / 2.0, px, text, 0);
-            p.text_k(&mut pm, &after, x + bw, h / 2.0, px, text, 0);
-            if !r.fresh { draw::Painter::pill(&mut pm, (x + bw).round(), h / 2.0 - 9.0 * s, 1.5 * s, 18.0 * s, 0.75 * s, accent); }
+            let at = p.typed_in(&mut pm, draw::mid("typed-icon", 0), &r.text, 14.0 * s, h / 2.0, px, w - 28.0 * s, text, 0, true);
+            if crate::typed::selection(&r.text).is_none() { draw::Painter::pill(&mut pm, at.round(), h / 2.0 - 9.0 * s, 1.5 * s, 18.0 * s, 0.75 * s, accent); }
         }
         let surf = r.p.layer.wl_surface();
         surf.set_buffer_scale(sc);

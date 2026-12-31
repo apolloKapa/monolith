@@ -1,0 +1,29 @@
+#: sky #04080d #061420
+#: +glow 0 585 700 150 #1677c8 0.3
+#: pic drop 40 60
+#: <path d="M0-28C4-10 17-4 17 9A17 17 0 0 1-17 9C-17-4-4-10 0-28z" fill="#8df0ff"/>
+#: glow shine 80 80 #58e1ff 0.8
+#: glow tip 60 60 #a8f4ff 0.95
+#: dots bead #8df0ff 2 4 6
+#: pics ring 16 1010 184
+#: <ellipse rx="{60:500}" ry="{12:88}" fill="none" stroke="#58e1ff" stroke-width="{3:0.8}"/>
+#: band l all 46 up
+#: pics water 26 280 370
+#: <defs><clipPath id="c"><path d="M0-178C0-111-137-55-137 48C-137 130-74 181 0 181C74 181 137 130 137 48C137-55 0-111 0-178z"/></clipPath><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="185"><stop offset="0" stop-color="#58e1ff" stop-opacity=".5"/><stop offset="1" stop-color="#1e6edc" stop-opacity=".35"/></linearGradient></defs><g clip-path="url(#c)"><path transform="translate({0:-552} {186:-20})" d="M-185 0q46-18 92 0t92 0t92 0t92 0t92 0t92 0t92 0t92 0t92 0V600H-185z" fill="url(#g)"/></g>
+# One drop falls into still water. The splash climbs both sides and draws the logo
+fun Scene() { A.drop = One("drop"); A.shine = One("shine"); A.tip = One("tip"); A.bead = All("bead"); A.ring = All("ring"); A.l = All("l"); A.water = All("water"); }
+fun Act() {
+  f = G(0, 0.22); up = Io(G(0.24, 0.72)); y = Mix(0 - 80, 585, Inn(f));
+  At(A.shine, 0, y, 1 - (f >= 1)); At(A.drop, 0, y, 1 - (f >= 1));
+  for (i = 0; i < 5; i++) { c = (P - 0.22 - i * 0.11) / 0.5; At(Frame(A.ring, Out3(c)), 0, 585, 0.6 * (1 - c) * (c > 0 && c < 1)); }
+  c = (P - 0.22) / 0.3;
+  for (i = 0; i < 16; i++) { a = 0 - 3.1416 * (0.12 + 0.76 * R[i]); v = 150 + 260 * R[i + 5]; At(A.bead[i % 3], Math.Cos(a) * v * c, 585 + Math.Sin(a) * v * c * 1.5 + 420 * c * c, (1 - c) * (c > 0 && c < 1)); }
+  w = Io(G(0.4, 0.6)) * 0.9 + E * 0.06 + 0.035 * Math.Sin(T * 2.4) * Cl(P * 3 - 2);
+  At(Frame(A.water, w), 0, 400, G(0.4, 0.06));
+  if (E < 1) Upto(A.l, 0, 0, up, 1, 1.5);
+  y = Mix(585, 212, up); v = (y - 215) / 370;
+  if (v > 0.62) d = Math.Sqrt(Math.Max(0, 0.1369 - (v - 0.62) * (v - 0.62))) * 0.98; else d = Mix(0.03, 0.37, Io(v / 0.62));
+  on = (up > 0 && up < 1) * Cl((1 - up) * 12);
+  At(A.tip, 0 - d * 370, y, on); At(A.tip, d * 370, y, on);
+  Done(1, 0.7);
+}

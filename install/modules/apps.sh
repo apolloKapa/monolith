@@ -375,6 +375,7 @@ if any(str(a.get("desktop_id", "")).removesuffix(".desktop") not in known for a 
     sys.exit(0)
 dock["apps"] = [{"name": rest[i + 1], "comment": "", "desktop_id": rest[i], "icon": rest[i + 2]} for i in range(0, len(rest), 3)]
 data["dock"] = dock
+path = os.path.realpath(path)   # (a link, from a folder of dotfiles, stays one)
 tmp = path + ".tmp"
 with open(tmp, "w") as f:
     json.dump(data, f, indent=2)

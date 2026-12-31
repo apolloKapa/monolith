@@ -418,6 +418,29 @@ def merge_niri(cfg_dir, keymap, monolith, add_keys=True, add_start=True):
     return counts
 
 
+TERMINALS = ("kitty", "ghostty", "alacritty", "foot", "wezterm", "ptyxis", "konsole", "gnome-terminal", "xfce4-terminal", "st", "xterm")
+
+
+def plain_command(what):
+    """What a key of Monolith's runs once Monolith is gone: a program that's here, for the keys nobody
+    can do without (a terminal, the browser, files, a launcher, locking). None: nothing does it."""
+    def here(*names):
+        return next((n for n in names if shutil.which(n.split()[0])), None)
+    if what == "terminal":
+        return here(*TERMINALS)
+    if what == "browser":
+        return here("librewolf", "firefox", "brave", "brave-browser", "chromium", "zen", "zen-browser", "vivaldi-stable", "vivaldi", "google-chrome-stable")
+    if what == "files":
+        return here("nautilus", "dolphin", "thunar", "nemo", "pcmanfm-qt", "pcmanfm", "caja", "strata")
+    if what == "msg toggle launcher":
+        return here("fuzzel", "wofi --show drun", "rofi -show drun", "tofi-drun --drun-launch=true", "bemenu-run")
+    if what == "lock":
+        return here("swaylock", "gtklock", "waylock")
+    if what in ("brightness up", "brightness down"):
+        return here("brightnessctl set 5%" + ("+" if what.endswith("up") else "-"))
+    return None
+
+
 def undo_niri(cfg_dir):
     """Monolith's part out of your niri config, in every .kdl file of the folder: its start line, its
     keys that run it and the comments above them go (niri's own actions stay, so there are keys left); the lines it turned off are on again, and the keys it
@@ -436,6 +459,10 @@ def undo_niri(cfg_dir):
                 old.setdefault(sig(m.group(1).split("+")[:-1], m.group(1).split("+")[-1]), line.strip())
     bind = re.compile(r"^\s*[^{}\"]+(?:\"[^\"]*\"[^{}\"]*)*\{\s*spawn(?:-sh)?\s+%s[^{}]*\}\s*$" % NIRI_CMD)
     before, after = {}, {}
+    # (Monolith's own config: with all of its keys gone niri had none left that opens anything, and
+    # an empty screen after the login. When no key for a terminal is left, these stay, running what's here)
+    plain, terminal_left = {}, False
+    opens = re.compile(r'\{\s*spawn(?:-sh)?\s+"(?:[^"]*[/\s])?(?:%s)[\s"]' % "|".join(TERMINALS + ("terminator", "tilix", "urxvt", "rio", "contour", "blackbox", "xdg-terminal-exec", "footclient")))
     for p in dict.fromkeys(files):
         before[p] = text = open(p, encoding="utf-8").read()
         lines, out, i = text.split("\n"), [], 0
@@ -466,9 +493,24 @@ def undo_niri(cfg_dir):
                     cmd = None
                 if cmd and shellish(cmd):
                     out.append(ind + yours)
+                elif m:
+                    try:
+                        ran = (hk.command_of(shlex.split(m.group(3).rstrip("; ")), "monolith") or "").split()
+                    except ValueError:
+                        ran = []
+                    run = plain_command(" ".join(ran[1:])) if ran else None
+                    if run:
+                        plain.setdefault(p, []).append(len(out))
+                        out.append(line[:line.index("{")] + '{ spawn-sh "%s"; }' % run)
             elif st not in ("// Monolith (added by its installer): its shell, started at login",):
                 out.append(line)
-        after[p] = "\n".join(out)
+        after[p] = out
+    for p, out in after.items():
+        own = set(plain.get(p, []))
+        terminal_left = terminal_left or any(opens.search(l) for i, l in enumerate(out) if i not in own and not l.strip().startswith("//"))
+    for p, out in after.items():
+        own = set(plain.get(p, [])) if terminal_left else set()
+        after[p] = "\n".join(l for i, l in enumerate(out) if i not in own)
     changed = [p for p in before if after[p] != before[p]]
     for p in changed:
         write_text(p + ".before-uninstall", before[p])
@@ -1133,6 +1175,12 @@ if __name__ == "__main__":
         sys.exit(0)
     if kind == "hypr-off-all":
         sys.stderr.write("your keys turned off: %d\n" % off_all_hypr(sys.argv[2], sys.argv[3]))
+        sys.exit(0)
+    # (start lines on stdin: the ones that don't start something Monolith does itself)
+    if kind == "startup-keep":
+        for line in sys.stdin:
+            if not AUTOSTART_OFF.search(line):
+                sys.stdout.write(line)
         sys.exit(0)
     if kind == "niri-undo":
         print(undo_niri(sys.argv[2]))

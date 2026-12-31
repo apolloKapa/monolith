@@ -20,6 +20,9 @@ pub enum Msg {
     Key(u32, bool),
     /// the reader stopped or started again: no key is known to be held
     LetGo,
+    /// where the mouse is, on the whole desktop (`pointer`), or how far it moved
+    At(f64, f64),
+    By(f64, f64),
     /// the window in use's frames (None: they can't be told here)
     Fps(Option<Fps>),
 }
@@ -62,7 +65,8 @@ pub fn keys(codes: Vec<u32>, tx: Sender<Msg>) -> Feed {
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
     std::thread::spawn(move || while !s.load(Ordering::Relaxed) {
-        if !from_bedrock(&codes, false, &tx, &s, None) { from_devices(&codes, &tx, &s); }
+        // (a Bedrock from before 8.3.0 tells of 32 keys at most: the first ones)
+        if !from_bedrock(&codes, false, &tx, &s, None) && !(codes.len() > 32 && from_bedrock(&codes[..32], false, &tx, &s, None)) { from_devices(&codes, &tx, &s); }
         if tx.send(Msg::LetGo).is_err() { return; }
         // (it went away: a moment, then again)
         for _ in 0..8 { if s.load(Ordering::Relaxed) { return; } std::thread::sleep(Duration::from_millis(250)); }
@@ -105,6 +109,65 @@ fn typing_bedrock(tx: &Sender<Msg>, stop: &AtomicBool) -> bool {
         }
     }
     true
+}
+
+/// where the mouse is, for the cat that follows it (catreal.rs): asked for while it's shown, 30 times
+/// a second while the mouse moves and 8 when it doesn't. Bedrock and Hyprland say where it is;
+/// elsewhere the mouse itself how far it moved, if it may be read
+pub fn pointer(tx: Sender<Msg>) -> Feed {
+    let stop = Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    std::thread::spawn(move || while !s.load(Ordering::Relaxed) {
+        let mut sock = socket().and_then(|w| { let c = w.try_clone().ok()?; Some((w, BufReader::new(c))) });
+        let (mut buf, mut last, mut moved) = (String::new(), None, std::time::Instant::now());
+        while !s.load(Ordering::Relaxed) {
+            let at = match &mut sock {
+                Some((w, r)) => (|| { w.write_all(b"{\"cmd\":\"pointer\"}\n").ok()?; let v = answer(r, &mut buf)?; Some((v["ok"]["x"].as_f64()?, v["ok"]["y"].as_f64()?)) })(),
+                None if crate::hypr::here() => crate::hypr::cursor_pos(),
+                None => None,
+            };
+            let Some(at) = at else { break };
+            if last != Some(at) { last = Some(at); moved = std::time::Instant::now(); if tx.send(Msg::At(at.0, at.1)).is_err() { return; } }
+            std::thread::sleep(Duration::from_millis(if moved.elapsed() < Duration::from_secs(1) { 33 } else { 125 }));
+        }
+        if sock.is_none() && !crate::hypr::here() { from_mice(&tx, &s); }
+        for _ in 0..8 { if s.load(Ordering::Relaxed) { return; } std::thread::sleep(Duration::from_millis(250)); }
+    });
+    Feed(stop)
+}
+/// how far the mice moved, from the mice themselves (nothing where they may not be read)
+fn from_mice(tx: &Sender<Msg>, stop: &AtomicBool) {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let there = names();
+    let mut mice: Vec<std::fs::File> = Vec::new();
+    for n in &there {
+        let n = n.to_string_lossy();
+        // (what moves by itself, both ways)
+        if !n.starts_with("event") || std::fs::read_to_string(format!("/sys/class/input/{n}/device/capabilities/rel")).ok().and_then(|r| u64::from_str_radix(r.split_whitespace().last()?, 16).ok()).is_none_or(|b| b & 3 != 3) { continue; }
+        if let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(format!("/dev/input/{n}")) { still_keys(f.as_raw_fd()); mice.push(f); }
+    }
+    let (mut looked, mut sent) = (std::time::Instant::now(), std::time::Instant::now());
+    let (mut x, mut y) = (0i32, 0i32);
+    let mut buf = [0u8; EVENT * 64];
+    while !stop.load(Ordering::Relaxed) {
+        if looked.elapsed() > Duration::from_secs(3) { looked = std::time::Instant::now(); if names() != there { return; } }
+        let mut fds: Vec<libc::pollfd> = mice.iter().map(|d| libc::pollfd { fd: d.as_raw_fd(), events: libc::POLLIN, revents: 0 }).collect();
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, if (x, y) == (0, 0) { 250 } else { 20 }) } < 0 { continue; }
+        for (i, f) in fds.iter().enumerate() {
+            if f.revents == 0 { continue; }
+            match mice[i].read(&mut buf) {
+                Ok(0) => return,
+                Ok(n) => for e in buf[..n].chunks_exact(EVENT) { match event(e) { (2, 0, v) => x = x.saturating_add(v), (2, 1, v) => y = y.saturating_add(v), _ => {} } },
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+                Err(_) => return,
+            }
+        }
+        if (x, y) != (0, 0) && sent.elapsed() > Duration::from_millis(16) {
+            if tx.send(Msg::By(x as f64, y as f64)).is_err() { return; }
+            (x, y, sent) = (0, 0, std::time::Instant::now());
+        }
+    }
 }
 
 /// what's told while one of the bar's small menus is open: Escape, and the mouse's buttons
@@ -209,16 +272,24 @@ fn has_any(fd: i32, codes: &[u32]) -> bool {
     codes.iter().any(|c| bits.get(*c as usize / 8).is_some_and(|b| b & 1 << (c % 8) != 0))
 }
 
+/// what the kernel hands over of one kind of event: only these (as bits)
+#[cfg(target_os = "linux")]
+fn mask(fd: i32, kind: u32, bits: &[u8]) {
+    #[repr(C)]
+    struct Mask { kind: u32, size: u32, codes: u64 }
+    let m = Mask { kind, size: bits.len() as u32, codes: bits.as_ptr() as u64 };
+    let nr = 1u64 << 30 | (std::mem::size_of::<Mask>() as u64) << 16 | (b'E' as u64) << 8 | 0x93;
+    unsafe { libc::ioctl(fd, nr as _, &m) };
+}
+/// a mouse's movement alone: no button, and no key where it's part of a keyboard
+#[cfg(target_os = "linux")]
+fn still_keys(fd: i32) { mask(fd, 1, &[0u8; 96]); for kind in [3, 4, 17] { mask(fd, kind, &[0u8; 8]); } }
+#[cfg(not(target_os = "linux"))]
+fn still_keys(_: i32) {}
 /// only these keys handed over by the kernel: no other key pressed, no mouse movement
 #[cfg(target_os = "linux")]
 fn only(fd: i32, codes: &[u32]) {
-    #[repr(C)]
-    struct Mask { kind: u32, size: u32, codes: u64 }
-    let set = |kind: u32, bits: &[u8]| {
-        let m = Mask { kind, size: bits.len() as u32, codes: bits.as_ptr() as u64 };
-        let nr = 1u64 << 30 | (std::mem::size_of::<Mask>() as u64) << 16 | (b'E' as u64) << 8 | 0x93;
-        unsafe { libc::ioctl(fd, nr as _, &m) };
-    };
+    let set = |kind: u32, bits: &[u8]| mask(fd, kind, bits);
     let mut keys = [0u8; 96];
     for c in codes { if let Some(b) = keys.get_mut(*c as usize / 8) { *b |= 1 << (c % 8); } }
     set(1, &keys);

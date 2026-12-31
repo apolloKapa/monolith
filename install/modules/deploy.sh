@@ -50,6 +50,8 @@ stage_shell() {
     local project_root="$1" new="$SHELL_HOME.new" f
     # (an install cut off between the two steps below: the old copy goes back in its place)
     [ -e "$SHELL_HOME" ] || [ ! -d "$SHELL_HOME.old" ] || mv "$SHELL_HOME.old" "$SHELL_HOME"
+    # (`monolith rollback` cut off between its two: the same)
+    [ -e "$SHELL_HOME" ] || [ ! -d "$HOME/.local/share/monolith-before.swap/share" ] || mv "$HOME/.local/share/monolith-before.swap/share" "$SHELL_HOME"
     stage_drop || return 1
     # (a copy of the installer goes with it, so `monolith install` works without the repo around)
     mkdir -p "$new" "$BIN_DIR" \
@@ -86,11 +88,21 @@ stage_drop() {
 # The version you have, kept before an update replaces it: `monolith rollback` (Settings → General →
 # Updates & about) puts it back. One is kept; the same version installed again leaves it as it is.
 # Never a reason for an update to stop
+# (made ready before the new program is fetched, and in the old kept one's place only once that's here:
+# an update that failed took the version to go back to with it)
 BEFORE_DIR="$HOME/.local/share/monolith-before"
+keep_before_done() {
+    [ -e "$BEFORE_DIR.new/.ready" ] || return 0
+    rm -rf "$BEFORE_DIR" && mv "$BEFORE_DIR.new" "$BEFORE_DIR" && rm -f "$BEFORE_DIR/.ready" && : > "$BEFORE_DIR.under-way"
+    return 0
+}
+keep_before_drop() { rm -rf "$BEFORE_DIR.new"; }
 keep_before() {
     local project_root="$1" new="$BEFORE_DIR.new" f
     [ -s "$SHELL_HOME/version.txt" ] && [ -x "$BIN_DIR/monolith-bar" ] || return 0
-    cmp -s "$SHELL_HOME/version.txt" "$project_root/monolith/version.txt" && return 0
+    cmp -s "$SHELL_HOME/version.txt" "$project_root/monolith/version.txt" && { keep_before_drop; return 0; }
+    # (cut off just after the new program came: the copy made then is the whole one)
+    if [ -e "$new/.ready" ] && ! cmp -s "$BIN_DIR/monolith-bar" "$new/bin/monolith-bar"; then keep_before_done; return 0; fi
     # (an update that was cut off halfway: the program is the new one already, its files are the old
     # ones. The copy from before that try is the whole one, and stays)
     [ -e "$BEFORE_DIR.under-way" ] && [ -x "$BEFORE_DIR/bin/monolith-bar" ] && return 0
@@ -102,7 +114,10 @@ keep_before() {
         done
         # (your settings too: a newer version may have written them its own way)
         [ ! -f "$HOME/.config/monolith/next.json" ] || cp -p "$HOME/.config/monolith/next.json" "$new/next.json" || true
-        rm -rf "$BEFORE_DIR" && mv "$new" "$BEFORE_DIR" && : > "$BEFORE_DIR.under-way"
+        # (and which version it is on record: `monolith rollback` puts that back too, or the look for
+        # updates goes on comparing with the newer one)
+        [ ! -f "$(version_file)" ] || cp -p "$(version_file)" "$new/version" || true
+        : > "$new/.ready"
     else rm -rf "$new"; fi
     return 0
 }
@@ -167,7 +182,7 @@ deploy_failed() {
     printf '\n%s%sMonolith was not installed: its files could not be copied to %s.%s\n' "$BOLD" "$C_RED" "$SHELL_HOME" "$RESET"
     printf 'The shell you have stays as it was. What went wrong is in %s\n' "${PROG_LOG:-the output above}"
     printf 'Try again later with: monolith install --update\n'
-    [ "${SHELL_WAS_RUNNING:-false}" = true ] && [ -x "$BIN_DIR/monolith" ] && "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
+    if [ "${SHELL_WAS_RUNNING:-false}" = true ]; then shell_back >/dev/null 2>&1; SHELL_WAS_RUNNING=false; fi
     exit 1
 }
 

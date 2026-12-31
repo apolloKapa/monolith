@@ -1,0 +1,32 @@
+#: sky #02100c #041a14
+#: +glow 0 400 420 420 #1fd6a4 0.2
+#: apart a
+#: cut b a.0 0,0 0.38,0 0.38,0.52 0,0.52
+#: cut b a.0 0.38,0 1,0 1,0.4 0.38,0.4
+#: cut b a.0 0,0.52 0.38,0.52 0.38,1 0,1
+#: cut b a.0 0.38,0.4 1,0.4 1,1 0.38,1
+#: pics near 16 56 56
+#: <path transform="rotate({0:168.75})" d="M-24 0H24" stroke="#1fd6a4" stroke-width="2" stroke-linecap="round"/>
+#: pics far 16 180 180
+#: <path transform="rotate({0:168.75})" d="M-84 0H84" stroke="#8ff5d6" stroke-width="3.4" stroke-linecap="round"/>
+# Shards shoot in out of a tunnel of light, the balls whip round and stop
+fun Scene() { A.a = All("a"); A.b = All("b"); A.near = All("near"); A.far = All("far"); }
+fun Act() {
+  v = (1 - Io(G(0.7, 0.3))) * (1 - E);
+  for (i = 0; i < 44; i++) {
+    c = Wrap(R[i + 50] + T * (0.7 + R[i + 9]), 1); if (OFF) c = 1 - c;
+    j = Math.Int(R[i] * 32); a = j * 0.19635; d = 90 + c * c * 1000; o = A.near; if (c > 0.42) o = A.far;
+    At(o[j % 16], Math.Cos(a) * d, 400 + Math.Sin(a) * d, 0.8 * c * v);
+  }
+  if (E < 1) for (i = 0; i < 4; i++) {
+    f = G(0.05 + i * 0.1, 0.2); q = 1 - Out5(f); o = A.b[i]; a = Math.ATan2(o.y - 400, o.x) + 2.5; cx = Math.Cos(a) * 1100; cy = Math.Sin(a) * 1100;
+    for (j = 3; j > 0; j--) { d = q * (1 + j * 0.16); Show(o, cx * d, cy * d, 0.12 * Cl(q * 12) * (f > 0)); }
+    Show(o, cx * q, cy * q, f * 6);
+  }
+  if (E < 1) for (i = 1; i < 4; i++) {
+    f = G(0.31 + i * 0.07, 0.5); q = 1 - Out3(f); o = A.a[i]; x = o.x + 15; y = o.y - 400; d = Math.Sqrt(x * x + y * y) * (1 + q * 0.9); a0 = Math.ATan2(y, x);
+    for (j = 9; j > 0; j--) { a = a0 - (q + j * 0.012) * 10.7; At(o, Math.Cos(a) * d - 15, 400 + Math.Sin(a) * d, 0.13 * (f > 0 && q > 0.004)); }
+    a = a0 - q * 10.7; At(o, Math.Cos(a) * d - 15, 400 + Math.Sin(a) * d, f * 8);
+  }
+  Done(1, 0.7);
+}

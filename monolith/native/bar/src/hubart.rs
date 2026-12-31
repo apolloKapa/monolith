@@ -496,6 +496,8 @@ pub fn sleeve(x: f32, y: f32, cv: f32, song: &str, playing: bool, control: Color
     let (has, song) = (!song.is_empty(), song.to_string());
     put([x - 12.0, y - 7.0, cv * 1.5 + 24.0, cv + 24.0], 16, move || gliding(id) || tones_moving() || (has && (speed(Shell) > 0.0 || winding(Shell)) && moves()), move |p, pm, s| {
         let out = slid(id, &song, (has && playing) as u8 as f32);
+        // (its ground, its picture and its rim all exactly this round: with Roundness on them again
+        // the rim ran across the picture)
         let r = crate::draw::theme_corner(cv, 4.0).min(18.0);
         crate::island::with_art(|art| {
             let art = art.filter(|_| has);
@@ -525,6 +527,7 @@ pub fn sleeve(x: f32, y: f32, cv: f32, song: &str, playing: bool, control: Color
             COVER.with(|c| {
                 let mut c = c.borrow_mut();
                 if c.as_ref().is_none_or(|k| k.0 != key) {
+                    crate::draw::exact(|| {
                     let mut one = Pixmap::new(n as u32, n as u32);
                     if let Some(pic) = &mut one {
                         let mut m = pic.as_mut();
@@ -538,6 +541,7 @@ pub fn sleeve(x: f32, y: f32, cv: f32, song: &str, playing: bool, control: Color
                         for i in 0..7 { let e = i as f32 * 1.6; Painter::pill_plain(&mut m, pad - e * s, pad + (5.0 - e * 0.5) * s, n + 2.0 * e * s, n + 1.4 * e * s, (r + e) * s, black(0.055)); }
                         crate::draw::blit_over(&mut m, &one, pad as i32, pad as i32, None);
                         (key, all)
+                    });
                     });
                 }
                 if let Some((_, pic)) = c.as_ref() { crate::draw::blit_over(pm, pic, (x * s).round() as i32 - pad as i32, (y * s).round() as i32 - pad as i32, None); }

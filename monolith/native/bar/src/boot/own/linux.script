@@ -1,0 +1,33 @@
+#: sky #0a1420 #1b3347
+#: +glow 0 210 700 260 #7fc4e8 0.12
+#: pic ice W 340 0 730
+#: <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#bfe0f0"/><stop offset=".1" stop-color="#7fb2cb"/><stop offset="1" stop-color="#2b5067"/></linearGradient></defs><rect x="-3000" y="-170" width="6000" height="340" fill="url(#g)"/><path d="M-700-116l230-6M260-104l300-6M-260-70l190-6M-1100-60l240-6M520-34l330-6M-560 0l280-6M100 30l220-6M-820 66l260-6M420 92l240-6M900-90l300-6" stroke="#eafaff" stroke-width="3" stroke-linecap="round" opacity=".3"/>
+#: turns be all 0.5,0.62 1 1.45 1.45 1
+#: turns up all 0.5,0.97 1 1.45 -0.17 20
+#: turns wa all 0.5,0.97 1 -0.055 0.055 11
+#: pics shade 3 360 28
+#: <ellipse rx="{120:172}" ry="12" fill="#0a2030" opacity=".28"/>
+#: pic wake 460 8
+#: <path d="M-226 0H226" stroke="#eefaff" stroke-width="7" stroke-linecap="round" opacity=".5"/>
+#: dots flake #dfe9f5 1.4 2.2 3
+#: dots ice2 #ffffff 2 4 6
+# Tux slides in over the ice on his belly, hops to his feet and waddles while you wait
+fun Scene() { A.ice = One("ice"); A.be = One("be"); A.up = All("up"); A.wa = All("wa"); A.shade = All("shade"); A.wake = One("wake"); A.flake = All("flake"); A.chip = All("ice2"); }
+fun Act() {
+  Snow(A.flake, 50, 0.55, 70);
+  Show(A.ice, 0, 0, 1);
+  f = G(0, 0.52); q = 1 - Out3(f); x = 0 - q * 1150; j = (P - 0.5) / 0.28; up = Io(j * 1.1); hop = 0; if (j > 0 && j < 1) hop = Math.Sin(j * Math.Pi) * 130;
+  At(A.wake, x - 340, 570, f < 1);
+  for (i = 0; i < 22; i++) { c = Wrap(T * 2.4 + R[i], 1); At(A.chip[i % 3], x - 150 - c * 380 * q, 564 - Math.Sin(c * 3) * 60 * R[i + 2] * q, 0.8 * (1 - c) * Cl(q * 6)); }
+  At(A.shade[Math.Int((1 - Cl(up)) * 2.9)], x, 578, 1 - 0.5 * hop / 130);
+  if (j <= 0) Show(A.be, x, 0 - 14, 1); else At(NULL, 0, 0, 0);
+  if (j > 0 && P < 0.86) {
+    # (he turns about his belly at first, about his feet in the end)
+    r = Mix(1.45, 0, Back(up)); h = (Mix(0.62, 0.97, up) - 0.97) * 370;
+    Show(Frame(A.up, (1.45 - r) / 1.62), x + h * Math.Sin(r), Mix(0 - 14, 0, up) - hop + h * (1 - Math.Cos(r)), 1);
+  } else At(NULL, 0, 0, 0);
+  sw = Math.Sin(T * 5) * Cl((P - 0.86) * 8) * (1 - 0.3 * E);
+  Show(A.wa[Math.Int(5.5 + sw * 5)], x, 0 - Math.Abs(sw) * 3, P >= 0.86);
+  z = (j - 1) / 0.5; for (i = 0; i < 14; i++) { d = 90 + 130 * z * R[i]; if (i % 2) d = 0 - d; At(A.chip[1], d, 566 - Math.Sin(z * 3) * 44 * R[i + 3], (1 - z) * (z > 0 && z < 1)); }
+  Show(A.halo, 0, 0, Io(E) * 0.5);
+}

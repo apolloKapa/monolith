@@ -754,6 +754,14 @@ sddm_write_conf() {
         sddm_note_change conf "$main" "$keep" "$(sddm_sum "$keep")" && sudo rm -f "$main" || return 1
         echo "  $main -> $keep"
     fi
+    # (lines of yours in Monolith's own file, an autologin say: it's written anew, so a copy, and said)
+    if [ -s "$conf" ] && grep -vE '^[[:space:]]*(#|;|$|\[(Theme|General|Wayland|X11)\]|(Current|ThemeDir|CursorTheme|CursorSize|DisplayServer|GreeterEnvironment|InputMethod|CompositorCommand|DisplayCommand)[[:space:]]*=)' "$conf" | grep -q .; then
+        local mine
+        mine="$(sddm_keep_copy "$conf" "$SDDM_ETC/10-monolith.conf.backup.$(date +%Y%m%d_%H%M%S)")" || return 1
+        install_warn "$(T "You had lines of your own in {}: they're in the copy {}. Put yours in a file of their own beside it, such as {}." "$conf" "$mine" "$SDDM_ETC/sddm.conf.d/20-mine.conf")"
+    fi
+    # (left by a removal, on a PC without an X server: this says it again)
+    sudo rm -f "$SDDM_ETC/sddm.conf.d/10-wayland.conf" "$SDDM_ETC/sddm-wayland-start"
     sddm_conf_text "$1" "$2" | sddm_put_file "$conf" && return 0
     [ -n "$keep" ] && sudo cp -p "$keep" "$main"
     return 1
@@ -844,6 +852,8 @@ sddm_switch_on() {
             for dm in $OTHER_DMS; do
                 echo "  $(t "installer.deploy.disabling_dm" "dm=$dm")"
                 disable_system_service "$(dm_unit "$dm")" "$init" later
+                # (on record, so that taking Monolith out can name it. Debian's has a line of its own)
+                [ "${PM_NAME:-}" = apt ] || sddm_note_change olddm "$dm" "$init"
             done
             # (switching the old one off took SDDM's with it? once more)
             if [ -n "$OTHER_DMS" ] && ! sddm_set_to_start "$init"; then
@@ -894,6 +904,13 @@ sddm_undo() {
     # (how long your password is, learnt for "Press Enter for me": in SDDM's own folder)
     a="$(getent passwd sddm 2>/dev/null | cut -d: -f6)"
     [ -n "$a" ] && [ "$a" != / ] && sudo rm -f "$a/monolith-login.conf"
+    # (SDDM on Wayland where there's no X server: by itself it starts one that isn't here, and nothing
+    # shows. The starter stays, as SDDM's own)
+    if grep -qs '^DisplayServer=wayland' "$SDDM_ETC/sddm.conf.d/10-monolith.conf" && ! sddm_has_xorg && [ -f "$dest/Wsetup" ]; then
+        if sudo cp "$dest/Wsetup" "$SDDM_ETC/sddm-wayland-start" && printf '[General]\nDisplayServer=wayland\nInputMethod=\n\n[Wayland]\nCompositorCommand=/bin/sh %s\n' "$SDDM_ETC/sddm-wayland-start" | sddm_put_file "$SDDM_ETC/sddm.conf.d/10-wayland.conf"; then
+            say_note "the login screen goes on running on Wayland (there's no X server here): $SDDM_ETC/sddm.conf.d/10-wayland.conf"
+        else say_note "the login screen needs an X server now, and there's none here: install xorg-server before you restart"; fi
+    fi
     sudo rm -f "$SDDM_ETC/sddm.conf.d/10-monolith.conf"
     if [ ! -e "$main" ]; then
         # (moved aside more than once: the last one is the newest of your settings)
@@ -928,6 +945,11 @@ sddm_undo() {
     if [ -n "$b" ] && [[ "$(dm_debian_default)" == */sddm ]]; then
         if [ -x "$b" ] && dm_service_here "$was" systemd && dm_debian_set "$was" "$b"; then say_ok "$was is your login screen again, from the next start of the PC"
         else say_note "the login screen from before Monolith ($was) isn't installed any more: SDDM stays"; fi
+    fi
+    was=""; while IFS=$'\t' read -r kind a f; do [ "$kind" = olddm ] && [ -z "$was" ] && was="$a"; done < <(sudo cat "$SDDM_RECORD" 2>/dev/null)
+    if [ -n "$was" ]; then
+        if [ -d /run/systemd/system ]; then say_note "SDDM stays your login screen. The one from before is $was: sudo systemctl disable sddm && sudo systemctl enable $was"
+        else say_note "SDDM stays your login screen. The one from before is $was: switch its service on and SDDM's off to have it back"; fi
     fi
     if [ -e "$dest" ]; then sudo rm -rf "$dest" && say_ok "login screen theme removed"; fi
     sudo rm -f "$SDDM_RECORD"
@@ -969,6 +991,7 @@ sddm_save_look() {
     python3 - "$f" "$look" "$anim" <<'PY'
 import json, os, sys
 path, look, anim = sys.argv[1:4]
+path = os.path.realpath(path)   # (a link, from a folder of dotfiles, stays one)
 data = {}
 if os.path.exists(path):
     # (settings that can't be read are left as they are, never written over: 3)
@@ -984,7 +1007,8 @@ if anim:
     login["animated"] = anim != "false"
 data["login"] = login
 tmp = path + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
+mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o600
+with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w", encoding="utf-8") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
 os.replace(tmp, path)

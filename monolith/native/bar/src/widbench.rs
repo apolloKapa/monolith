@@ -37,11 +37,11 @@ pub(super) fn scrim(ui: &mut Ui, lw: f32, lh: f32, zones: &mut Vec<Zone>) {
     zones.push(Zone { r: [0.0, 0.0, lw, lh], turn: None, hit: Hit::Scrim });
 }
 /// a piece's box on the bench, and how it's turned
-fn on_bench(o: &Value, r: [f32; 4]) -> ([f32; 4], Option<(f32, f32, f32)>) {
+fn on_bench(o: &Value, r: [f32; 4]) -> ([f32; 4], Option<Turn>) {
     let a = at(o);
     let b = [r[0] + a[0] * r[2], r[1] + a[1] * r[3], a[2] * r[2], a[3] * r[3]];
     let t = o["turn"].as_f64().unwrap_or(0.0) as f32;
-    (b, (t != 0.0).then_some((b[0] + b[2] / 2.0, b[1] + b[3] / 2.0, t)))
+    (b, (t != 0.0).then_some(Turn::By(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0, t)))
 }
 /// the widget on the bench brought up to date (Stage::layers); what changed of it, in its own pixels
 pub(super) fn layers(p: &mut Painter, keep: &mut Option<wcustom::Layers>, e: &Edit, ctx: &crate::widgets::Ctx, r: [f32; 4], z: f32, s: f32, tones: u64) -> Vec<[i32; 4]> {
@@ -61,7 +61,7 @@ pub(super) fn layers(p: &mut Painter, keep: &mut Option<wcustom::Layers>, e: &Ed
 
 /// one thing drawn over the widget: an outline, a line it's caught on, a handle, the size under it
 #[derive(Clone, Debug)]
-enum What { Ring([f32; 4], Option<(f32, f32, f32)>, Color, f32, bool), Box([f32; 4], f32, Color), Words(String, f32, f32) }
+enum What { Ring([f32; 4], Option<Turn>, Color, f32, bool), Box([f32; 4], f32, Color), Words(String, f32, f32) }
 pub(super) struct Mark { key: u64, what: What, pub at: Vec<[f32; 4]> }
 impl Mark {
     fn new(what: What) -> Mark {
@@ -105,7 +105,7 @@ pub(super) fn marks(e: &Edit, c: &Pal, r: [f32; 4], s: f32, zones: &mut Vec<Zone
     let Some(b) = &e.build else { return out };
     zones.push(Zone { r, turn: None, hit: Hit::Bench });
     // (upright ones on whole pixels: their sides are kept as pictures then)
-    let snap = |q: [f32; 4], turn: Option<(f32, f32, f32)>| if turn.is_some() { q } else { q.map(|v| (v * s).round() / s) };
+    let snap = |q: [f32; 4], turn: Option<Turn>| if turn.is_some() { q } else { q.map(|v| (v * s).round() / s) };
     let sized = matches!(e.drag, Some(Drag::PieceSize { .. }));
     // (where the widget ends, its card or not)
     out.push(Mark::new(What::Ring(snap(r, None), None, alpha(c.text, 0.22), 1.0, true)));

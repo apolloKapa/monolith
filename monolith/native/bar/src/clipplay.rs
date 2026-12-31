@@ -173,6 +173,7 @@ unsafe fn play(file: &Path) -> Result<(), String> {
     let mut out = std::io::stdout();
     let (mut size, mut place, mut again) = ((0usize, 0usize), 0usize, false);
     let (mut said, mut ready) = (String::new(), false);
+    let (mut jump, mut landing): (u64, Option<(f64, std::time::Instant)>) = (0, None);
     'run: loop {
         let mut p = libc::pollfd { fd: fds[0], events: libc::POLLIN, revents: 0 };
         libc::poll(&mut p, 1, 100);
@@ -195,7 +196,15 @@ unsafe fn play(file: &Path) -> Result<(), String> {
                 _ => {}
             }
         }
-        if let Some(t) = seek { cmd(&["seek", &t, "absolute+exact"]); }
+        // ("seek 12.5 7": the seventh jump asked for. Where it is isn't said again until it has got
+        // there: until then mpv still gives the old place, and the shell's next wheel notch went on
+        // from that (#128). Every "at" carries the number of the last jump taken up)
+        if let Some(t) = seek {
+            let (to, n) = t.split_once(' ').unwrap_or((&t, ""));
+            cmd(&["seek", to, "absolute+exact"]);
+            if let Ok(n) = n.parse::<u64>() { jump = n; }
+            landing = to.parse::<f64>().ok().map(|to| (to, std::time::Instant::now()));
+        }
         loop {
             let e = (mpv.wait_event)(h, 0.0);
             match (*e).event_id { 0 => break, 1 => break 'run, 8 => ready = true, 7 if !(*e).data.is_null() => { let why = *((*e).data as *const c_int); if why == 4 { println!("err it can't be played"); } } _ => {} }
@@ -219,8 +228,14 @@ unsafe fn play(file: &Path) -> Result<(), String> {
             if std::env::var_os("MONOLITH_CLIPPLAY_SAY").is_some() { let _ = writeln!(out, "by {} {}", if card.is_some() { "card" } else { "cpu" }, get("hwdec-current").unwrap_or_default()); }
         }
         if ready {
-            let t = format!("at {} {} {} {}", get("time-pos").unwrap_or_else(|| "0".into()), get("duration").unwrap_or_else(|| "0".into()), get("pause").as_deref().unwrap_or("yes"), get("eof-reached").as_deref().unwrap_or("no"));
-            if t != said { if writeln!(out, "{t}").is_err() { break; } said = t; }
+            let pos = get("time-pos").unwrap_or_else(|| "0".into());
+            if let Some((to, since)) = landing {
+                if landed(to, pos.parse().unwrap_or(f64::NAN), get("seeking").as_deref() == Some("yes"), since.elapsed().as_secs_f64()) { landing = None; }
+            }
+            if landing.is_none() {
+                let t = format!("at {pos} {} {} {} {jump}", get("duration").unwrap_or_else(|| "0".into()), get("pause").as_deref().unwrap_or("yes"), get("eof-reached").as_deref().unwrap_or("no"));
+                if t != said { if writeln!(out, "{t}").is_err() { break; } said = t; }
+            }
         }
         let _ = out.flush();
     }
@@ -232,12 +247,15 @@ unsafe fn play(file: &Path) -> Result<(), String> {
 // ── the shell's half ──
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Said { Pic(usize, usize, usize), At { t: f64, long: f64, paused: bool, ended: bool }, Err(String), Gone }
+pub enum Said { Pic(usize, usize, usize), At { t: f64, long: f64, paused: bool, ended: bool, /** the last jump it has taken up ("seek T N") */ n: u64 }, Err(String), Gone }
+/// has a jump got to where it was sent? Not while mpv says it's still looking; then when the place
+/// is the jump's end or what has played since; and in any case after two seconds
+pub fn landed(to: f64, pos: f64, seeking: bool, waited: f64) -> bool { waited > 2.0 || (!seeking && pos - to >= -0.1 && pos - to <= waited + 0.5) }
 pub fn read(l: &str) -> Option<Said> {
     let w: Vec<&str> = l.split(' ').collect();
     match w[0] {
         "pic" => { let n = |i: usize| w.get(i).and_then(|t| t.parse::<usize>().ok()); let (p, a, b) = (n(1)?, n(2)?, n(3)?); (p < PLACES && a <= MOST.0 && b <= MOST.1).then_some(Said::Pic(p, a, b)) }
-        "at" => { let n = |i: usize| w.get(i).and_then(|t| t.parse::<f64>().ok()).filter(|x| x.is_finite()); Some(Said::At { t: n(1)?, long: n(2)?, paused: w.get(3) == Some(&"yes"), ended: w.get(4) == Some(&"yes") }) }
+        "at" => { let n = |i: usize| w.get(i).and_then(|t| t.parse::<f64>().ok()).filter(|x| x.is_finite()); Some(Said::At { t: n(1)?, long: n(2)?, paused: w.get(3) == Some(&"yes"), ended: w.get(4) == Some(&"yes"), n: w.get(5).and_then(|n| n.parse().ok()).unwrap_or(0) }) }
         "err" => Some(Said::Err(l[4.min(l.len())..].to_string())),
         _ => None,
     }
@@ -277,7 +295,15 @@ mod test {
     #[test]
     fn its_lines_are_read() {
         assert_eq!(read("pic 2 960 540"), Some(Said::Pic(2, 960, 540)));
-        assert_eq!(read("at 1.5 30.0 no no"), Some(Said::At { t: 1.5, long: 30.0, paused: false, ended: false }));
+        assert_eq!(read("at 1.5 30.0 no no"), Some(Said::At { t: 1.5, long: 30.0, paused: false, ended: false, n: 0 }));
+        assert_eq!(read("at 1.5 30.0 yes no 7"), Some(Said::At { t: 1.5, long: 30.0, paused: true, ended: false, n: 7 }));
+        // (a jump a second back from 20: the old place is not "there", the new one is; mpv still
+        // looking never is; a player that never says so is believed after two seconds)
+        assert!(!landed(19.0, 20.02, false, 0.01));
+        assert!(!landed(21.0, 20.02, false, 0.01));
+        assert!(landed(19.0, 19.0, false, 0.2) && landed(19.0, 19.4, false, 0.3));
+        assert!(!landed(19.0, 19.0, true, 0.2));
+        assert!(landed(19.0, 3.0, true, 2.1));
         // (nothing outside the memory there is)
         for bad in ["pic 3 10 10", "pic 0 99999 10", "pic", "at x 1", "at NaN 1 no no", "", "hello"] { assert_eq!(read(bad), None, "{bad}"); }
         assert_eq!(read("err it can't"), Some(Said::Err("it can't".into())));

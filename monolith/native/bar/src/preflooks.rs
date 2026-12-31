@@ -636,7 +636,7 @@ fn cards_put(p: &mut Painter, pm: &mut PixmapMut, wl: f32, hl: f32, s: f32, st: 
                     let bits = |c: Color| [c.red().to_bits(), c.green().to_bits(), c.blue().to_bits(), c.alpha().to_bits()];
                     let key = ("cards tab", [x.to_bits(), ty.to_bits(), tw1.to_bits(), th.to_bits(), r.to_bits(), s.to_bits()], bits(edge), bits(fill));
                     let area = ((x * s).floor() as i32 - 1, (ty * s).floor() as i32 - 1, ((x + tw1) * s).ceil() as i32 + 1, ((ty + th) * s).ceil() as i32 + 1);
-                    crate::kept::over(pm, key, area, |pm| {
+                    crate::kept::over_page(pm, key, area, |pm| {
                         lid(pm, x, y - up, tw1, SHEET - y + up + 4.0, r, edge, s);
                         lid(pm, x, y - up + 1.0, tw1, SHEET - y + up + 3.0, r, fill, s);
                     });

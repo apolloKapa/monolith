@@ -1161,7 +1161,8 @@ fn moving_text(p: &mut Painter, pm: &mut PixmapMut, text: &str, (x, y): (f32, f3
 #[allow(clippy::too_many_arguments)]
 fn lyric_pop(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, l: &crate::lyrics::Lyrics, cur: Option<usize>, mode: &str, align: &str) {
     let k = (((w / s / 320.0) * (h / s / 100.0)).sqrt().max(0.3)).powf(0.38);
-    let size = (h / s * 0.3).min(17.0 * k).max(11.0);
+    let tr = crate::lyrtrans::under(n.o, l);
+    let size = (h / s * if tr.is_some() { 0.24 } else { 0.3 }).min(17.0 * k).max(11.0);
     let side = (w / s * 0.05).max(12.0);
     let (lw, lh) = (w / s, h / s);
     let ink = opt_col(p, n.o, "lyricsSungColor", p.colors.accent);
@@ -1184,10 +1185,16 @@ fn lyric_pop(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     let row_h = size * 1.3 * s;
     // a line's rows, its block's height
     let rows_of = |p: &mut Painter, text: &str| wrap_words(p, text, px, room, 3);
+    // the translation: smaller, right under the line; both together in the middle (its room kept while it's on its way)
+    let tpx = (size * 0.72).max(10.0) * s;
+    let t_h = tpx * 1.3;
+    let t_rows = |p: &mut Painter, i: Option<usize>| tr.and_then(|set| crate::lyrtrans::line(set, l, i?)).map(|x| wrap_words(p, x, tpx, room, 5)).unwrap_or_default();
+    let tr_rows = t_rows(p, cur);
+    let lift = if tr.is_some() { tr_rows.len().max(1) as f32 * t_h + size * 0.15 * s } else { 0.0 };
     // draw a block of rows at scale `sc`, moved (dx, dy), at `op`
     let draw_block = |p: &mut Painter, pm: &mut PixmapMut, rows: &[String], sc: f32, dx: f32, dy: f32, op: f32| {
         if op <= 0.003 { return; }
-        let mut y = (lh * s - rows.len() as f32 * row_h) / 2.0;
+        let mut y = (lh * s - lift - rows.len() as f32 * row_h) / 2.0;
         let (a, d) = p.metrics(px, 3);
         let mid = match align { "center" => lw * s / 2.0, "right" => lw * s - side * s, _ => side * s };
         for r in rows {
@@ -1212,6 +1219,20 @@ fn lyric_pop(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
         }
     }
     let text = text_of(cur);
+    if !tr_rows.is_empty() {
+        let op = out_cubic(t(ms(260.0)));
+        if since < ms(260.0) { moving = true; }
+        let above = rows_of(p, &text).len().max(1) as f32 * row_h;
+        let mut y = (lh * s - lift - above) / 2.0 + above + size * 0.15 * s;
+        let (a, d) = p.metrics(tpx, 5);
+        let col = alpha(opt_col(p, n.o, "lyricsColor", c(255, 255, 255, 255)), 0.85 * op);
+        for r in &tr_rows {
+            let tw = p.width_k(r, tpx, 5);
+            let x = match align { "center" => (lw * s - tw) / 2.0, "right" => lw * s - side * s - tw, _ => side * s };
+            p.text_shadow(pm, r, x, y + (t_h - (a - d)) / 2.0 + a, tpx, col, 5, 0.55 * op, 1.5 * s, 2.0 * s);
+            y += t_h;
+        }
+    }
     if text.is_empty() { crate::faces::LYRIC_MOVING.store(moving, std::sync::atomic::Ordering::Relaxed); return; }
     if mode == "typewriter" {
         // (typed out: each word's letters in from the moment it's sung, as fast as someone types
@@ -1225,7 +1246,7 @@ fn lyric_pop(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
         if shown < total { moving = true; }
         let rows = rows_of(p, &text);
         let (a, d) = p.metrics(px, 3);
-        let top = (lh * s - rows.len() as f32 * row_h) / 2.0;
+        let top = (lh * s - lift - rows.len() as f32 * row_h) / 2.0;
         let mut left = shown;
         for (r, row) in rows.iter().enumerate() {
             let n_ch = row.chars().count();
@@ -1265,7 +1286,7 @@ fn lyric_pop(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
             x += ww + if wd.space { space } else { 0.0 };
         }
         let (a, d) = p.metrics(px, 3);
-        let top = (lh * s - rows.len() as f32 * row_h) / 2.0;
+        let top = (lh * s - lift - rows.len() as f32 * row_h) / 2.0;
         for (r, row) in rows.iter().enumerate() {
             let used: f32 = row.iter().enumerate().map(|(j, (k, ww))| ww + if j + 1 < row.len() && words[*k].space { space } else { 0.0 }).sum();
             let mut x = match align { "center" => (lw * s - used) / 2.0, "right" => lw * s - side * s - used, _ => side * s };
@@ -1315,7 +1336,10 @@ pub(crate) fn typed_letters(words: &[crate::lyrics::Word], at: f32, total: usize
 #[allow(clippy::too_many_arguments)]
 pub fn lyric_karaoke(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, l: &crate::lyrics::Lyrics, cur: Option<usize>, align: &str) {
     let k = (((w / s / 320.0) * (h / s / 120.0)).sqrt().max(0.3)).powf(0.38);
-    let px = (h / s * 0.2).min(18.0 * k).max(11.0) * s;
+    let tr = crate::lyrtrans::under(n.o, l);
+    let px = (h / s * if tr.is_some() { 0.155 } else { 0.2 }).min(18.0 * k).max(11.0) * s;
+    let tpx = (px * 0.7).max(10.0 * s);
+    let t_h = tpx * 1.3;
     let side = (w * 0.05).max(12.0 * s);
     let room = w - 2.0 * side;
     let at = n.media.pos as f32 - opt_num(n.o, "lyricsOffset", 0.0) as f32;
@@ -1347,8 +1371,11 @@ pub fn lyric_karaoke(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32
     let blocks: Vec<(usize, Vec<Vec<(usize, f32, f32)>>)> = [top_i, bottom_i].into_iter().map(|idx| (idx, if idx < l.lines.len() { block(p, idx) } else { Vec::new() })).collect();
     let total_rows: usize = blocks.iter().map(|b| b.1.len().max(1)).sum();
     let gap = row_h * 0.35;
-    let mut y = (h - (total_rows as f32 * row_h + gap)) / 2.0;
-    for (idx, rows) in &blocks {
+    // (each line's translation under it: a row kept for it while it's on its way)
+    let under: Vec<Vec<String>> = blocks.iter().map(|b| tr.and_then(|set| crate::lyrtrans::line(set, l, b.0)).map(|x| wrap_words(p, x, tpx, room, 5)).unwrap_or_default()).collect();
+    let t_all: f32 = if tr.is_some() { under.iter().map(|u| u.len().max(1) as f32 * t_h).sum() } else { 0.0 };
+    let mut y = (h - (total_rows as f32 * row_h + gap + t_all)) / 2.0;
+    for ((idx, rows), tr_rows) in blocks.iter().zip(&under) {
         let words = if *idx < l.lines.len() { crate::lyrics::words_of(l, *idx) } else { Vec::new() };
         let singing = started && *idx == i;
         let sung_line = started && *idx < i;
@@ -1368,6 +1395,16 @@ pub fn lyric_karaoke(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32
             y += row_h;
         }
         if rows.is_empty() { y += row_h; }
+        if tr.is_some() {
+            let (a, d) = p.metrics(tpx, 5);
+            let col = alpha(white, if singing || !started { 0.85 } else { 0.5 });
+            for (j, r) in tr_rows.iter().enumerate() {
+                let tw = p.width_k(r, tpx, 5);
+                let x = match align { "center" => (w - tw) / 2.0, "right" => w - side - tw, _ => side };
+                p.text_shadow(pm, r, x, y + j as f32 * t_h + (t_h - (a - d)) / 2.0 + a, tpx, col, 5, 0.55, 1.5 * s, 2.0 * s);
+            }
+            y += tr_rows.len().max(1) as f32 * t_h;
+        }
         y += gap;
     }
     crate::faces::LYRIC_MOVING.store(moving, std::sync::atomic::Ordering::Relaxed);
@@ -1432,23 +1469,26 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
     // each line's wrapped rows and height (the ones the glide passes too)
     let lo = (pos.floor() as usize).min(cur_i).saturating_sub(lines + 1);
     let hi = ((pos.ceil() as usize).max(cur_i) + lines + 2).min(l.lines.len());
-    let rows: Vec<(usize, Vec<String>, f32)> = (lo..hi).map(|i| {
+    let tr = crate::lyrtrans::under(n.o, l);
+    let t_h = size * 0.72 * 1.32;
+    let rows: Vec<(usize, Vec<String>, f32, Vec<String>)> = (lo..hi).map(|i| {
         // (a gap between lines: a note, drawn from the icon font below)
         let t = if l.lines[i].1.is_empty() { "\u{0}".to_string() } else { l.lines[i].1.clone() };
         let r = wrap_words(p, &t, size * s, room * s, 3);
-        let hgt = (r.len() as f32 * size * 1.32).max(line_h);
-        (i, r, hgt)
+        let under = tr.and_then(|set| crate::lyrtrans::line(set, l, i)).map(|x| wrap_words(p, x, size * 0.72 * s, room * s, 5)).unwrap_or_default();
+        let hgt = (r.len() as f32 * size * 1.32 + under.len() as f32 * t_h).max(line_h);
+        (i, r, hgt, under)
     }).collect();
     // (the line playing centred at 44 % of the height)
     let mut y_of = std::collections::HashMap::new();
     let mut y = 0.0;
-    for (i, _, hgt) in &rows { y_of.insert(*i, (y, *hgt)); y += hgt + gap; }
+    for (i, _, hgt, _) in &rows { y_of.insert(*i, (y, *hgt)); y += hgt + gap; }
     // (the middle between the two lines the glide is between)
     let centre = |i: usize| y_of.get(&i).map(|(y, hh)| y + hh / 2.0);
     let (f0, fr) = (pos.floor() as usize, pos.fract());
     let mid = match (centre(f0), centre(f0 + 1)) { (Some(a), Some(b)) => a + (b - a) * fr, (Some(a), None) => a, _ => centre(cur_i).unwrap_or(line_h / 2.0) };
     let shift = lh * 0.44 - mid;
-    for (i, r, hgt) in &rows {
+    for (i, r, hgt, under) in &rows {
         // (how far from the middle, in lines: size, brightness and colour follow it as it glides)
         let d = (*i as f32 - pos).abs();
         let fade = if cur.is_some() { (lines as f32 + 1.0 - d).clamp(0.0, 1.0) } else { 1.0 };
@@ -1461,7 +1501,7 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
         let op = fade * if d <= 1.0 { 1.0 - 0.3 * d } else { (0.7 - 0.315 * (d - 1.0)).max(0.385) };
         let px = size * sc;
         let row_h = size * 1.32;
-        let block = r.len() as f32 * row_h * sc;
+        let block = (r.len() as f32 * row_h + under.len() as f32 * t_h) * sc;
         let mut ry = top + (hgt - block) / 2.0;
         for line in r {
             if line == "\u{0}" {
@@ -1478,6 +1518,15 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
             let col = alpha(mix_col(white, sung, on_k), op);
             p.text_shadow(pm, line, x * s, ry * s + a, px * s, col, 3, 0.55 * op, 1.5 * s, 2.0 * s);
             ry += row_h * sc;
+        }
+        // (its translation, smaller, moving with it)
+        for line in under {
+            let tpx = px * 0.72;
+            let tw = p.width_k(line, tpx * s, 5) / s;
+            let x = match align { "center" => (lw - tw) / 2.0, "right" => lw - side - tw, _ => side };
+            let (a, _) = p.metrics(tpx * s, 5);
+            p.text_shadow(pm, line, x * s, ry * s + a, tpx * s, alpha(white, 0.8 * op), 5, 0.55 * op, 1.5 * s, 2.0 * s);
+            ry += t_h * sc;
         }
     }
     out

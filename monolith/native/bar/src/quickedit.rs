@@ -326,6 +326,7 @@ impl Sketch {
         if let Some(i) = self.thing_at(px, py).filter(|i| self.lines[*i].t == "text") {
             let n = self.lines[i].text.chars().count();
             self.sel.clear();
+            crate::typed::unselect();
             self.typing = Some((i, n, self.lines.clone()));
             return;
         }
@@ -338,6 +339,7 @@ impl Sketch {
         let s = self.tsize / self.z;
         self.sel.clear();
         self.lines.push(Line { t: "text".into(), c: self.colour(), s, pts: vec![w.0, w.1 - s * LEAD / 2.0, s * 0.3, s * LEAD], fill: if self.fill > 0 { 2 } else { 0 }, ..Default::default() });
+        crate::typed::unselect();
         self.typing = Some((self.lines.len() - 1, 0, before));
     }
     /// which text is being written: its place, and where it begins
@@ -359,9 +361,78 @@ impl Sketch {
     pub fn write(&mut self, t: &str) {
         let Some((i, at, _)) = &mut self.typing else { return };
         let Some(l) = self.lines.get_mut(*i) else { return };
+        // (in place of what's selected)
+        if let Some((a, b)) = crate::typed::selection(&l.text) { let (x, y) = (byte(&l.text, a), byte(&l.text, b)); l.text.replace_range(x..y, ""); *at = a; }
         let t: String = t.chars().filter(|c| *c == '\n' || !c.is_control()).take(4000usize.saturating_sub(l.text.chars().count())).collect();
         l.text.insert_str(byte(&l.text, *at), &t);
         *at += t.chars().count();
+        crate::typed::put(&l.text, *at, *at);
+    }
+    /// a key while writing, as in any field: Ctrl+A, copy and cut, a word at a time, Shift
+    /// selecting; up and down, and Home and End go by its lines
+    pub fn write_edit(&mut self, sym: crate::Keysym, utf8: Option<&str>, ctrl: bool, shift: bool) {
+        use crate::Keysym as K;
+        let line = match sym { K::Up | K::KP_Up => Some(WKey::Up), K::Down | K::KP_Down => Some(WKey::Down), K::Home | K::KP_Home if !ctrl => Some(WKey::Home), K::End | K::KP_End if !ctrl => Some(WKey::End), _ => None };
+        let Some(text) = self.typing.as_ref().and_then(|t| self.lines.get(t.0)).map(|l| l.text.clone()) else { return };
+        let (at, other) = crate::typed::stamp(&text);
+        if let Some(t) = &mut self.typing { t.1 = at; }
+        if let Some(k) = line {
+            self.write_key(k);
+            let at = self.typing.as_ref().map_or(at, |t| t.1);
+            crate::typed::put(&text, at, if shift { other } else { at });
+            return;
+        }
+        let Some((i, at, _)) = &mut self.typing else { return };
+        let Some(l) = self.lines.get_mut(*i) else { return };
+        crate::typed::edit(&mut l.text, sym, utf8, ctrl, shift, None, 4000);
+        *at = crate::typed::caret(&l.text);
+    }
+    /// where the letters of the text being written end, line by line (in the drawing's units, from its left)
+    pub fn letter_ends(&self, p: &mut Painter) -> Vec<Vec<f32>> {
+        let Some(l) = self.typing.as_ref().and_then(|t| self.lines.get(t.0)) else { return Vec::new() };
+        l.text.split('\n').map(|r| { let mut q = String::new(); r.chars().map(|c| { q.push(c); p.width_k(&q, 40.0, 5) / 40.0 * l.s }).collect() }).collect()
+    }
+    /// the letter of the text being written at the pad's point (`rows`: letter_ends); `inside`: only
+    /// when that's on the text
+    pub fn letter_at(&self, rows: &[Vec<f32>], px: f32, py: f32, inside: bool) -> Option<usize> {
+        let l = self.lines.get(self.typing.as_ref()?.0)?;
+        let w = self.world(px, py);
+        let (x, y) = (w.0 - l.pts[0], (w.1 - l.pts[1]) / (l.s * LEAD));
+        let wide = rows.iter().filter_map(|r| r.last()).fold(0.0f32, |a, b| a.max(*b));
+        if rows.is_empty() || inside && (x < -l.s * 0.3 || x > wide + l.s * 0.5 || y < 0.0 || y > rows.len() as f32) { return None; }
+        let r = (y.floor().max(0.0) as usize).min(rows.len() - 1);
+        let before: usize = rows[..r].iter().map(|q| q.len() + 1).sum();
+        let mut a = 0.0;
+        for (i, e) in rows[r].iter().enumerate() { if x < (a + e) / 2.0 { return Some(before + i); } a = *e; }
+        Some(before + rows[r].len())
+    }
+    /// the caret put at a letter; with `on` what's from where it was to there is selected
+    pub fn caret_to(&mut self, n: usize, on: bool) {
+        let Some((i, at, _)) = &mut self.typing else { return };
+        let Some(l) = self.lines.get(*i) else { return };
+        let a = if on { crate::typed::anchor(&l.text) } else { n };
+        *at = n;
+        crate::typed::put(&l.text, n, a);
+    }
+    /// the text being written
+    pub fn written(&self) -> Option<&str> { self.lines.get(self.typing.as_ref()?.0).map(|l| l.text.as_str()) }
+    /// what's selected in the text being written, a box a line (on the pad: x, y, w, h)
+    pub fn marked(&self, p: &mut Painter) -> Vec<[f32; 4]> {
+        let Some(l) = self.typing.as_ref().and_then(|t| self.lines.get(t.0)) else { return Vec::new() };
+        let Some((a, b)) = crate::typed::selection(&l.text) else { return Vec::new() };
+        let (mut at, mut out) = (0, Vec::new());
+        for (r, ends) in self.letter_ends(p).iter().enumerate() {
+            let n = ends.len();
+            let (f, t) = (a.max(at), b.min(at + n));
+            if f <= t && a <= at + n && b > at {
+                let e = |i: usize| if i == at { 0.0 } else { ends[i - at - 1] };
+                // (a line's end selected with it: a bit more)
+                let (x0, x1) = (e(f), e(t) + if b > at + n { l.s * 0.25 } else { 0.0 });
+                if x1 > x0 { out.push([(l.pts[0] + x0 - self.ox) * self.z, (l.pts[1] + r as f32 * l.s * LEAD - self.oy) * self.z, (x1 - x0) * self.z, l.s * LEAD * self.z]); }
+            }
+            at += n + 1;
+        }
+        out
     }
     /// the line or shape being drawn made straight (Shift held)
     pub fn straighten(&mut self) {
@@ -495,6 +566,39 @@ mod tests {
         assert_eq!(s.lines[2].c, "#00ff00");
         assert!(s.delete_sel());
         assert_eq!(s.lines.len(), 2);
+    }
+
+    /// a text of two lines: selected, typed over, a word at a time, pressed where a letter is
+    #[test]
+    fn a_text_is_gone_through_as_a_field_is() {
+        use crate::Keysym as K;
+        let mut p = Painter::new();
+        let mut s = sk();
+        s.write_at(40.0, 40.0);
+        s.write("one two\nthree");
+        s.write_edit(K::BackSpace, None, true, false);
+        assert_eq!(s.written(), Some("one two\n"));
+        s.write("three");
+        // (up with Shift: from the end of the second line to under it in the first)
+        s.write_edit(K::Up, None, false, true);
+        assert_eq!(crate::typed::selection(s.written().unwrap()), Some((5, 13)));
+        assert_eq!(s.marked(&mut p).len(), 2);
+        s.write_edit(K::NoSymbol, Some("w"), false, false);
+        assert_eq!(s.written(), Some("one tw"));
+        s.write_edit(K::a, None, true, false);
+        s.write("ab\ncd");
+        assert_eq!(s.written(), Some("ab\ncd"));
+        let rows = s.letter_ends(&mut p);
+        assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2]);
+        let (z, l) = (s.z, s.lines[0].clone());
+        let at = |x: f32, row: f32| ((l.pts[0] + x - s.ox) * z, (l.pts[1] + (row + 0.5) * l.s * LEAD - s.oy) * z);
+        let q = at(rows[1][0], 1.0);
+        assert_eq!(s.letter_at(&rows, q.0, q.1, true), Some(4));
+        let q = at(-l.s * 2.0, 0.0);
+        assert_eq!((s.letter_at(&rows, q.0, q.1, true), s.letter_at(&rows, q.0, q.1, false)), (None, Some(0)));
+        s.caret_to(1, false); s.caret_to(4, true);
+        s.write_edit(K::Delete, None, false, false);
+        assert_eq!(s.written(), Some("ad"));
     }
 
     /// texts: written, moved about in, kept as one step; an empty one leaves nothing behind

@@ -45,6 +45,11 @@ fn read_clip() -> Clip {
     match run(&["-n", "-t", "text"]).map(|o| String::from_utf8_lossy(&o).replace("\r\n", "\n").chars().take(4000).collect::<String>()).filter(|t| !t.trim().is_empty()) { Some(t) => Clip::Text(t), None => Clip::Nothing }
 }
 
+impl BoardWin {
+    /// it's over all of that screen, the bar too (on Glass you go on seeing what's under it)
+    pub fn covers(&self, out: &wl_output::WlOutput) -> bool { &self.out == out && self.configured && self.closing.is_none() && !self.b.glass() }
+}
+
 impl App {
     /// opened on the screen in use, or put away when it's open (`over`: over your apps this time,
     /// whatever the background is set to)
@@ -300,7 +305,7 @@ impl App {
             PointerEventKind::Leave { .. } => { if !w.b.leave() { return; } }
             PointerEventKind::Press { button, .. } if matches!(button, 0x110..=0x112) => {
                 let was = sk.clear_armed;
-                let act = w.b.press(&self.painter, sk, x, y, if button == 0x110 { 0 } else { 1 }, shift, screen);
+                let act = w.b.press(&mut self.painter, sk, x, y, if button == 0x110 { 0 } else { 1 }, shift, screen);
                 if sk.clear_armed.is_some() && sk.clear_armed != was { let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(2550)), |_, _, app: &mut App| { app.draw_board(); TimeoutAction::Drop }); }
                 self.board_do(act);
             }

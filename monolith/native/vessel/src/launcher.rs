@@ -27,6 +27,8 @@ struct Running {
     child: Child,
     /// (on a clock that only runs forward: setting the PC's clock mid-game added or took hours, #919)
     start: Instant,
+    /// how many of its seconds are in the library already (or on the list for it)
+    counted: f64,
     /// the entry and the settings as it was started: its prefix and its Proton/Wine stay these while it
     /// runs, whatever is edited meanwhile
     e: Entry,
@@ -70,6 +72,24 @@ pub struct Launcher {
     copying: Arc<Mutex<Vec<String>>>,
 }
 
+/// told to end (a log out, a shut down): the thread that looks at what runs sees to it
+static TOLD_TO_END: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_end(_: libc::c_int) {
+    TOLD_TO_END.store(true, Ordering::SeqCst);
+}
+
+/// a log out ends Vessel with a signal: what was played until then is counted first
+pub fn end_on_signals() {
+    for s in [libc::SIGTERM, libc::SIGHUP] {
+        unsafe { libc::signal(s, on_end as *const () as libc::sighandler_t) };
+    }
+}
+
+/// the time of a game that still runs goes into the library this often (seconds): a crash or a power cut
+/// takes no more than that
+const COUNT_EVERY: u64 = 300;
+
 impl Launcher {
     /// the launcher and where its events arrive
     pub fn new() -> (Launcher, Receiver<Event>) {
@@ -77,6 +97,13 @@ impl Launcher {
         let me = l.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(1));
+            if TOLD_TO_END.load(Ordering::SeqCst) {
+                if let Err(e) = me.save_running() {
+                    eprintln!("vessel: playtime wasn't saved: {e}");
+                }
+                crate::instance::close();
+                std::process::exit(0);
+            }
             me.poll();
         });
         (l, rx)
@@ -113,6 +140,11 @@ impl Launcher {
         self.state.lock().unwrap().starting.contains_key(eid)
     }
 
+    /// it was started less than `secs` ago
+    pub fn just_started(&self, eid: &str, secs: f64) -> bool {
+        self.state.lock().unwrap().running.get(eid).is_some_and(|r| r.start.elapsed().as_secs_f64() < secs)
+    }
+
     pub fn any_starting(&self) -> bool {
         !self.state.lock().unwrap().starting.is_empty()
     }
@@ -132,7 +164,7 @@ impl Launcher {
         {
             let mut st = self.state.lock().unwrap();
             let now = Instant::now();
-            st.running.insert(e.id.clone(), Running { child, start: now, e: run, s });
+            st.running.insert(e.id.clone(), Running { child, start: now, counted: 0.0, e: run, s });
             st.starting.insert(e.id.clone(), now);
         }
         self.send(Event::Changed);
@@ -170,12 +202,13 @@ impl Launcher {
                 if let Ok(Some(status)) = r.child.try_wait() {
                     use std::os::unix::process::ExitStatusExt;
                     let code = status.code().unwrap_or_else(|| -status.signal().unwrap_or(0));
-                    out.push((eid.clone(), code, r.start.elapsed().as_secs_f64()));
+                    let secs = r.start.elapsed().as_secs_f64();
+                    out.push((eid.clone(), code, secs, (secs - r.counted).max(0.0)));
                     // (a little before it was started, for a clock that isn't quite even with the drive's)
                     played.push((r.e.clone(), r.s.clone(), std::time::SystemTime::now() - r.start.elapsed() - Duration::from_secs(2)));
                 }
             }
-            for (eid, _, secs) in &out {
+            for (eid, _, _, secs) in &out {
                 st.running.remove(eid);
                 st.starting.remove(eid);
                 // (on the list in the same breath as off the running ones: Quit never sees neither, #921)
@@ -183,10 +216,18 @@ impl Launcher {
                 st.unsaved.push(Session { n: st.sessions, eid: eid.clone(), secs: *secs, ended: util::now_secs(), told: false });
             }
             st.polls += 1;
+            if st.polls % COUNT_EVERY == 0 {
+                for (eid, r) in st.running.iter_mut() {
+                    let all = r.start.elapsed().as_secs_f64();
+                    st.sessions += 1;
+                    st.unsaved.push(Session { n: st.sessions, eid: eid.clone(), secs: all - r.counted, ended: util::now_secs(), told: false });
+                    r.counted = all;
+                }
+            }
             (out, st.polls, st.unsaved.len(), played)
         };
         let mut changed = !ended.is_empty();
-        for (eid, code, secs) in ended {
+        for (eid, code, secs, _) in ended {
             self.send(Event::Finished(eid, code, secs));
         }
         for (e, s, since) in played {
@@ -210,7 +251,7 @@ impl Launcher {
             });
         }
         // (what couldn't be written is tried again every ten seconds)
-        if waiting > 0 && (changed || polls % 10 == 0) {
+        if waiting > 0 && (changed || polls % 10 == 0 || polls % COUNT_EVERY == 0) {
             let _ = self.save_sessions();
             changed |= self.state.lock().unwrap().unsaved.len() < waiting;
         }
@@ -311,9 +352,10 @@ impl Launcher {
             let st = &mut *st;
             for (eid, r) in st.running.iter_mut() {
                 st.sessions += 1;
-                st.unsaved.push(Session { n: st.sessions, eid: eid.clone(), secs: r.start.elapsed().as_secs_f64(), ended: util::now_secs(), told: false });
+                st.unsaved.push(Session { n: st.sessions, eid: eid.clone(), secs: r.start.elapsed().as_secs_f64() - r.counted, ended: util::now_secs(), told: false });
                 // (its time so far is on the list now: from here it counts anew)
                 r.start = Instant::now();
+                r.counted = 0.0;
             }
         }
         self.write_sessions()?;

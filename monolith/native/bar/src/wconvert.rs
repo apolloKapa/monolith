@@ -754,6 +754,16 @@ pub(crate) fn head_buttons(p: &mut Painter, pm: &mut PixmapMut, btns: &[(&str, u
     }
 }
 
+/// a widget's title, from `at` (left, middle) to the first of the buttons at its right: a long word
+/// (Japanese, German) in a narrow card gets smaller, and is cut only when that isn't enough
+pub(crate) fn head_title(p: &mut Painter, pm: &mut PixmapMut, t: &str, at: (f32, f32), s: f32, col: Color, btns: &Buttons) {
+    let end = btns.iter().map(|b| b.0).fold(f32::MAX, f32::min);
+    let room = ((end - at.0 - 2.0) * s).max(0.0);
+    let px = (15.0 * s * (room / p.width_k(t, 15.0 * s, 3).max(1.0)).min(1.0)).max(12.0 * s);
+    let t = p.fit(t, px, 3, room);
+    p.text_k(pm, &t, at.0 * s, at.1 * s, px, col, 3);
+}
+
 /// the widget (`w` × `h` px, `s` px to the logical px); its buttons' boxes (logical)
 pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, widget: &str) -> Buttons {
     plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
@@ -774,8 +784,8 @@ pub fn inside(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
     // the title, and paste, the folder, clear at its right
     let mid = 27.0;
     icon(p, pm, "swap_horiz", (pad + 9.0) * s, mid * s, 20.0 * s, accent, true);
-    p.text_k(pm, "Convert", (pad + 26.0) * s, mid * s, 15.0 * s, text, 3);
     head_buttons(p, pm, &[("content_paste", PASTE), ("folder_open", FOLDER)], &jobs, (lw - pad, mid), s, n, &mut out);
+    head_title(p, pm, "Convert", (pad + 26.0, mid), s, text, &out);
 
     // pictures, sound or video; under it that group's formats
     let (ty, th) = (48.0, 26.0);

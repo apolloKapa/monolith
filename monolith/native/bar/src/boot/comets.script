@@ -1,0 +1,35 @@
+Window.SetBackgroundTopColor(0.027, 0.039, 0.11); Window.SetBackgroundBottomColor(0.027, 0.027, 0.059);
+fun Setup() {
+  global.X = CX - LW / 2; global.Y = 662 * U - LH;
+  S.night = Wide("night", 0); S.night.SetY(OY); S.night.SetOpacity(1);
+  Bands("dawn", 8, 1);
+  S.hill = Wide("hill", 6); S.hill.SetY(OY + 640 * U * K); S.hill.SetOpacity(1);
+  for (i = 0; i < 12; i++) { S.star[i] = New("star", 1.5); Put(S.star[i], Rnd(i + 61) * ART_W, Rnd(i + 97) * 420 * U); }
+  for (i = 0; i < 9; i++) { S.c[i] = New("comet", 2); S.long[i] = 1.5 + Rnd(i) * 1.7; S.off[i] = Rnd(i + 40) * S.long[i]; }
+  S.halo = New("halo", 3); Put(S.halo, X - PAD, Y - PAD);
+  S.dark = New("dark", 4); S.warm = New("warm", 4.1); S.logo = New("logo", 4.2);
+  Put(S.dark, X, Y); Put(S.warm, X, Y); Put(S.logo, X, Y); Fade(S.dark, 1);
+}
+fun Draw() {
+  q = Io(P);
+  Rise("dawn", 8, Io(P * 1.5));
+  for (i = 0; i < 12; i++) Fade(S.star[i], (0.5 + 0.5 * Math.Sin(T * (1 + Rnd(i) * 2) + i * 2)) * (1 - 0.6 * q));
+  for (i = 0; i < 9; i++) {
+    s = S.c[i];
+    c = T + S.off[i];
+    if (OFF) c = 40 - T + S.off[i];
+    run = Math.Int(c / S.long[i]);
+    f = (c - run * S.long[i]) / 0.95;
+    if (f > 1 || i > 3 + P * 6) s.SetOpacity(0);
+    else {
+      x = CX - 300 * U + (Rnd(i + run * 7) * 1500) * U - f * 1250 * U;
+      y = (Rnd(i + run * 13) * 260 - 60 + f * 560) * U;
+      Put(s, x - 6 * U, y - 194 * U);
+      s.SetOpacity(Math.Sin(f * Math.Pi) * Cl((650 * U - y) / (70 * U)));
+    }
+  }
+  # (what another one covers for good needn't be there)
+  Fade(S.warm, q * (E < 0.9)); Fade(S.dark, q < 1);
+  Fade(S.logo, Io(E * 1.2));
+  Fade(S.halo, 0.25 + 0.45 * q + 0.10 * Math.Sin(T * 2) * E);
+}

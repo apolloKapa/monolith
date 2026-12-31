@@ -3,6 +3,115 @@
 What changed in the newest versions of Monolith, newest first: the latest and the 4 before it
 (older ones aren't kept). The shell shows this in Settings → Updates & about.
 
+## 8.3.0 (31 December 2026)
+### Boot animation
+- **Your computer starts with an animation of its own.** Settings → Lock & login → Boot animation has eight to choose from: Rise, Stack, Still water, Gates, Prism, Comets and Console take any logo, and **The logo's own** plays an animation made for the one you pick, 31 of them: Gentoo's is compiled out of flying source code, Fedora's is drawn by a point of light, Linux's Tux slides in on his belly, and modOS's is built from its blocks. They show while the computer starts and shuts down, and when it asks for your disk's password. Each plays right there in Settings before you decide.
+- **With the logo you like**: your own system's, one of the window managers', Bedrock's or Monolith's, 31 in all.
+- **Put in place when you say so.** They're shown by Plymouth. The button there (or `monolith boot-animation`) says what it will do and asks first, then for your password; Take it out (`monolith boot-animation off`) brings back what was there before. It works on Arch, Debian, Ubuntu, Fedora, openSUSE, Gentoo and Void systems and their relatives; on NixOS it's set in your own configuration.
+- **Plymouth on or off with a switch**, at the top of that page (or `monolith boot-animation disable` / `enable`). Off: this computer starts and shuts down with plain text, nothing is uninstalled, and your animation stays ready for when you turn it on again. If the boot menu can't be changed, or has to be signed and wasn't, it's put back as it was.
+- **Several screens:** Plymouth shows one picture on every screen, each screen its middle. The logo is whole on all of them, and Console, which reads from side to side, is made for the smallest one.
+- **Whole and fluid.** Each plays in its own time, about three seconds, and then rests, so a computer that's up in a few seconds still shows all of it. Plymouth draws without the graphics card, once for every screen: they're made to be light to draw, and a slower computer shows fewer pictures, never a slower film.
+- **Limine and rEFInd.** The boot animation and its switch work with GRUB and systemd-boot, and where Limine starts the computer: on CachyOS, Omarchy and Arch with `limine-entry-tool` the word goes into its settings (`/etc/default/limine` or its drop-ins) and the menu is written again by its own command, so nothing is written over later; a `limine.conf` you keep by hand is changed in place, for this system's entries only (not a fallback one, not another system's). rEFInd's `refind_linux.conf` too. Which menu it is, is told from the entry the firmware started and from the options this start used.
+- **All of it or nothing.** Copies of everything that's about to change (the start-up images, the boot menu, their signatures, your settings) are made first, and anything that fails, or Ctrl+C half way, puts them all back: this computer starts as before.
+- **The start-up image is made by the tool that made yours.** With two of them installed (mkinitcpio and dracut, or booster, genkernel, ugrd) Monolith looks into the one you run now, and leaves it alone when it can't tell.
+- **It says no when it would stop your computer from starting:** Secure Boot with one-file images nothing signs, a checksum of the image in a Limine menu kept by hand, too little room on any of the places the images are in.
+- **Taking it out takes out what was put in**, the word "splash" and mkinitcpio's hook too, when they weren't there before. A computer that started with plain text does so again.
+- **More set-ups understood:** kernel options over several lines or with quotes in them are left whole, mkinitcpio's hooks over several lines and presets with a file of their own get theirs, systemd-boot beside an old GRUB file is seen for what it is, and settings files that are links stay links.
+### Widgets
+- **Turn a widget in 3D.** Choose a widget in the editor and press the cube on its bar: each of its four corners can then be pulled where you want it, and a side moves both of its corners. Its settings have two sliders as well, turned to the side and leaned back or forward, and Make it flat again. It works for every widget, on the lock screen's too, and its buttons still work where you see them.
+- **Undo and redo in the widget editor** (the two arrows at the top, or Ctrl+Z and Ctrl+Shift+Z): moved, sized, turned, removed, a new look or setting, up to 100 steps back.
+- **Lyrics translated in every lyrics widget.** Translation under each line was only in the lyrics widget's Mask style and the player's menu. It's in the settings of every lyrics look now, with the language to translate to.
+### Wallpapers
+- **Wallpapers with your own system's logo.** Five of them, drawn on your computer in the logo's own colours: Glow, Horizon, Waves, Close up and Paper. The installer puts them in your wallpapers folder; Settings → Look → Wallpaper → Wallpapers with your system's logo makes them any time, and so does `monolith wallpaper logo`.
+### modOS
+- **modOS's logo for the start button and the power button**, and a modOS fastfetch (Settings → Apps → Terminal → Fastfetchlings).
+### Memory
+- **Bedrock shows about 40 MB less.** Starting up runs the graphics driver's code and its compiler's once, and all of it stayed counted as Bedrock's memory for as long as it ran: two thirds of what a task manager showed. Half a minute after the start, and whenever that has grown again, the program code that isn't running is let go of: in a test session 91 MB became 50. What's needed again comes back by itself, nothing is drawn differently, and no frame waits for it. From your next login.
+- **The shell does the same**, half a minute after it starts and after each look into a menu: about 8 MB less at rest.
+- **Settings' style and theme cards go ten seconds after you leave their page.** With a glossy style on the bar they stayed, 15 MB of them, until Settings was closed.
+- **The side panel's picture and the menus' light go with their glass**, 75 seconds after the last menu closed. They stayed for the rest of the session: 3 MB after one look.
+- **Little pictures of your wallpaper in Settings and the welcome tour are read a few at a time.** Asked for at many sizes at once, as while a window is resized, each was begun again and again, which could take gigabytes of memory for a moment.
+### Screenshots
+- **The card after a screenshot always goes.** It counted down and closed only as the screen answered each of its pictures: when one answer went missing it stood there for good, and its × did nothing.
+### Bar and Frame
+- **The bar's shadow goes with it.** Hiding the bar with its key (Super+A) left its shadow standing at the edge of the screen, with a hole in the shape of the bar. It slides out and back with the bar now, in every bar style, mini bars too.
+- **The Frame stays whole while the bar hides and comes back.** Its sides were cut for a moment at the bar's end of the screen each time, and with quick presses a thin line could open between them and the bar. They meet to the pixel all the way now.
+- **Windows make room for the Frame's bar as it comes in**, not once it's there: a window stayed where it was until the end, and showed through a see-through bar sliding over it (not on mango).
+- **A window going fullscreen keeps its round corners until it reaches the edges** (Bedrock). They were square from the start and stuck out over the Frame's round ones on the way.
+- **Mini bars: how far from the edge.** Each mini bar has two sliders in Settings → Bar → Mini bars: its distance from the top (or the bottom) and from the side. Picking another place for it puts it back where it sits there by itself.
+- **A mini bar's shadow goes with it** when it slides out of the way or back, instead of waiting where it was.
+- **The bar keeps its look while you change its height.** Moving the slider stretched a picture of it: the ears of the Island look were cut off and its words showed twice. It's drawn at every size on the way now, and in the Frame look the sides stay joined to it.
+### Menus
+- **Right-click menus grow out of the pointer.** The desktop's menu, an app's menu in the bar or the dock, a window's and the power button's open out of the place you clicked and go back into it. They used to drop 40 px into place, and the top of the menu was cut off while it came and went.
+- **Dynamic opens the right menus from the right place.** With How menus open on Dynamic, the control center always grew out of the first icon that opens it, not the one you clicked, and by a key it didn't at all. The launcher, the notifications, the network, the sound, the system monitor and the player never did. They all come out of their module on the bar now, and go back into it. Under Liquid Glass on Bedrock they bring their glass along: it only appeared once they had arrived.
+- **Settings unfold.** Switching something on that has settings of its own (Lava lamp, a glow, a sound…) opened its card in one jump, and pushed what's under it away. Now the new rows unfold and the rest moves along, and they fold up again when it's off. A page whose cards change is drawn once for each picture, not two to four times.
+- **Round corners that suit what they're on.** With Roundness turned up, the control center's cards, Settings' pieces, the calendar and the widget editor's cards turned into blobs: titles, "Paused", the lyrics' line and names stood outside them, and an arc ran across the song's cover. How round a card gets now follows its size, and its words keep clear of the curve. At the usual Roundness nothing changes.
+- **Every text box works as you'd expect.** Ctrl+Backspace and Ctrl+Delete take a word, Ctrl+A selects all, Shift with the arrows selects, Ctrl+C, X and V copy, cut and paste, and the mouse places the caret, drags over a part, takes a word with a double press and all with a third. It was missing in the control center's search, the desktop map, the calculator and converter, the clips, the widget editor, the whiteboard, notes on a screenshot, icon names and more. A text longer than its box can be gone through to its start, and pressing a box in Settings again no longer throws away what you had typed. (A password is never copied.)
+- **No hard strip of shadow beside a piece of Settings** that scrolls away under the top: its shadow follows the round corners it has there.
+- **The converter lights the right units.** From and To showed the same one, whichever was picked last.
+### Notes
+- **Erase a note from the list.** Quick access → Notes has a bin at the end of each note. It asks first (Delete or Keep it), and then the note is gone for good, not kept anywhere.
+### Notifications
+- **On top, and clear of what's open.** Over the widget editor, the lock screen editor, Make a widget, the whiteboard, your desktop's map, the wallpaper picker and the welcome tour a notification hung in the air as if joined to the bar, over their buttons or under them. It's a card of its own there now, beside the buttons, and joins the bar again after.
+- **A notification you drag shows what's behind it where it is.** With Liquid Glass it kept the piece of wallpaper from where you picked it up.
+- **Not over the notifications' list.** With the list open a new one goes straight into it: its popup lay on top of the very row.
+- **The list fits a short bar.** Under a bar that's about its size (up to 520 wide) the notifications' list is as wide as the bar and stands exactly under it, so the two are one column; under a shorter one still, it's centred on the bar. It was always 420 wide and centred under the bell, so it stood out past a short bar to one side. The other small menus (sound, song, system, network) stay inside the bar's ends too, or centred on a bar shorter than they are. A bar from side to side: all as before.
+### Strata
+- **Pictures in JPEG XL get their small picture and open in Quick look** (#131), and so do AVIF and HEIC ones Strata couldn't read by itself. It asks ffmpeg, `djxl`, `heif-convert` or ImageMagick, whichever your system has.
+- **An icon you pick for a folder is the one you see** (#123). An icon that only the set under your icon set has was passed over for your set's plain folder.
+- **Empty the trash**, a button at the bottom right while you're in the Trash and something is in it (#123). It asks first.
+- **The window opens at the size you left it** (#125), and the file chooser keeps a size of its own.
+- **How much is here, in the status bar** (#130): with nothing chosen it adds up the files on show. Settings → Status bar → The open folder's size counts everything in the folder instead, all the way down.
+- **Closing the window while something is copied asks first**: close when it's done, stop it and close, or stay. It used to end part way without a word.
+- **Safer copying and moving.** A big file is written under another name and gets its own only once it's whole, so one cut short is never taken for the real one. A file that ends early while it's read is noticed, and then nothing is deleted. Files moved to another drive are really on it before the originals go.
+- **A folder with a drive or a server connected inside it isn't deleted or moved**: what's on the drive would have gone with it. Strata says which one to disconnect first.
+- **Replacing keeps the old one in the trash, or tells you it can't.** Where the trash refused, the old file was deleted without a word. Only where a drive has no trash at all is it gone for good, and the question says so.
+- **Joining folders on one drive is instant**, whatever their size: files change place instead of being copied.
+- **The trash works inside linked folders, and files with names in old encodings can be converted.**
+- **Renaming many files stays quick** on slow drives and servers: the list isn't asked for again at every frame.
+### Bongo cat
+- **The real Bongo Cat, in four versions**: it **follows your mouse** with one paw and types with the other, sits at a **full keyboard**, at **4 keys** or at **7** (#132). For the bar, the dock and the mini bars: drag **Bongo cat** onto the bar in Settings → Bar → Layout & modules; which one it is stands under the bar's picture there. The bar's cat is told that a key was pressed, never which one.
+- **And over Keys on screen**: Settings → Gaming → Keys on screen → Bongo cat, then **Which cat**. It hits the very key you press. With 4 and 7 keys those are the ones you picked, from left to right. **Only the cat** leaves the keys under it out. The full keyboard and the one that follows the mouse show every key you press, so whoever sees your screen can read along: they're off until you pick them.
+- On Bedrock the whole keyboard is told after you log out and in once; till then the letters, the space bar, Enter, Backspace, Shift and Ctrl.
+- **Monolith's own cat** is one of the choices too, with six furs, a keyboard, drums or nothing in front of it, and naps when you're away.
+- The cat was drawn by StrayRogue and became Bongo Cat through DitzyFlama. The pictures come from [bongocat-osu](https://github.com/kuroni/bongocat-osu), [Bongo-Cat-Mver](https://github.com/MMmmmoko/Bongo-Cat-Mver) and [BongoCat](https://github.com/ayangweb/BongoCat); their licences are in `shell/assets/bongocat`.
+- **Light on the processor**: the cat's picture is put together once for each way it sits, not again for every step of the keys fading beside it.
+### From your reports
+- **The login screen works with Qt 6.10** (#126). It showed SDDM's own grey screen there: one name in it is a word that Qt version keeps for itself. Put the corrected one in place with `monolith login-theme`.
+- **Holidays in the control center's month** (#124). The Overview's calendar shows a ring round each holiday, in the holidays' colour, as the calendar's own menu does.
+- **Screenshots, recordings, clips and drawings go to your Pictures and Videos folders as your system names them** (#123). They went to folders named in English beside yours. What you already have stays where it is, and a folder you chose yourself is kept.
+- **The password prompt speaks your language** (#129): "…'s password" was always English, and the system's own sentence is now asked for in the language the shell speaks. A program that ships no translation of its sentence still shows it in English.
+- **Fluid shows the logo you picked** (#135). In Settings → Desktop → Bar → Start button logo, the picked logo was a hole you saw the wallpaper through. The other pages where you pick a picture had it too.
+- **Words never go blank when a style or font changes** (#135). With a font that lacks your language's letters (Fluid's lacks Cyrillic, say), every title was gone for a moment, a second or more on a slower computer.
+- **Strata stays your file picker on Umbriel** (#134). "Apps open and save files in Strata" (Strata's Settings → Files) was switched off by every update there, so attaching a file went back to the plain window without icons or thumbnails. If it is off for you now, switch it on once more. A desktop you set up later has it on too, if you had it on before.
+- **The wheel over a clip moves through it evenly** (#128). A notch started from where the player still said it was, the place before the last jump, so the head went back and forth and sometimes stayed.
+### Fixed
+- **A notification under a see-through bar has the bar's bright edge all the way round.** The edge stopped at both sides of it, so it looked cut into the bar.
+- **The shell no longer goes down with turned or sized widgets over a moving wallpaper.** One of the wallpaper's pixels was looked for just past its end.
+- **The wallpaper picker, clips, and the Wallpapers and Clips icons on the desktop look in your Pictures and Videos folders by the name your system gives them.** The installer put Monolith's wallpapers there while the picker looked in "Pictures", so on a computer in another language it could be empty.
+- **Mini bars you haven't made yet don't move things out of their way**, and pressing Make them twice makes them once.
+- **A translation of the words that arrives while a song is paused shows on the lock screen at once.**
+- **Download and Convert keep their title clear of the buttons** in a narrow card and in languages with long words.
+- **Settings speaks your language in more places**: 30 names and explanations of settings were always in English.
+
+### Installing, updating and removing
+- **An update from anywhere brings the shell back.** Run over ssh, in a text console or in a tmux from an earlier login, it stopped the shell and couldn't start it again. One stopped half way with Ctrl+C starts it again too.
+- **`monolith rollback` and the look for updates agree.** After going back, Settings said you were up to date; the newer version is offered again. Your settings from that version are kept, and rollback says where.
+- **An update that fails leaves the version kept for `monolith rollback` alone.**
+- **Removing Monolith leaves a desktop you can use.** On niri with Monolith's own config every key that opens something was gone; the ones for a terminal, the browser, files, a launcher and locking run the apps you have. A login screen on Wayland goes on working where there's no X server.
+- **Lines of your own in Monolith's login screen settings** (an automatic login, say) are kept in a copy when it's installed again, and the installer says where.
+- **Another setup's bar, wallpaper or notifications aren't carried into Monolith's niri config**, where they ran beside Monolith's.
+- **On Gentoo an overlay that didn't download is tried again** instead of being taken for there.
+### Vessel
+- **Deleting a prefix is refused when the folder holds anything that isn't Wine's or Proton's**, and Vessel says when the game itself is in there and goes too.
+- **A double click on Play starts the game**, and doesn't stop it again.
+- **Playtime is counted while you play**, every five minutes and when you log out. A crash or a power cut took all of it.
+- **What an installer put in isn't forgotten** when you quit before adding it: Vessel asks again, and says so with a notification while it's in the tray.
+- **Moving a game's folder into your games folder** takes the game that's in your library along.
+- **A full or read-only drive no longer keeps games from starting**, and a game whose prefix is on a drive that isn't connected says so instead of starting without its saves. It can be edited meanwhile.
+- **Saves aren't put back under a game that was started from the menu.**
+- **Files with names that can't be read are named**, instead of Vessel ending or doing nothing.
+
 ## 8.2.8 (30 December 2026)
 ### Control center
 - **Record starts on the whole screen, and remembers.** The Record tile (and `monolith record-menu`) asked for an area each time. It starts on the whole screen now: Enter records it. Pick Area instead and the next recording starts on an area, until you pick Screen again; the tile says which. Screenshots are as they were, and `monolith record region` is always an area.
@@ -311,34 +420,3 @@ What changed in the newest versions of Monolith, newest first: the latest and th
 - OnlyOffice as a floating window had a blue outline well outside what's seen of the app: it draws its own frame and shadow inside its window, and Umbriel's border went round all of it. It gets no border and no shadow from Umbriel (#106).
 ### About this computer
 - The card's big title is the system's name, with the computer's model under it (#107).
-
-## 8.2.1 (27 December 2026)
-### Dock
-- Magnify on hover can grow the neighbours too, the way a Mac's dock does: the app under the pointer is the biggest, the ones beside it a little less, and the dock makes room as the wave follows the pointer. Settings → Dock → Size and look → Magnify on hover, then What grows → Its neighbours too. Under it: How big it gets (110 to 250 %), How far it reaches (1 to 5 apps either side) and How fast it grows.
-- The big icons stand out of the dock, away from the screen's edge, on every edge and joined to the Frame style; an app's name shows clear of them. What's under the pointer stays under it, so a click lands on the app you see there.
-- "That app" is the magnify there was: nothing about it changed.
-### Settings
-- The carpet couldn't be found with the desktop's icons off: its switch only showed once Icons on the desktop was on. It always shows now (Settings → Desktop → Desktop mode → Carpet → Carpet on the desktop), turns the icons on with it, and goes off when they do.
-- Settings' groups have names in place of the lines between them, every box to type or pick in has the same thin outline, and sliders and switches are slimmer. In **Pages on top** a press on your picture brings the menu out of it in small: every part by its name, with the open one's pages.
-- Picking from pictures moves now: the ring glides from one to the next, and the one you press gives way a little and comes back. So it is for the lock and login screens, colour themes, styles, icons and cursors, Settings' own looks, the start button's logo and the power button.
-- Buttons in Settings that open a terminal now close Settings first: Extras' install and remove buttons, Other desktops, the Pokes sprite tool, snapshots, the clean-up steps, OpenRGB and the title bars' build. The terminal opened behind Settings, where nobody saw it ask.
-### Bedrock
-- Canvas layout: a dialog (Save changes?, a file picker) opens over the middle of the window it belongs to and stays in front of it. It was placed beside it like any new window, and the view glided over to it and left its window half out of sight.
-### Installer
-- In a narrow terminal the last buttons of a page ran off its edge, and in Greek the Exit button was out of sight even at 68 columns. Buttons that don't fit go on a second row.
-- Desktop page: Down went from the first row of cards straight to the buttons; the desktops under it were only reached with Right. The arrows follow the rows now (Right still goes through all of them).
-- Packages page: the explanation under the title ended mid-sentence at 80 columns (in Greek and Russian at 120 too). It takes the lines it needs.
-- The Packages and the Ready pages counted differently ("19 to install", then "17 to install").
-- In a terminal of 24 lines (the usual size) the desktops' cards showed one line of their text, cut mid-sentence. The card you are on now has its whole text under the buttons.
-- Language names were cut ("Portugu…", "Nederla…") with room to spare. The list takes fewer columns when a name wouldn't fit.
-- Everything about Bedrock, the Welcome page's first paragraph and other texts added since 8.0 showed in English in every language: 26 texts, translated into all 16 languages. The translation check now notices a text that isn't listed at all.
-### Login screen
-- Thrown back to the login screen on every desktop after removing another shell: its installer had pointed SDDM at its own program for starting sessions (Ryoku's does), and with the program gone no login could start. The installer and `monolith login-theme` turn such a setting off now, in whichever SDDM file it's in, with a copy of the file kept, so SDDM uses its own again.
-- The pointer always shows. On a login screen that runs on Wayland there was none at all unless the mouse happened to move while it started. On X11 it was the old 8 by 14 pixel arrow, easy to lose on a big screen, wherever the system has no pointer theme of its own.
-- It is your own pointer and size now. A login screen you already have gets this with the next update, or with `monolith login-theme`.
-- On Gentoo and Arch the login screen showed on every monitor when it runs on X11: the tool that puts it on one (xrandr) was never installed. New installs bring it.
-### Other shells
-- Ryoku's bar next to Monolith's: Monolith knows it now. Where Monolith is the shell, its bar is stopped at login and its service is kept out of those desktops by the installer and by updates, as for Noctalia or Waybar. Ryoku itself stays installed and still runs on the desktops Monolith isn't set up on.
-- A bar that runs as a service set to start again by itself came back two seconds after Monolith stopped it. Its service is stopped for that login now.
-- Ryoku on Hyprland came back after every update or reinstall of Monolith: the installer kept Ryoku's Hyprland config as "yours" with every start-up line and key of Ryoku's still on, so both ran, and `monolith hyprland off` put that config back whole. Ryoku's lines are another shell's now: its start-up commands are turned off (the one that starts its whole session first), its keys become Monolith's, and the installer's "Other shells" finds it and turns its bar's service off. Ryoku's packages and its own folders are left alone (with them gone its login service lays all its files down again). Undo gives Ryoku's config back as it was.
-- A shell's own shortcuts (`global, caelestia:launcher`, `hl.dsp.global("ryoku:launcher")`) are that shell's keys too: they stayed on as dead keys once the shell was off. They become Monolith's key for the same thing; a catch-all one is only turned off.

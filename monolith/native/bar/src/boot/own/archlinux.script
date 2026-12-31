@@ -1,0 +1,40 @@
+#: sky #060b12 #0a1826
+#: +glow 0 566 620 200 #1f9ce6 0.2
+#: <path d="M-720 0V900M-630 0V900M-540 0V900M-450 0V900M-360 0V900M-270 0V900M-180 0V900M-90 0V900M0 0V900M90 0V900M180 0V900M270 0V900M360 0V900M450 0V900M540 0V900M630 0V900M720 0V900M-3000 40H3000M-3000 130H3000M-3000 220H3000M-3000 310H3000M-3000 400H3000M-3000 490H3000M-3000 580H3000M-3000 670H3000M-3000 760H3000M-3000 850H3000" stroke="#1f9ce6" stroke-opacity=".06"/>
+#: pic plan 450 430 -9.6 432
+#: <g fill="none" stroke="#7cc8f7" stroke-width="1.6"><path d="M0-210L-220 212M0-210L220 212"/><circle cy="72" r="72"/></g>
+#: cut _s all 0,0.8835 0.47,0.8835 0.47,1.01 0,1.01
+#: cut _s all 0.474,0.8835 1,0.8835 1,1.01 0.474,1.01
+#: cut _s all 0,0.7835 0.47,0.7835 0.47,0.8765 0,0.8765
+#: cut _s all 0.474,0.7835 1,0.7835 1,0.8765 0.474,0.8765
+#: cut _s all 0,0.6835 0.47,0.6835 0.47,0.7765 0,0.7765
+#: cut _s all 0.474,0.6835 1,0.6835 1,0.7765 0.474,0.7765
+#: cut _s all 0,0.5635 0.47,0.5635 0.47,0.6765 0,0.6765
+#: cut _s all 0.474,0.5635 1,0.5635 1,0.6765 0.474,0.6765
+#: cut _s all 0,0.4435 0.47,0.4435 0.47,0.5565 0,0.5565
+#: cut _s all 0.474,0.4435 1,0.4435 1,0.5565 0.474,0.5565
+#: cut _s all 0,0.3035 0.47,0.3035 0.47,0.4365 0,0.4365
+#: cut _s all 0.474,0.3035 1,0.3035 1,0.4365 0.474,0.4365
+#: turn s _s
+#: cut top all 0,0 1,0 1,0.3 0,0.3
+#: dots dust #9fd4f5 2 4
+#: pics ring 10 760 226
+#: <ellipse rx="{60:375}" ry="{20:110}" fill="none" stroke="#bfe6ff" stroke-width="{3:0.8}"/>
+#: glow flash 190 190 #bfe6ff 0.8
+# Two walls of stone climb towards each other. The peak drops in last and holds it up
+fun Scene() { A.plan = One("plan"); A.s = All("s"); A.top = One("top"); A.dust = All("dust"); A.ring = All("ring"); A.flash = One("flash"); }
+fun Act() {
+  Show(A.plan, 0, 0, Step((1 - E) * 0.5 * G(0, 0.08)));
+  hit = (P - 0.9) / 0.1; sh = 0; if (hit > 0) sh = Math.Sin(hit * 20) * 6 * (1 - Cl(hit));
+  if (E < 1) for (i = 0; i < 12; i++) {
+    o = A.s[i]; side = i % 2 * 2 - 1; from = 0.04 + Math.Int(i / 2) * 0.115 + (side > 0) * 0.05;
+    f = G(from, 0.16); q = 1 - Out3(f);
+    Turn(o, side * q * 420, sh - Math.Sin(q * 2.4) * 190, f * 6, 1, 1, side * q * 1.5, o.x / 370 + 0.5, (o.y - 215) / 370);
+    z = (P - from - 0.16) / 0.12;
+    for (j = 0; j < 3; j++) At(A.dust[j % 2], o.x + (R[i * 3 + j] - 0.5) * 120, o.y + 22 - z * 30 * R[i + j + 3], 0.6 * (1 - z) * (z > 0 && z < 1));
+  }
+  f = G(0.76, 0.14); Show(A.top, 0, sh - (1 - Inn(f)) * 460, f * 6 * (E < 1));
+  on = (hit > 0 && hit < 1) * (1 - hit);
+  At(Frame(A.ring, Out3(hit)), 0 - 10, 326, 0.8 * on); At(A.flash, 0 - 10, 326, on);
+  Done(1, 0.7);
+}

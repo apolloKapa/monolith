@@ -243,7 +243,7 @@ pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
         match (op.key.as_str(), &op.ctl) {
             // (the Manga look has a shadow of its own)
             ("shadow" | "shadowDistance" | "shadowColor", _) if face == "manga" => {}
-            ("opacity" | "rotation", _) | ("frame", Ctl::Dropdown(..)) => more.push(op),
+            ("opacity" | "rotation" | "tiltX" | "tiltY" | "flat", _) | ("frame", Ctl::Dropdown(..)) => more.push(op),
             ("shadow", _) => shade.push(op),
             ("shadowDistance" | "shadowColor", _) => if !shadow_off { shade.push(op) },
             ("background" | "bgOpacity" | "blurStrength" | "radius" | "dotTone", _) => card.push(op),
@@ -343,9 +343,12 @@ pub fn face_groups(t: &str) -> Vec<(&'static str, Vec<(&'static str, &'static st
 fn options_raw(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     let id = face_id(t, face);
     let mut v = vec![sl("opacity", "Opacity", 1.0, 0.15, 1.0, 0.05), sl("rotation", "Angle (or twist it by its corner)", 0.0, 0.0, 359.0, 1.0),
+        sl("tiltY", "3D: turned to the side", 0.0, -60.0, 60.0, 1.0), sl("tiltX", "3D: leaned back or forward", 0.0, -60.0, 60.0, 1.0),
         dd("shadow", "Shadow", "", &[("", "Like Settings"), ("off", "Off"), ("soft", "Soft"), ("strong", "Strong"), ("glow", "Glow")]),
         sl("shadowDistance", "Shadow distance", 6.0, 0.0, 30.0, 1.0), col("shadowColor", "Shadow or glow colour"),
         dd("frame", "Frame (Windows → Frame theme)", "", &[("", "Like Settings"), ("on", "On"), ("off", "Off")])];
+    // (pulled out of its shape: one press and it's flat again)
+    if crate::wshape::Pose::of(opts).shaped() { v.push(o("flat", "", Ctl::Go("Make it flat again"))); }
     if carded(t, id) {
         v.extend(background());
         v.push(sl("blurStrength", "Blur strength", 0.8, 0.1, 1.0, 0.05));
@@ -368,11 +371,11 @@ fn options_raw(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     if t == "media" && id == "karaoke" { v.push(dd("lyricsStyle", "How lines come in", "karaoke", &[("karaoke", "Karaoke"), ("mask", "Mask")])); }
     let masked = t == "media" && crate::lyrmask::picked(id, opts);
     // (a translation under each line: where the words go is said right under its switch)
-    if masked {
+    if t == "media" && matches!(id, "lyrics" | "simpleLyrics" | "karaoke") {
         let note = if crate::lyrtrans::local(&crate::settings::current()) { "Into (by Ollama, on this PC)" } else { "Into (the words go to Google's translator)" };
         v.extend([tg("lyricsTranslate", "Translation under each line", false),
-            ddv("lyricsTranslateTo", note, "", std::iter::once((String::new(), "The shell's language".to_string())).chain(crate::translate::TO.iter().map(|l| (l.0.to_string(), l.1.to_string()))).collect()),
-            tg("lyricsVignette", "Soft shade behind the words", false)]);
+            ddv("lyricsTranslateTo", note, "", std::iter::once((String::new(), "The shell's language".to_string())).chain(crate::translate::TO.iter().map(|l| (l.0.to_string(), l.1.to_string()))).collect())]);
+        if masked { v.push(tg("lyricsVignette", "Soft shade behind the words", false)); }
     }
     if t == "media" && matches!(id, "lyrics" | "simpleLyrics" | "karaoke") {
         if id != "karaoke" || masked { v.push(sl("lyricsLines", "Lines before and after", if id == "lyrics" { 2.0 } else { 1.0 }, 0.0, 4.0, 1.0)); }
@@ -694,6 +697,11 @@ mod spec_test {
         let (plain, mask) = (serde_json::json!({}), serde_json::json!({ "lyricsStyle": "mask" }));
         assert!(keys(&plain).iter().any(|k| k == "lyricsStyle") && !keys(&plain).iter().any(|k| k == "lyricsLines"));
         assert!(keys(&mask).iter().any(|k| k == "lyricsLines"));
+        // (the translation: every way the lines come in)
+        for face in ["lyrics", "simpleLyrics", "karaoke"] { for st in ["scroll", "pop", "mask"] {
+            assert!(options_for("media", face, &serde_json::json!({ "lyricsStyle": st })).iter().any(|k| k.key == "lyricsTranslate"), "{face} {st}");
+        } }
+        assert!(!options_for("media", "full", &plain).iter().any(|k| k.key == "lyricsTranslate"));
         assert!(!crate::lyrmask::picked("karaoke", &plain) && crate::lyrmask::picked("karaoke", &mask) && !crate::lyrmask::picked("vinyl", &mask));
     }
 
@@ -723,6 +731,6 @@ mod spec_test {
 
     #[test]
     fn every_option_has_a_name() {
-        for k in KINDS { for fc in k.faces { for op in options_for(k.id, fc.id, &Value::Null) { assert!(!op.label.is_empty(), "{} {}", k.id, fc.id); } } }
+        for k in KINDS { for fc in k.faces { for op in options_for(k.id, fc.id, &Value::Null) { assert!(!op.label.is_empty() || matches!(op.ctl, Ctl::Go(_)), "{} {}", k.id, fc.id); } } }
     }
 }

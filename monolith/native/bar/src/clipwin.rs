@@ -67,7 +67,7 @@ impl Keeper {
     }
 }
 
-pub struct ClipWin { pub p: Panel, st: State, hits: Vec<(f32, f32, f32, f32, Hit)>, player: Option<Player>, asked: (usize, usize), seek: Option<Instant>, turn: u32,
+pub struct ClipWin { pub p: Panel, st: State, hits: Vec<(f32, f32, f32, f32, Hit)>, player: Option<Player>, asked: (usize, usize), seek: Option<Instant>, /** jumps asked of the player so far; the one on its way and since when */ jumps: u64, going: Option<(u64, Instant)>, turn: u32,
     /// the clip whose pictures are being made for the pointer on it
     peeking: Option<std::path::PathBuf>, no_strip: std::collections::HashSet<std::path::PathBuf> }
 
@@ -137,7 +137,7 @@ fn lay(file: &std::path::Path, i: &Info, mut o: Over) -> Result<(), String> {
     let fps = if o.pad.is_some() { (i.fps.round() as u32).clamp(24, 60) } else { 10 };
     clips::lay_over(file, i, (w, h), &lays, fps, Box::new(move |t, px| {
         let now = start + Duration::from_secs_f64(t);
-        while left.front().is_some_and(|x| x.0 <= now) { if let Some((at, c, down)) = left.pop_front() { counts.key(c, down, at); } }
+        while left.front().is_some_and(|x| x.0 <= now) { if let Some((at, c, down)) = left.pop_front() { match &o.pad { Some(d) => { d.hear(&mut counts, c, down, at); } None => { counts.key(c, down, at); } } } }
         let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(px, w, h) else { return };
         if let (Some(d), Some(b), Some(n)) = (&o.hud, boxes[0], o.diary.nums_at(now)) { let ls = g::lines(&d.items, n); g::paint_hud(&mut draw, &mut pm, d, &ls, n.fps.as_ref().map_or(&[][..], |f| &f.times), (0.0, b[1] as f32), k as f32); }
         if let (Some(d), Some(b)) = (&o.pad, boxes[1]) { g::paint_pad(&mut draw, &mut pm, d, &mut counts, now, (0.0, b[1] as f32), k as f32); }
@@ -229,7 +229,7 @@ impl App {
         let (hud, pad) = ((o.hud && !seen("overlay")).then(|| gamehud::Hud::of(v)), (o.pad && !seen("keys")).then(|| gamehud::Pad::of(v)));
         let want = hud.as_ref().is_some_and(|h| h.wants(&["fps", "frametime", "graph"]));
         if want != self.clips.frames.is_some() { self.clips.fps = None; self.clips.frames = want.then(|| keyfeed::frames(self.clips_keys_tx.clone())); }
-        let codes: Vec<u32> = pad.iter().flat_map(|d| d.keys.iter().map(|k| k.code)).collect();
+        let codes: Vec<u32> = pad.as_ref().map(|d| d.codes()).unwrap_or_default();
         if self.clips.keys.as_ref().map(|k| &k.0[..]).unwrap_or(&[]) != &codes[..] {
             self.clips.diary.keys.clear();
             self.clips.keys = None;
@@ -242,6 +242,7 @@ impl App {
         match m {
             keyfeed::Msg::Key(c, down) => if self.lock.is_none() { self.clips.diary.keys.push_back((Instant::now(), c, down)); },
             keyfeed::Msg::LetGo => { let now = Instant::now(); let l: Vec<u32> = self.clips.keys.iter().flat_map(|k| k.0.iter().copied()).collect(); for c in l { self.clips.diary.keys.push_back((now, c, false)); } }
+            keyfeed::Msg::At(..) | keyfeed::Msg::By(..) => {}
             keyfeed::Msg::Fps(f) => self.clips.fps = f,
         }
     }
@@ -327,7 +328,7 @@ impl App {
         let game = self.game.is_some();
         let seen = |k: &str| gamehud::shown(v, k, game);
         let hud = (o.hud && !seen("overlay") && !self.clips.diary.nums.is_empty()).then(|| gamehud::Hud::of(v));
-        let pad = (o.pad && !seen("keys")).then(|| gamehud::Pad::of(v)).filter(|p| !p.keys.is_empty());
+        let pad = (o.pad && !seen("keys")).then(|| gamehud::Pad::of(v)).filter(|p| !p.keys.is_empty() || p.real.is_some());
         let over = (hud.is_some() || pad.is_some()).then(|| {
             let s = self.clips_screen(o).map_or((1920.0, 1080.0), |s| (s.3.0 as f64, s.3.1 as f64));
             let at = |k: &str, d: (f64, f64)| { let a = &v["gaming"][k]["at"]; (a[0].as_f64().map_or(d.0, |x| x.clamp(0.0, 1.0)), a[1].as_f64().map_or(d.1, |x| x.clamp(0.0, 1.0))) };
@@ -388,11 +389,16 @@ impl App {
                 let Some(w) = self.clip_win.as_mut().filter(|w| w.turn == turn && w.p.closing.is_none()) else { return };
                 match s {
                     Said::Pic(p, a, b) => if let Some(q) = &mut w.player { if w.st.open.is_some() { q.pic = Some((p, a, b)); } },
-                    Said::At { t, long, paused, ended } => {
+                    Said::At { t, long, paused, ended, n } => {
                         if w.st.open.is_none() { return; }
                         if long > 0.0 && (long - w.st.long).abs() > 0.01 { let all = w.st.whole() || w.st.long <= 0.0; w.st.long = long; if all { (w.st.from, w.st.to) = (0.0, long); } w.st.stale(); }
-                        // (while the place is in hand it's where the hand is)
-                        if w.st.held.is_none() { w.st.t = t; }
+                        // (while the place is in hand it's where the hand is; and while a jump is on its
+                        // way it's where the jump goes: the player says its old place until it's there)
+                        // (#128: the wheel's next notch went on from that old place, so the head jumped back
+                        // and forth and sometimes stayed. The player numbers the jump it speaks of; one
+                        // that never gets there, a player started again, is believed after a while)
+                        if w.going.is_some_and(|g| n >= g.0 || g.1.elapsed().as_millis() > 2500) { w.going = None; }
+                        if w.st.held.is_none() && w.going.is_none() { w.st.t = t; }
                         if w.st.paused != (paused || ended) { w.st.paused = paused || ended; w.st.stale(); }
                         // (a part is chosen: it's played round and round)
                         if !paused && !w.st.whole() && w.st.sheet == Sheet::None && w.st.held.is_none() && (ended || t >= w.st.to) && w.seek.is_none_or(|s| s.elapsed().as_millis() > 200) { w.seek = Some(Instant::now()); let from = w.st.from; if let Some(q) = &mut w.player { q.say(&format!("seek {from:.3}")); q.say("pause 0"); } }
@@ -492,7 +498,7 @@ impl App {
             self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
             p.layer.commit();
             let st = State::new(Vec::new());
-            self.clip_win = Some(ClipWin { p, st, hits: Vec::new(), player: None, asked: (0, 0), seek: None, turn: 0, peeking: None, no_strip: Default::default() });
+            self.clip_win = Some(ClipWin { p, st, hits: Vec::new(), player: None, asked: (0, 0), seek: None, jumps: 0, going: None, turn: 0, peeking: None, no_strip: Default::default() });
             self.clips_status();
             self.clips_reload();
             sounds::play("open");
@@ -676,7 +682,10 @@ impl App {
         let Some(w) = &mut self.clip_win else { return };
         w.st.t = t;
         w.seek = Some(Instant::now());
-        if let Some(q) = &mut w.player { q.say(&format!("seek {t:.3}")); }
+        w.jumps += 1;
+        w.going = w.player.is_some().then(|| (w.jumps, Instant::now()));
+        let n = w.jumps;
+        if let Some(q) = &mut w.player { q.say(&format!("seek {t:.3} {n}")); }
         self.draw_clips();
     }
 
@@ -735,7 +744,7 @@ impl App {
             Hit::Make => self.clip_make(),
             Hit::Anew => w.st.sheet = Sheet::Ask,
             Hit::Card(i) => { if let Some(f) = w.st.clips.get(i).map(|c| c.path.clone()) { self.clip_open(f); } }
-            Hit::Title => { if w.st.typing.is_none() { w.st.typing = clip.map(|c| c.name); } }
+            Hit::Title => { if w.st.typing.is_none() { w.st.typing = clip.map(|c| c.name); if let Some(t) = &w.st.typing { typed::select_all(t); } } }
             Hit::Play => { if matches!(w.st.sheet, Sheet::Ask | Sheet::Done(_)) { w.st.sheet = Sheet::None; } else { self.clip_play(); } }
             Hit::Mute => { w.st.muted = !w.st.muted; let m = w.st.muted; if let Some(q) = &mut w.player { q.say(if m { "volume 0" } else { "volume 100" }); } }
             Hit::Cut(what) => self.clip_cut(what),
@@ -841,6 +850,8 @@ impl App {
         }
         self.draw_clips();
     }
+    /// what's written in it is drawn again (its caret put elsewhere)
+    pub fn clips_stale(&mut self) { if let Some(w) = &mut self.clip_win { w.st.stale(); } }
     pub fn clips_typing(&self) -> bool { self.clip_win.as_ref().is_some_and(|w| w.st.typing.is_some() || w.st.wording || w.st.finding && w.st.open.is_none()) }
     pub fn clips_keyed(&mut self, e: &KeyEvent) {
         let (ctrl, shift) = (self.ctrl, self.mods4[3]);
@@ -853,9 +864,7 @@ impl App {
                 Keysym::Return | Keysym::KP_Enter => { self.clip_unwrite(); return; }
                 // (Escape: what was looked for is gone, then the window)
                 Keysym::Escape => { let find = w.st.finding; if find { w.st.find.clear(); w.st.arrange(); } self.clip_unwrite(); return; }
-                Keysym::BackSpace if ctrl => { let k = t.trim_end().rfind(' ').map_or(0, |i| i + 1); t.truncate(k); }
-                Keysym::BackSpace => { t.pop(); }
-                _ => if let Some(u) = e.utf8.as_deref().filter(|u| !ctrl && !u.chars().any(char::is_control)) { if t.chars().count() < 160 { t.push_str(u); } },
+                _ => { typed::edit(t, e.keysym, e.utf8.as_deref(), ctrl, shift, None, 160); }
             }
             if w.st.finding { w.st.scroll = 0.0; w.st.glide = Default::default(); w.st.arrange(); }
             w.st.stale();
@@ -866,9 +875,7 @@ impl App {
             match e.keysym {
                 Keysym::Return | Keysym::KP_Enter => { self.clip_type_end(true); return; }
                 Keysym::Escape => { self.clip_type_end(false); return; }
-                Keysym::BackSpace if ctrl => { let k = t.trim_end().rfind(' ').map_or(0, |i| i + 1); t.truncate(k); }
-                Keysym::BackSpace => { t.pop(); }
-                _ => if let Some(u) = e.utf8.as_deref().filter(|u| !ctrl && !u.chars().any(char::is_control)) { if t.chars().count() < 120 { t.push_str(u); } },
+                _ => { typed::edit(t, e.keysym, e.utf8.as_deref(), ctrl, shift, None, 120); }
             }
             w.st.stale();
             self.draw_clips();
@@ -879,6 +886,7 @@ impl App {
             Keysym::Escape => if !open && !w.st.chosen.is_empty() { w.st.chosen.clear(); w.st.stale(); } else if w.st.sheet != Sheet::None { w.st.sheet = Sheet::None; w.st.stale(); } else if open { self.clip_press(Hit::Back); return; } else { self.close_clips(); return; },
             Keysym::a if !open && ctrl => { w.st.chosen = w.st.shown.iter().map(|i| w.st.clips[*i].path.clone()).collect(); w.st.stale(); }
             Keysym::f if !open && ctrl => { w.st.finding = true; w.st.stale(); }
+            Keysym::v | Keysym::V if !open && ctrl => { w.st.finding = true; typed::paste_ask(); w.st.stale(); }
             Keysym::Delete if !open && !w.st.chosen.is_empty() => { self.clip_press(Hit::Bin); return; }
             Keysym::f if open => { self.clip_press(Hit::Star); return; }
             Keysym::s if open => { self.clip_press(Hit::Speed); return; }

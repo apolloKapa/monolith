@@ -2566,7 +2566,7 @@ pub fn place(key: &str, niri: &serde_json::Map<String, Value>, pw: f32) -> Optio
     // (a mini bar's controls: inside its card, which was drawn just before them)
     if let Some((i, what)) = mini_key(key) {
         let g = MINI_GEO.with(|g| g.borrow().get(&i).copied()).unwrap_or_default();
-        let (top, w, x) = match what { "place" => (g.place, 210.0, pw - 14.0 - 36.0 - 8.0 - 210.0), "show" => (g.show, 250.0, pw - 14.0 - 250.0), "scale" => (g.size, 250.0, pw - 14.0 - 250.0), "clear" => (g.clear, 52.0, pw - 14.0 - 52.0), _ => return None };
+        let (top, w, x) = match what { "place" => (g.place, 210.0, pw - 14.0 - 36.0 - 8.0 - 210.0), "show" => (g.show, 250.0, pw - 14.0 - 250.0), "scale" => (g.size, 250.0, pw - 14.0 - 250.0), "offEdge" => (g.edge, 250.0, pw - 14.0 - 250.0), "offSide" => (g.side, 250.0, pw - 14.0 - 250.0), "clear" => (g.clear, 52.0, pw - 14.0 - 52.0), _ => return None };
         return Some(Place { head: false, x, w, h: 40.0, top: 0.0, advance: 0.0, card: 0.0, label: "", dim: false, dy: top - g.h - 8.0 });
     }
     let (name, part) = anim_key(key)?;
@@ -2764,9 +2764,9 @@ pub(crate) fn wall_thumb(pm: &mut PixmapMut, v: &Value, x: f32, y: f32, w: f32, 
 
 // ── Mini bars (MiniBars.qml): a card for each ──
 
-/// where a card's own controls sit, from its top: (its height, the place picker, When it shows, Size, Windows keep clear)
+/// where a card's own controls sit, from its top: (its height, the place picker, When it shows, Size, its two distances, Windows keep clear)
 #[derive(Clone, Copy, Default)]
-struct MiniGeo { h: f32, place: f32, show: f32, size: f32, clear: f32 }
+struct MiniGeo { h: f32, place: f32, show: f32, size: f32, edge: f32, side: f32, clear: f32 }
 thread_local! { static MINI_GEO: std::cell::RefCell<std::collections::HashMap<usize, MiniGeo>> = std::cell::RefCell::new(std::collections::HashMap::new()); }
 fn mini_key(key: &str) -> Option<(usize, &str)> { let rest = key.strip_prefix("mini:")?; let (i, what) = rest.split_once(':')?; Some((i.parse().ok()?, what)) }
 
@@ -2820,15 +2820,19 @@ fn mini_card(p: &mut Painter, pm: Option<&mut PixmapMut>, i: usize, x: f32, y: f
     { let mut cx = 0.0; for md in crate::barpage::MODS { let cw = pill_w(p, md.1); if cx + cw > inner && cx > 0.0 { all_rows += 1; cx = 0.0; } cx += cw + 6.0; } }
     let own_h = own_rows as f32 * 40.0 - 6.0;
     let all_h = all_rows as f32 * 40.0 - 6.0;
-    // (down the card: head 40, its chips, When it shows 40, Size 40, the words, every module, the last line 40; 10 between)
+    // (down the card: head 40, its chips, When it shows 40, Size 40, its distances 40 each, the words, every module, the last line 40; 10 between)
     let y_own = 14.0 + 40.0 + 10.0;
     let y_show = y_own + own_h + 10.0;
     let y_size = y_show + 40.0 + 10.0;
-    let y_words = y_size + 40.0 + 10.0;
+    let place = m["place"].as_str().unwrap_or("top-right");
+    let (has_edge, has_side) = (place.starts_with("top") || place.starts_with("bottom"), place.ends_with("left") || place.ends_with("right"));
+    let y_edge = y_size + 50.0;
+    let y_side = y_edge + if has_edge { 50.0 } else { 0.0 };
+    let y_words = y_side + if has_side { 50.0 } else { 0.0 };
     let y_all = y_words + 14.0 + 10.0;
     let y_clear = y_all + all_h + 10.0;
     let total = y_clear + 40.0 + 14.0;
-    MINI_GEO.with(|g| { g.borrow_mut().insert(i, MiniGeo { h: total, place: 14.0, show: y_show, size: y_size, clear: y_clear }); });
+    MINI_GEO.with(|g| { g.borrow_mut().insert(i, MiniGeo { h: total, place: 14.0, show: y_show, size: y_size, edge: y_edge, side: y_side, clear: y_clear }); });
     let mut pm = pm;
     let (container, high, highest, text, sub, accent) = tones(p);
     let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
@@ -2842,10 +2846,12 @@ fn mini_card(p: &mut Painter, pm: Option<&mut PixmapMut>, i: usize, x: f32, y: f
         p.text_k(pm, &crate::i18n::trf("Mini bar {}", &[&(i + 1)]), (ix + 26.0) * s, (iy + 14.0 + 20.0) * s, 13.0 * s, text, 5);
         p.text_k(pm, "When it shows", ix * s, (iy + y_show + 20.0) * s, 11.0 * s, text, 0);
         p.text_k(pm, "Size", ix * s, (iy + y_size + 20.0) * s, 11.0 * s, text, 0);
+        if has_edge { p.text_k(pm, if place.starts_with("top") { "Distance from the top" } else { "Distance from the bottom" }, ix * s, (iy + y_edge + 20.0) * s, 11.0 * s, text, 0); }
+        if has_side { p.text_k(pm, "Distance from the side", ix * s, (iy + y_side + 20.0) * s, 11.0 * s, text, 0); }
         p.text_k(pm, "Modules: tap to add or take out", ix * s, (iy + y_words + 7.0) * s, 11.0 * s, sub, 0);
         if mods.iter().any(|k| k == "visualizer") { p.text_k(pm, "The visualiser shows while something plays (Bar → its settings: Show with nothing playing)", ix * s, (iy + y_clear + 20.0) * s, 10.0 * s, sub, 0); }
-        let lw = p.width("Windows keep clear of it", 11.0 * s) / s;
-        p.text_k(pm, "Windows keep clear of it", (x + w - 14.0 - 52.0 - 10.0 - lw) * s, (iy + y_clear + 20.0) * s, 11.0 * s, text, 0);
+        let lw = p.width_k("Windows keep clear of it", 11.0 * s, 0) / s;
+        p.text_k(pm, "Windows keep clear of it", (x + w - 90.0 - lw) * s, (iy + y_clear + 20.0) * s, 11.0 * s, text, 0);
     }
     // the bin
     {
@@ -2981,22 +2987,33 @@ pub fn pictures_gen() -> u64 { PICS_GEN.load(std::sync::atomic::Ordering::Relaxe
 /// (shared, not copied: a copy of the picture at every call, every frame, for each of the Bar
 /// page's six little screens)
 pub fn picture(path: &str, w: u32, h: u32) -> Option<std::sync::Arc<tiny_skia::Pixmap>> {
-    type Key = (String, u32, u32);
-    static PICS: std::sync::Mutex<Vec<(Key, Option<Option<std::sync::Arc<tiny_skia::Pixmap>>>)>> = std::sync::Mutex::new(Vec::new());
+    use std::{sync::atomic::{AtomicUsize, Ordering::SeqCst}, time::Instant};
+    struct Pic { key: (String, u32, u32), used: Instant, pic: Option<Option<std::sync::Arc<tiny_skia::Pixmap>>> }
+    static PICS: std::sync::Mutex<Vec<Pic>> = std::sync::Mutex::new(Vec::new());
+    static READING: AtomicUsize = AtomicUsize::new(0);
     // (one still being made finds its place gone and is dropped)
     fn rest() { PICS.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
     rests(rest);
-    let key: Key = (path.to_string(), w, h);
+    let key = (path.to_string(), w, h);
     let mut c = PICS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(x) = c.iter().find(|x| x.0 == key) { return x.1.clone().flatten(); }
-    if c.len() >= 8 { c.remove(0); }
-    c.push((key.clone(), None));
+    if let Some(x) = c.iter_mut().find(|x| x.key == key) { x.used = Instant::now(); return x.pic.clone().flatten(); }
+    // (a few at a time: each reads the whole wallpaper. Asked for at more sizes than were kept (a
+    // window being resized), the ones being read were thrown out and begun again at every frame,
+    // a hundred at once and gigabytes of memory. The next one in draws the page again, and this
+    // one's asked for then)
+    if READING.load(SeqCst) >= 4 { return None; }
+    // (one still in use keeps its place, however many there are)
+    if c.len() >= 8 { if let Some(i) = c.iter().enumerate().filter(|(_, x)| x.used.elapsed().as_secs() >= 2).min_by_key(|(_, x)| x.used).map(|(i, _)| i) { c.remove(i); } }
+    c.push(Pic { key: key.clone(), used: Instant::now(), pic: None });
     drop(c);
+    READING.fetch_add(1, SeqCst);
     std::thread::spawn(move || {
+        // (counted down whatever happens in here, and before the page is drawn again)
+        struct Done;
+        impl Drop for Done { fn drop(&mut self) { READING.fetch_sub(1, SeqCst); PICS_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); redraw(); } }
+        let _done = Done;
         let pic = crate::wall::render(&std::path::PathBuf::from(&key.0), key.1, key.2).and_then(|px| tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(key.1, key.2)?)).map(std::sync::Arc::new);
-        if let Ok(mut c) = PICS.lock() { if let Some(x) = c.iter_mut().find(|x| x.0 == key) { x.1 = Some(pic); } }
-        PICS_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        redraw();
+        if let Ok(mut c) = PICS.lock() { if let Some(x) = c.iter_mut().find(|x| x.key == key) { x.pic = Some(pic); } }
     });
     None
 }
@@ -3085,7 +3102,7 @@ fn style_window_kept(p: &mut Painter, pm: &mut PixmapMut, sty: &Value, x: f32, y
     let named = palette_name(&crate::settings::current()) != "wallpaper";
     let roles: [u32; 4] = [("surface", (0x16, 0x16, 0x1c)), ("surface_container_high", (0x26, 0x26, 0x2e)), ("primary", (0xb6, 0xc4, 0xff)), ("on_surface", (0xe6, 0xe6, 0xee))].map(|(n, d)| if named { 0 } else { let c = p.colors.m(n, d, 1.0).to_color_u8(); u32::from_le_bytes([c.red(), c.green(), c.blue(), c.alpha()]) });
     let key = ("style window", sty.to_string(), named, roles, crate::draw::look().square, p.fonts_key(), [x * s - l as f32, y * s - t as f32, w, h, s].map(f32::to_bits));
-    crate::kept::over(pm, key, area, |pm| style_window(p, pm, sty, &sty["colors"], x, y, w, h, s, false));
+    crate::kept::over_page(pm, key, area, |pm| style_window(p, pm, sty, &sty["colors"], x, y, w, h, s, false));
 }
 
 /// a style's little window at (x, y), `w` × `h`: its own background, outline and hard shadow, a tile
@@ -3267,7 +3284,7 @@ fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f
         if let Some(pm) = pm.as_deref_mut().filter(|pm| on_picture(pm, cy, 138.0, s)) {
             let hov = st.hover.as_ref() == Some(&hit);
             let t = crate::pick::tile("style", i, card.on, hov);
-            Painter::pill(pm, cx * s, cy * s, cw * s, 138.0 * s, 16.0 * s, t.fill(high, highest, acc_box));
+            crate::draw::capped(crate::draw::card_corner(16.0, cw, 138.0) * s, || Painter::pill(pm, cx * s, cy * s, cw * s, 138.0 * s, 16.0 * s, t.fill(high, highest, acc_box)));
             // (in from the corners as far as their roundness needs, as the shell's StyleCard)
             // (as far as its corners as drawn need, Roundness and the style on them: the preview and
             // the words keep inside the curve, the preview shorter when the corners take more room)
@@ -3382,7 +3399,7 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
                 let bits = |c: tiny_skia::Color| [c.red().to_bits(), c.green().to_bits(), c.blue().to_bits(), c.alpha().to_bits()];
                 let key = ("theme picture", &t.0, crate::draw::look().square, [(rx * s).fract().to_bits(), (ry * s).fract().to_bits(), (rw * s).to_bits(), s.to_bits()], bits(low), bits(accent), bits(text));
                 let area = ((rx * s).floor() as i32 - 1, (ry * s).floor() as i32 - 1, ((rx + rw) * s).ceil() as i32 + 1, ((ry + 26.0 + 6.0 + 12.0) * s).ceil() as i32 + 1);
-                crate::kept::over(pm, key, area, |pm| {
+                crate::kept::over_page(pm, key, area, |pm| {
                 rrect(pm, rx * s, ry * s, rw * s, 26.0 * s, 6.0 * s, hexc(if t.3.is_object() { &a["base"] } else { &a["surface0"] }).unwrap_or(low));
                 rrect(pm, (rx + 6.0) * s, (ry + 6.0) * s, 34.0 * s, 14.0 * s, 7.0 * s, hexc(&a["mauve"]).unwrap_or(accent));
                 rrect(pm, (rx + 48.0) * s, (ry + 10.5) * s, rw * 0.4 * s, 5.0 * s, 2.5 * s, fade(hexc(&a["text"]).unwrap_or(text), 0.6));
@@ -3789,6 +3806,10 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         }
         "term:says" => return part(p, pm, &format!("text:{}", crate::term::says(&st.v)), x, y, w, s, st, hits),
         "lock:designs" => return Some(crate::lockdesign::gallery(p, pm, x, y, w, s, st, hits)),
+        "boot:intro" => return Some(crate::bootpage::intro(p, pm, x, y, w, s, st, hits)),
+        "boot:stage" => return Some(crate::bootpage::stage(p, pm, x, y, w, s, st, hits)),
+        "boot:designs" => return Some(crate::bootpage::designs(p, pm, x, y, w, s, st, hits)),
+        "boot:logos" => return Some(crate::bootpage::logos(p, pm, x, y, w, s, st, hits)),
         "login:designs" => {
             if !crate::prefs::login_theme(&st.v) { return Some(0.0); }
             return Some(crate::loginart::gallery(p, pm, x, y, w, s, st, hits));

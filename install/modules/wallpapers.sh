@@ -326,6 +326,21 @@ install_wallpapers() {
     [ "$lives" = 0 ] || install_live_wallpapers "$clone_dir" "$wallpaper_dir/Live" "$lives"
 }
 
+# Your system's own: a wallpaper in each of five looks with its logo, made here by the shell (4K,
+# a second or two; nothing to download), into the wallpapers folder. One that's there stays as it is
+# (a shell from before 8.3.0 doesn't know the word and would start: looked for in it first)
+logo_wallpapers() {
+    local dir bar="$HOME/.local/bin/monolith-bar" made
+    [ -x "$bar" ] && LC_ALL=C grep -qa 'logo-walls' "$bar" 2>/dev/null || return 0
+    dir=$(get_wallpaper_dir)
+    if made=$(nice -n 10 "$bar" logo-walls "$dir" 2>&1); then
+        echo -e "  wallpapers: $(printf '%s\n' "$made" | wc -l | tr -d ' ') with your system's logo"
+    else
+        echo -e "  ${C_YELLOW:-}wallpapers:${RESET:-} the ones with your system's logo couldn't be made: $made"
+    fi
+    return 0
+}
+
 # Live wallpapers: the videos listed in <clone>/live/files.tsv (name, size, sha256), downloaded
 # from the repo's `live` release (they're too big for the repository itself). What's already there
 # is kept (fetch_live_wallpapers). $3: "all", or how many random ones (only when the Live folder

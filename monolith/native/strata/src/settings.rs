@@ -127,6 +127,8 @@ pub struct Settings {
     pub status_bytes: bool,
     pub status_type: bool,
     pub status_date: bool,
+    /// the open folder's whole size in the status bar, all the way down (monolith #130)
+    pub status_folder: bool,
     /// 0 "Today 14:02", 1 2026-12-11 14:02, 2 11 December 2026 14:02, 3 the system's own
     pub date_style: u8,
     /// icons in the theme's colour: 0 none, 1 folders, 2 every icon
@@ -155,7 +157,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::Icons, zoom: 64.0, hidden: false, sort: SortBy::Name, descending: false, folders_first: true, previews: true, colours: Colours::Auto, round_follow: true, roundness: crate::theme::ROUND_OWN, sidebar: 190.0, sidebar_shown: true, info: false, quality: 1, smaller: Default::default(), rest: true, single_click: false, automount: false, automount_internal: false, automount_open: false, automount_pick: false, automount_only: BTreeMap::new(), deep_search: true, archives_as_folders: true, folder_sizes: true, side_tree: false, per_folder: false, restore_tabs: false, tools: TOOLS_SHOWN.iter().map(|s| s.to_string()).collect(), status_size: true, status_bytes: false, status_type: true, status_date: false, date_style: 0, icon_tint: 2, side_icons: crate::side_icons::Style::Set, close_button: false, autorun_photos: true, autorun_video: false, autorun_program: true, look_checker: false, look_keep_zoom: false, job_details: false, keys: BTreeMap::new(), saved_look: None }
+        Settings { view: View::Icons, zoom: 64.0, hidden: false, sort: SortBy::Name, descending: false, folders_first: true, previews: true, colours: Colours::Auto, round_follow: true, roundness: crate::theme::ROUND_OWN, sidebar: 190.0, sidebar_shown: true, info: false, quality: 1, smaller: Default::default(), rest: true, single_click: false, automount: false, automount_internal: false, automount_open: false, automount_pick: false, automount_only: BTreeMap::new(), deep_search: true, archives_as_folders: true, folder_sizes: true, side_tree: false, per_folder: false, restore_tabs: false, tools: TOOLS_SHOWN.iter().map(|s| s.to_string()).collect(), status_size: true, status_bytes: false, status_type: true, status_date: false, status_folder: false, date_style: 0, icon_tint: 2, side_icons: crate::side_icons::Style::Set, close_button: false, autorun_photos: true, autorun_video: false, autorun_program: true, look_checker: false, look_keep_zoom: false, job_details: false, keys: BTreeMap::new(), saved_look: None }
     }
 }
 
@@ -243,6 +245,7 @@ impl Settings {
             status_bytes: b("statusBytes", d.status_bytes),
             status_type: b("statusType", d.status_type),
             status_date: b("statusDate", d.status_date),
+            status_folder: b("statusFolder", d.status_folder),
             date_style: j["dateStyle"].as_u64().unwrap_or(0).min(3) as u8,
             icon_tint: j["iconTint"].as_u64().unwrap_or(2).min(2) as u8,
             side_icons: crate::side_icons::Style::from_key(j["sideIcons"].as_str().unwrap_or("")),
@@ -336,6 +339,7 @@ impl Settings {
             "statusBytes": self.status_bytes,
             "statusType": self.status_type,
             "statusDate": self.status_date,
+            "statusFolder": self.status_folder,
             "dateStyle": self.date_style,
             "iconTint": self.icon_tint,
             "sideIcons": self.side_icons.key(),

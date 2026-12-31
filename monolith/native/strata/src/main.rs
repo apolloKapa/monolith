@@ -59,6 +59,7 @@ mod udisks;
 mod ui;
 mod util;
 mod wallpaper;
+mod winsize;
 
 use std::path::PathBuf;
 
@@ -230,7 +231,7 @@ fn main() {
     }
     let title = pick.as_ref().map(|a| a.title.clone()).unwrap_or_else(|| "Strata".into());
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_app_id("strata").with_title(title).with_inner_size([1040.0, 680.0]).with_min_inner_size([460.0, 320.0]).with_transparent(true),
+        viewport: egui::ViewportBuilder::default().with_app_id("strata").with_title(title).with_inner_size(winsize::at_start(pick.is_some())).with_min_inner_size(winsize::LEAST).with_transparent(true),
         // (Ctrl+C/X/V come as keys: on files they copy and paste files, in a text field app.rs
         // turns them back into the text's own copy and paste)
         clipboard_shortcuts: false,

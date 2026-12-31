@@ -122,8 +122,7 @@ pub fn find_box(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &mut Prefs, at:
     let tk = st.motion.to(id("findx", 0), (!st.query.is_empty()) as u8 as f32, 200.0, OUT_CUBIC);
     glyph_f(p, pm, "search", fx + 21.0, fy + fh / 2.0, 16.0, lerp(sub, accent, fk), s, false);
     let tid = id("typed-find", 0);
-    let shown = crate::typed::fit_end(p, &st.query, 13.0 * s, (find_w - 38.0 - 34.0) * s);
-    let end = p.typed(pm, tid, &shown, (fx + 38.0) * s, (fy + fh / 2.0) * s, 13.0 * s, text, 0) / s;
+    let end = p.typed_in(pm, tid, &st.query, (fx + 38.0) * s, (fy + fh / 2.0) * s, 13.0 * s, (find_w - 38.0 - 34.0) * s, text, 0, false) / s;
     let ha = crate::typed::hint(tid, st.query.is_empty());
     if ha > 0.01 { let t = p.fit("Search settings", 13.0 * s, 0, (find_w - 48.0) * s); p.text_k(pm, &t, (fx + 38.0) * s, (fy + fh / 2.0) * s, 13.0 * s, crate::typed::faded(sub, ha), 0); }
     if st.searching { Painter::pill(pm, (end + 1.0 - ha) * s, (fy + 10.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }

@@ -1,0 +1,31 @@
+#: sky #1a0716 #2c0c22
+#: +glow 0 400 560 560 #e95420 0.25
+#: <g fill="none" stroke="#e95420" stroke-width="1.6"><circle cy="400" r="262" opacity=".16"/><circle cy="400" r="350" opacity=".1"/><circle cy="400" r="450" opacity=".06"/></g>
+#: apart a
+#: hoop _h a 3,4,5
+#: fan h _h 72 0.5,0.5 0
+# Three friends run in from outside, take each other by the arms and turn as one circle
+fun Scene() { A.a = All("a"); A.h = All("h"); }
+fun Act() {
+  turn = 0 - (1 - Out3(G(0.1, 0.9))) * 7.2; there = G(0.94, 0.05);
+  if (E < 1) {
+    # their arms: a ring, seen only where an arm is
+    for (n = 0; n < 3; n++) { f = G(0.42 + n * 0.13, 0.26); m[n] = Wrap(turn - (1 - Back(f)) * 1.5 + n * 2.0944, 6.2832); wide[n] = 0.62 * Out3(f); on[n] = Cl(f * 4); }
+    for (i = 0; i < A.h.n; i++) {
+      a = 0; b = (i + 0.5) * 0.087266;
+      if (there < 1) for (n = 0; n < 3; n++) { d = Math.Abs(b - m[n]); if (d > 3.1416) d = 6.2832 - d; d = Cl((wide[n] - d) / 0.09) * on[n]; if (d > a) a = d; }
+      Show(A.h[i], 0, 0, a * (1 - there * there));
+    }
+    for (i = 3; i < 6; i++) Show(A.a[i], 0, 0, there);
+    for (i = 0; i < 3; i++) {
+      f = G(i * 0.09, 0.38); o = A.a[i]; x = o.x; y = o.y - 400;
+      for (j = 5; j >= 0; j--) {
+        q = 1 - Out3(f); if (j) q += j * 0.022 * Cl(q * 9);
+        a = q * 1.9 + turn; d = 1 + q * 4.4;
+        s = f * 6; if (j) s = 0.12 * (f > 0 && f < 1);
+        At(o, (x * Math.Cos(a) - y * Math.Sin(a)) * d, 400 + (x * Math.Sin(a) + y * Math.Cos(a)) * d, s);
+      }
+    }
+  }
+  Done(1, 0.7);
+}

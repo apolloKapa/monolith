@@ -254,6 +254,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Effects", key: "theme.shadow.distance", def: Lit::N(6.0), icon: "vertical_align_bottom", title: "Distance", desc: "How far down it falls (0 is all around)", ctl: Ctl::Number { from: -20.0, to: 30.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Not("theme.shadow.on", Lit::B(true), Lit::B(false)) },
     Row { page: "Effects", key: "theme.shadow.sideways", def: Lit::N(0.0), icon: "east", title: "Sideways", desc: "", ctl: Ctl::Number { from: -20.0, to: 20.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Not("theme.shadow.on", Lit::B(true), Lit::B(false)) },
     Row { page: "Effects", key: "theme.shadow.colour", def: Lit::S("black"), icon: "format_color_fill", title: "Colour", desc: "Black, a glow in the accent colour, or the text colour", ctl: Ctl::Choice(&[(Lit::S("black"), "Black"), (Lit::S("accent"), "Accent"), (Lit::S("ink"), "Text")]), show: Show::Not("theme.shadow.on", Lit::B(true), Lit::B(false)) },
+    Row { page: "Wallpaper", key: "", def: Lit::Null, icon: "deployed_code", title: "Wallpapers with your system's logo", desc: "Five of them, made here in its own colours, into your wallpapers folder", ctl: Ctl::Button { label: "Make them", act: "wallpaper.logo" }, show: Show::Always },
     Row { page: "Wallpaper", key: "wallpaper.dir", def: Lit::S(""), icon: "folder", title: "Wallpaper folder", desc: "Where the wallpaper picker looks", ctl: Ctl::Field { placeholder: "~/Pictures/Wallpapers" }, show: Show::Always },
     Row { page: "WallPlaylist", key: "wallpaper.playlist.on", def: Lit::B(false), icon: "slideshow", title: "Change the wallpaper by itself", desc: "A new wallpaper every few minutes, or at set times of day", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "WallPlaylist", key: "wallpaper.playlist.mode", def: Lit::S("every"), icon: "schedule", title: "When", desc: "Every few minutes, or at set times of day (a morning and an evening wallpaper)", ctl: Ctl::Choice(&[(Lit::S("every"), "Every few minutes"), (Lit::S("times"), "Times of day")]), show: Show::Is("wallpaper.playlist.on", Lit::B(false), Lit::B(true)) },
@@ -483,7 +484,11 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Pad", key: "gaming.keysWhen", def: Lit::S("always"), icon: "sports_esports", title: "Shown", desc: "", ctl: Ctl::Choice(&[(Lit::S("always"), "Always"), (Lit::S("game"), "While game mode is on")]), show: Show::Is("gaming.keys", Lit::B(false), Lit::B(true)) },
     Row { page: "Pad", key: "pad-add", def: Lit::Null, icon: "add", title: "Add a key", desc: "Click, then press them one after the other. Esc when you're done", ctl: Ctl::Keybind, show: Show::Always },
     Row { page: "Pad", key: "", def: Lit::Null, icon: "mouse", title: "Add a mouse button", desc: "", ctl: Ctl::Buttons(&[Btn { label: "Left", icon: "", act: "pad.add.272", primary: false, danger: false }, Btn { label: "Right", icon: "", act: "pad.add.273", primary: false, danger: false }, Btn { label: "Middle", icon: "", act: "pad.add.274", primary: false, danger: false }, Btn { label: "Side 1", icon: "", act: "pad.add.275", primary: false, danger: false }, Btn { label: "Side 2", icon: "", act: "pad.add.276", primary: false, danger: false }]), show: Show::Always },
-    Row { page: "Pad", key: "", def: Lit::Null, icon: "view_agenda", title: "Start from", desc: "In place of the keys there are now", ctl: Ctl::Buttons(&[Btn { label: "osu!", icon: "", act: "pad.set.osu", primary: false, danger: false }, Btn { label: "4 keys", icon: "", act: "pad.set.4k", primary: false, danger: false }, Btn { label: "7 keys", icon: "", act: "pad.set.7k", primary: false, danger: false }, Btn { label: "WASD", icon: "", act: "pad.set.wasd", primary: false, danger: false }]), show: Show::Always },
+    Row { page: "Pad", key: "", def: Lit::Null, icon: "view_agenda", title: "Start from", desc: "In place of the keys there are now. The letters are for typing: whoever sees your screen can read along, passwords too", ctl: Ctl::Buttons(&[Btn { label: "The letters", icon: "", act: "pad.set.letters", primary: false, danger: false }, Btn { label: "osu!", icon: "", act: "pad.set.osu", primary: false, danger: false }, Btn { label: "4 keys", icon: "", act: "pad.set.4k", primary: false, danger: false }, Btn { label: "7 keys", icon: "", act: "pad.set.7k", primary: false, danger: false }, Btn { label: "WASD", icon: "", act: "pad.set.wasd", primary: false, danger: false }]), show: Show::Always },
+    Row { page: "Pad", key: "gaming.pad.cat", def: Lit::B(false), icon: "bongocat", title: "Bongo cat", desc: "A cat over the keys that taps the ones you press. The bar has one too: Bar → Layout & modules → Bongo cat", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Pad", key: "gaming.pad.catKind", def: Lit::S("4k"), icon: "bongocat", title: "Which cat", desc: "4 and 7 keys: the keys you picked, from left to right. The first two show every key you press: whoever sees your screen can read along, passwords too", ctl: Ctl::Choice(&[(Lit::S("mouse"), "Follows the mouse"), (Lit::S("keyboard"), "Full keyboard"), (Lit::S("4k"), "4 keys"), (Lit::S("7k"), "7 keys"), (Lit::S("own"), "Monolith's own")]), show: Show::Is("gaming.pad.cat", Lit::B(false), Lit::B(true)) },
+    Row { page: "Pad", key: "gaming.pad.catOnly", def: Lit::B(false), icon: "visibility_off", title: "Only the cat", desc: "Without the keys under it", ctl: Ctl::Toggle, show: Show::When(real_cat) },
+    Row { page: "Pad", key: "gaming.pad.catFur", def: Lit::S("white"), icon: "palette", title: "The cat's fur", desc: "", ctl: Ctl::Choice(&[(Lit::S("white"), "White"), (Lit::S("black"), "Black"), (Lit::S("ginger"), "Ginger"), (Lit::S("grey"), "Grey"), (Lit::S("accent"), "Accent"), (Lit::S("text"), "Like the text")]), show: Show::When(own_cat) },
     Row { page: "Pad", key: "gaming.pad.numbers", def: Lit::Null, icon: "speed", title: "Numbers under the keys", desc: "KPS: keys a second", ctl: Ctl::Multi("padnums"), show: Show::Always },
     Row { page: "Pad", key: "gaming.pad.under", def: Lit::S("count"), icon: "percent", title: "On each key", desc: "", ctl: Ctl::Choice(&[(Lit::S("count"), "Times pressed"), (Lit::S("kps"), "Its own KPS"), (Lit::S("none"), "Nothing")]), show: Show::Always },
     Row { page: "Pad", key: "", def: Lit::Null, icon: "restart_alt", title: "Count from zero", desc: "Also: monolith overlay keys reset, for a shortcut of your own", ctl: Ctl::Button { label: "Reset", act: "pad.reset" }, show: Show::Always },
@@ -632,6 +637,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Login", key: "login.accent", def: Lit::S(""), icon: "palette", title: "Accent", desc: "The arrow and the ring round the box: #rrggbb, or empty for your accent", ctl: Ctl::Field { placeholder: "#rrggbb" }, show: Show::When(login_theme) },
     Row { page: "Login", key: "login.autoenter", def: Lit::B(false), icon: "password", title: "Press Enter for me", desc: "You're logged in as soon as your whole password is typed. Press Enter yourself the first time: the login screen remembers how long the password is, never the password itself", ctl: Ctl::Toggle, show: Show::When(login_theme) },
     // (what SDDM's own rules say, not a setting kept here; switching it on shows the warning under it)
+    Row { page: "Boot", key: "boot:on", def: Lit::B(false), icon: "power_settings_new", title: "Plymouth", desc: "Shows the boot animation when this computer starts and shuts down. Off: plain text", ctl: Ctl::Toggle, show: Show::When(crate::bootpage::can_switch) },
     Row { page: "Login", key: "login:nopass", def: Lit::B(false), icon: "lock_open", title: "Log in without a password", desc: "Enter is enough at the login screen. The lock screen and admin tasks still ask", ctl: Ctl::Toggle, show: Show::When(login_nopass_can) },
     Row { page: "Login", key: "login.power", def: Lit::B(true), icon: "power_settings_new", title: "Power buttons", desc: "Sleep, restart and power off, bottom right", ctl: Ctl::Toggle, show: Show::When(login_theme) },
     Row { page: "Login", key: "login.session", def: Lit::B(true), icon: "desktop_windows", title: "Session", desc: "Which desktop to start, bottom left", ctl: Ctl::Toggle, show: Show::When(login_theme) },
@@ -1153,6 +1159,11 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:place")), def: Lit::S("top-right"), icon: "", title: "Where it sits", desc: "", ctl: Ctl::Choice(PLACES), show: Show::Always }));
             out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:show")), def: Lit::S("bar"), icon: "", title: "When it shows", desc: "", ctl: Ctl::Choice(SHOWS), show: Show::Always }));
             out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:scale")), def: Lit::N(1.0), icon: "", title: "Size", desc: "", ctl: Ctl::Number { from: 0.6, to: 1.6, step: 0.01, scale: 1.0, unit: "%", zero: "" }, show: Show::Always }));
+            // (how far from the side, and from the top or bottom: in the middle of an edge only that one)
+            let place = v["bar"]["minis"][i]["place"].as_str().unwrap_or("top-right");
+            let far = Ctl::Number { from: 0.0, to: 400.0, step: 1.0, scale: 1.0, unit: "px", zero: "" };
+            if place.starts_with("top") || place.starts_with("bottom") { out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:offEdge")), def: Lit::N(8.0), icon: "", title: if place.starts_with("top") { "Distance from the top" } else { "Distance from the bottom" }, desc: "", ctl: far, show: Show::Always })); }
+            if place.ends_with("left") || place.ends_with("right") { out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:offSide")), def: Lit::N(8.0), icon: "", title: "Distance from the side", desc: "", ctl: far, show: Show::Always })); }
             out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:clear")), def: Lit::B(true), icon: "", title: "Windows keep clear of it", desc: "", ctl: Ctl::Toggle, show: Show::Always }));
         }
         return out;
@@ -1716,8 +1727,8 @@ pub fn multi_opts(src: &str) -> Vec<(String, String)> {
     match src {
         "stats" => [("cpu", "CPU"), ("mem", "Memory"), ("temp", "CPU °"), ("gpu", "GPU"), ("vram", "VRAM"), ("gtemp", "GPU °")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         "captools" => [("copy", "Copy  (Ctrl+C)"), ("edit", "Edit  (E)"), ("pin", "Pin on screen  (P)"), ("text", "Read text  (T)"), ("translate", "Translate  (L)"), ("qr", "QR code  (Q)")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
-        m if m.starts_with("minimods") => ["workspaces", "clock", "weather", "media", "visualizer", "stats", "gaming", "tray", "notifications", "network", "sound", "power", "title", "keyboard", "battery", "search", "nightlight", "awake", "shuffle"]
-            .iter().map(|x| (x.to_string(), { let mut c = x.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() })).collect(),
+        m if m.starts_with("minimods") => ["workspaces", "clock", "weather", "media", "visualizer", "stats", "gaming", "tray", "notifications", "network", "sound", "power", "title", "keyboard", "battery", "search", "nightlight", "awake", "shuffle", "bongocat"]
+            .iter().map(|x| (x.to_string(), if *x == "bongocat" { "Bongo cat".to_string() } else { let mut c = x.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() })).collect(),
         "noteapps" => crate::notify::apps().into_iter().map(|a| (a.clone(), a)).collect(),
         "padnums" => crate::gamehud::NUMBERS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         "scripts" => crate::reader::SCRIPTS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
@@ -1865,6 +1876,11 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
         let (i, what) = rest.split_once(':').unwrap_or(("0", ""));
         let m = &v["bar"]["minis"][i.parse::<usize>().unwrap_or(0)];
         if what == "scale" { return num(m["scale"].as_f64().filter(|k| *k > 0.0).map_or(1.0, |k| k.clamp(0.6, 1.6))); }
+        // (not set: how far it is by itself)
+        if what == "offSide" || what == "offEdge" {
+            let own = crate::MINI_AT.lock().ok().and_then(|a| a.get(i.parse::<usize>().ok()?).copied()).unwrap_or((8, 8));
+            return num(m[what].as_f64().unwrap_or(if what == "offSide" { own.0 } else { own.1 } as f64).clamp(0.0, 400.0));
+        }
         if what == "clear" { return Value::Bool(m["clear"].as_bool() != Some(false)); }
         if what == "place" { return Value::String(m["place"].as_str().unwrap_or("top-right").to_string()); }
         return m[what].clone().as_str().map(|x| Value::String(x.into())).unwrap_or_else(|| Value::String(if what == "show" { "bar".into() } else { String::new() }));
@@ -1886,6 +1902,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(n) = r.key.strip_prefix("disprot:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("rot:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("swayhdr:") { return (defapps().get(&format!("hdr:{n}")).is_some_and(|x| x.0 == "1")).into(); }
     if r.key == "login:nopass" { return Value::Bool(login_nopass()); }
+    if r.key == "boot:on" { return Value::Bool(crate::bootpage::plymouth() == Some(true)); }
     if let Some(n) = r.key.strip_prefix("mainscreen:") { return Value::Bool(main_screen().as_deref() == Some(n)); }
     if r.key == "bedrock:x11real" { return Value::Bool(crate::winlook::bedrock_x11_real()); }
     if let Some(n) = r.key.strip_prefix("hyprhdr:") { return (defapps().get(&format!("hdr:{n}")).is_some_and(|x| x.0 == "1")).into(); }
@@ -2558,6 +2575,9 @@ fn others(v: &Value) -> bool { !islands(v) }
 fn others_scene(v: &Value) -> bool { !islands(v) && crate::prefisl::mine(v).scene }
 fn wooded(v: &Value) -> bool { let m = crate::prefisl::mine(v); m.scene && !m.sand }
 fn deserted(v: &Value) -> bool { let m = crate::prefisl::mine(v); m.scene && m.sand }
+fn pad_cat(v: &Value) -> Option<bool> { let g = &v["gaming"]["pad"]; (g["cat"].as_bool() == Some(true)).then(|| crate::catreal::Kind::of(g["catKind"].as_str().unwrap_or(crate::cat::PAD_KIND)).is_some()) }
+fn real_cat(v: &Value) -> bool { pad_cat(v) == Some(true) }
+fn own_cat(v: &Value) -> bool { pad_cat(v) == Some(false) }
 fn many_screens(_: &Value) -> bool { SCREENS.load(std::sync::atomic::Ordering::Relaxed) > 1 }
 /// (Theme.material: the one picked, else the style's own)
 fn has_material(v: &Value) -> bool {
@@ -2903,11 +2923,11 @@ pub struct Prefs {
     pub pop_q: String,
     pub query: String,
     pub searching: bool,
-    /// the search box's last click (a second one soon after: all of its text selected)
-    pub search_click: Option<std::time::Instant>,
     /// niri's config, what this page's rows need of it
     pub niri: serde_json::Map<String, Value>,
     pub rows: Vec<&'static Row>,
+    /// those that come and go under a switch, on their way
+    folds: crate::preffold::Folds,
     /// what the search found: (its page's tab, title, where/what)
     pub results: Vec<(&'static str, &'static str, String)>,
     /// with the pages on top (prefrail.rs): the list under "More" open, the found settings' scroll,
@@ -3022,7 +3042,7 @@ impl Prefs {
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { row_turn: (0.0, None), nav: false, says: Vec::new(), card_rows: [2, 1, 0], look_was: None, cross_h: 0.0, kb: None, in_view: Vec::new(), res_show: None, more_tabs: false, res_scroll: 0.0, max_res: 0.0, res_glide: Default::default(), isl: Default::default(), rail_at: None, rail_cat: None, rec_from: None, rec_held: [false; 4], pending_scroll: false, found: None, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, reveal: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_shown: POP_ROWS, pop_track: [0.0; 3], pop_bar: None, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, dock_top: 0.0, cp_shown: Default::default(), cp_presets: Vec::new(), cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None, page_kept: None, guest: None };
+        let mut p = Prefs { folds: Default::default(), row_turn: (0.0, None), nav: false, says: Vec::new(), card_rows: [2, 1, 0], look_was: None, cross_h: 0.0, kb: None, in_view: Vec::new(), res_show: None, more_tabs: false, res_scroll: 0.0, max_res: 0.0, res_glide: Default::default(), isl: Default::default(), rail_at: None, rail_cat: None, rec_from: None, rec_held: [false; 4], pending_scroll: false, found: None, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, reveal: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_shown: POP_ROWS, pop_track: [0.0; 3], pop_bar: None, pop_q: String::new(), query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, dock_top: 0.0, cp_shown: Default::default(), cp_presets: Vec::new(), cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None, page_kept: None, guest: None };
         p.refresh();
         p
     }
@@ -3035,6 +3055,9 @@ impl Prefs {
     /// its rows made again from the settings it has (tests change those by hand)
     #[cfg(test)]
     pub fn again(&mut self) { self.rows = rows_of(&self.v, &self.niri, self.file()); }
+    /// the same as a switch pressed has them made again: they fold
+    #[cfg(test)]
+    pub fn switched(&mut self) { let new = rows_of(&self.v, &self.niri, self.file()); let old = std::mem::take(&mut self.rows); self.rows = self.folds.turn(&old, new, (self.tab, self.pgen)); }
     pub fn refresh(&mut self) { self.refresh_with(false) }
     /// `listed`: only because the page's own list came in (it isn't asked for again)
     pub fn refresh_with(&mut self, listed: bool) {
@@ -3043,6 +3066,12 @@ impl Prefs {
         self.refresh_now(listed);
         // (a page that asks other programs before it shows: the log says which)
         if at.elapsed().as_millis() >= 40 { eprintln!("slow: settings page {} {} ms", self.file(), at.elapsed().as_millis()); }
+    }
+    /// how far a row has come up into its place, the page just opened. One that comes under a switch,
+    /// or into view because of that, is simply there: it unfolds, it doesn't fade in on top of that
+    fn rise(&mut self, i: usize, rid: u64, delay: f32, ms: f32) -> f32 {
+        if self.folds.moving() || self.folds.came(i) { self.motion.there(rid, 1.0); }
+        self.motion.arrive(rid, 0.0, 1.0, delay, ms, crate::draw::OUT_CUBIC)
     }
     fn refresh_now(&mut self, listed: bool) {
         self.v = load_raw();
@@ -3100,7 +3129,9 @@ impl Prefs {
         crate::prof::mark("before");
         self.niri = niri_read(&specs);
         crate::prof::mark("wm");
-        self.rows = rows_of(&self.v, &self.niri, self.file());
+        let new = rows_of(&self.v, &self.niri, self.file());
+        // (a list that came in by itself is just there)
+        self.rows = if listed { new } else { let old = std::mem::take(&mut self.rows); self.folds.turn(&old, new, (self.tab, self.pgen)) };
         crate::prof::mark("rows");
         self.find();
         crate::prof::mark("find");
@@ -3312,6 +3343,12 @@ impl Prefs {
         if !matches!(hit, Hit::Search) && self.searching && !matches!(hit, Hit::Result(_)) && !(matches!(hit, Hit::Set("noop", "")) && crate::prefrail::on(self)) { self.searching = false; }
         if !matches!(hit, Hit::MoreTabs) { self.more_tabs = false; }
         if let Some(d) = commit { return d; }
+        // (the box being typed in pressed again: only its caret moves (typed::press_at). It was opened
+        // anew with what's kept in the settings: what had been typed was gone)
+        if let Some((j, _)) = &self.editing {
+            let field = |k: usize| self.rows.get(k).is_some_and(|r| matches!(r.ctl, Ctl::Field { .. } | Ctl::FieldBtn { .. }));
+            if matches!(hit, Hit::Field(k) | Hit::NumEdit(k) if k == *j) || matches!(hit, Hit::Row(k) if k == *j && field(k)) { return Do::Nothing; }
+        }
         match hit {
             Hit::Close => Do::Close,
             Hit::MoreTabs => { self.more_tabs = !self.more_tabs; Do::Nothing }
@@ -3454,11 +3491,7 @@ impl Prefs {
                 _ => Do::Nothing,
             },
             Hit::Search => {
-                // (a double click: all of it selected, to type over, delete, copy)
-                let double = self.search_click.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400));
-                self.search_click = if double { None } else { Some(std::time::Instant::now()) };
-                // (one click: the caret where it was clicked, put there already (typed::press_at))
-                if double { crate::typed::select_all(&self.query); }
+                // (the caret where it was clicked, a word or all of it: put there already, typed::press_at)
                 self.searching = true; Do::Nothing
             }
             Hit::Result(i) => {
@@ -4016,13 +4049,22 @@ fn desc_now(st: &Prefs, r: &Row, val: &Value) -> String {
 /// the window at `progress`; where its controls are (logical boxes). Drawn as the shell's
 /// hub/SettingsPage.qml and its ui/ parts were, to their sizes, with what moved moving (st.motion)
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, st: &mut Prefs) -> Vec<(f32, f32, f32, f32, Hit)> {
+    let later = (st.editing.as_ref().map(|e| st.folds.later(e.0)), st.recording.map(|i| st.folds.later(i)));
+    if let Some(left) = st.folds.begin(&st.rows, (st.tab, st.pgen)) {
+        // (what was being typed in or pressed for is where it is now)
+        st.rows = left;
+        if let Some(n) = later.0 { match (n, st.editing.as_mut()) { (Some(n), Some(e)) => e.0 = n, _ => st.editing = None } }
+        if let Some(n) = later.1 { st.recording = n; }
+        st.motion.moving = true;
+    }
     let look = crate::preflooks::of(st);
     if st.look_was != Some(look) { st.look_was = Some(look); st.nav = look == Some(crate::preflooks::Look::Cross); }
     let as_ = crate::preflooks::begin(p, look, { let m = crate::prefisl::mine(&st.v); m.scene && m.solid < 0.5 });
     let mut hits = paint_once(p, canvas, w, h, s, progress, st);
+    st.isl.drawn = 1;
     // (Islands: a piece is drawn before what's on it, as tall as it was last time. One that came
     // out another size, or a page just opened: drawn again at once, now that it's known)
-    for _ in 0..3 { if !st.isl.again || !crate::prefisl::on(st) { break; } hits = paint_once(p, canvas, w, h, s, progress, st); }
+    for _ in 0..3 { if !st.isl.again || !crate::prefisl::on(st) { break; } hits = paint_once(p, canvas, w, h, s, progress, st); st.isl.drawn += 1; }
     crate::preflooks::end(p, as_);
     hits
 }
@@ -4125,9 +4167,12 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
             Painter::pill(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s, frame);
         }
         let (bx, by, bw, bh) = crate::joined::boxed(fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s);
+        crate::prof::mark("base");
         crate::finish::panel(&mut pm, bx, by, bw, bh, (22.0 - fw) * s, s, accent);
         crate::finish::glass_pane(&mut pm, bx, by, bw, bh, (22.0 - fw) * s);
+        crate::prof::mark("finish");
         crate::finish::lava(&mut pm, bx, by, bw, bh, p.colors.accent, crate::draw::clock_s());
+        crate::prof::mark("lava");
         crate::finish::waves(&mut pm, bx, by, bw, bh, p.colors.accent, 0.0, 0.5);
         // (kept from here when the lines move: they go over this, under the title and the list)
         if scan { st.chrome = Some((bg_key.clone(), pm.as_ref().data().to_vec())); crate::finish::real_keep("prefs", &bg_key); }
@@ -4143,7 +4188,15 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
             // (something moves in its sky: that comes between the scene, which is kept, and the pieces)
             if sky.is_none() { between(p, &mut pm); }
         } else if let Some(l) = more { crate::preflooks::back(l, p, &mut pm, st, wl, hl, at, (22.0 - fw) * s, s); }
-        if !scan { st.chrome = Some((bg_key.clone(), pm.as_ref().data().to_vec())); crate::finish::real_keep("prefs", &bg_key); }
+        crate::prof::mark("pieces");
+        // (into what it was kept in before: with a background that moves this is every picture,
+        // and new room for a whole window each time cost more than the copy)
+        if !scan {
+            let mut kept = st.chrome.take().map(|c| c.1).unwrap_or_default();
+            kept.resize(pm.as_ref().data().len(), 0);
+            kept.copy_from_slice(pm.as_ref().data());
+            st.chrome = Some((bg_key.clone(), kept)); crate::finish::real_keep("prefs", &bg_key);
+        }
     }
 
     // (something moves behind the page, rain, stars, Cyberpunk's lines, the sea: a page kept for
@@ -4179,8 +4232,7 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
         boxed(&mut pm, fx, fy, fw, 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
         // (what's typed arrives letter by letter, the caret gliding after it: typed.rs)
         let tid = id("typed-find", 0);
-        let shown = crate::typed::fit_end(p, &st.query, 12.0 * s, (fw - 14.0 - 36.0) * s);
-        let qe = p.typed(&mut pm, tid, &shown, (fx + 14.0) * s, (fy + 20.0) * s, 12.0 * s, text, 0) / s;
+        let qe = p.typed_in(&mut pm, tid, &st.query, (fx + 14.0) * s, (fy + 20.0) * s, 12.0 * s, (fw - 14.0 - 36.0) * s, text, 0, false) / s;
         let ha = crate::typed::hint(tid, st.query.is_empty());
         if ha > 0.01 { p.text_k(&mut pm, "Search settings", (fx + 14.0) * s, (fy + 20.0) * s, 11.0 * s, crate::typed::faded(sub, ha), 0); }
         if st.searching { Painter::pill(&mut pm, (qe + 1.0 - ha) * s, (fy + 11.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
@@ -4381,24 +4433,39 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
     let (mut pxo, mut pwo) = (px0, pw);
     let mut lay = isl.then(|| {
         let mut own = std::mem::take(&mut st.isl);
-        let l = crate::prefisl::Lay::new(&mut own, st.tab, &rows, px0, pw, start, |k, w| crate::barpage::part(p, None, k, px0, start, w, s, st, &mut Vec::new()));
+        let folds = std::mem::take(&mut st.folds);
+        let l = crate::prefisl::Lay::new(&mut own, st.tab, &rows, px0, pw, start, &folds, |k, w| crate::barpage::part(p, None, k, px0, start, w, s, st, &mut Vec::new()));
         st.isl = own;
+        st.folds = folds;
         l
     });
     let mut card_from: Option<f32> = None;
+    if st.folds.moving() { st.motion.moving = true; }
+    let mut run: Option<crate::preffold::Run> = None;
     for (i, r) in rows.iter().enumerate() {
-        let rid = pgen.wrapping_mul(4096) + i;
+        let rid = pgen.wrapping_mul(4096) + st.folds.slot(i);
+        // (rows on their way in or out under a switch: drawn in full, cut where they've got to)
+        let fk = st.folds.k(i);
+        if run.as_ref().is_some_and(|q| !q.goes_on(fk) || lay.as_ref().is_some_and(|l| l.begins(&st.isl, i))) { if let Some(q) = run.take() { y = q.end(&mut pm, y, &mut hits, &mut st.folds, s); } }
         // (Islands: a group begins, on a piece of its own)
-        if let Some((x, yy, w, h)) = lay.as_mut().and_then(|l| l.open(&mut st.isl, i, y)) {
+        if let Some((x, yy, w, h)) = lay.as_mut().and_then(|l| l.open(&mut st.isl, i, y, &mut st.folds)) {
             if h > 0.0 && in_view(yy - 24.0, h + 48.0) {
-                crate::prefisl::piece(p, &mut pm, x, yy + shift_all, w, h, page_op, s);
+                crate::prefisl::piece(p, &mut pm, x, yy + shift_all, w, h, page_op * (lay.as_ref().map_or(1.0, |l| l.part()) * 3.0).min(1.0), s);
                 st.isl.boxes.push([x, yy + shift_all, w, h]);
                 // (its rows rise in over it, not over the forest)
                 if let Some(b) = before.as_mut() { keep_part(b, &pm, x * s, (yy + shift_all) * s, w * s, h * s); }
             }
+            let part = lay.as_ref().map_or(1.0, |l| l.part());
             (pxo, pwo, y) = crate::prefisl::inside(x, yy, w, h, r);
+            st.folds.grew += (y - yy) * lay.as_ref().map_or(0.0, |l| l.by());
+            y = yy + (y - yy) * part;
             // (a piece that begins with a line without a name: the piece's edge is that)
             if matches!(r.ctl, Ctl::Custom("line")) { continue; }
+        }
+        if fk.0 < 1.0 {
+            if run.is_none() { run = Some(crate::preffold::Run::new(&pm, fk, st.folds.by(i), y, hits.len(), s)); }
+            // (they unfold: they don't rise in as well)
+            st.motion.set(id("rise", rid), 1.0);
         }
         // (inside the card: the rows 12 in on each side)
         let inside = card_span.is_some_and(|(a, b)| i > a && i < b);
@@ -4431,7 +4498,7 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
                 }
             }
             if in_view(y, 32.0) {
-                let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + page_now - ptop).max(0.0) * 0.15).min(120.0), 280.0, OUT_CUBIC);
+                let e = st.rise(i, id("rise", rid), ((y + page_now - ptop).max(0.0) * 0.15).min(120.0), 280.0);
                 // (a whole sentence isn't a heading: as it's written)
                 if rail && !sentence { crate::prefrail::head_words(p, &mut pm, r.title, px0, y - 4.0 + mid + (1.0 - e) * 16.0 + shift_all, pw, s, alpha(sub, e * page_op)); }
                 else { p.text_k(&mut pm, r.title, (px0 + if rail { 0.0 } else { 8.0 }) * s, (y + 16.0 + (1.0 - e) * 16.0 + shift_all) * s, 12.0 * s, alpha(sub, e * page_op), 5); }
@@ -4485,7 +4552,7 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
                     pw - wide - 8.0
                 } else { pw };
                 let tid = id("typed-box", i);
-                let end = p.typed(&mut pm, tid, &shown_t, (px0 + 14.0) * s, (yy + 20.0) * s, 12.0 * s, text, 0) / s;
+                let end = p.typed_in(&mut pm, tid, &shown_t, (px0 + 14.0) * s, (yy + 20.0) * s, 12.0 * s, (pw - 28.0).max(20.0) * s, text, 0, false) / s;
                 let ha = crate::typed::hint(tid, empty);
                 if ha > 0.01 { p.text_k(&mut pm, &ph, (px0 + 14.0) * s, (yy + 20.0) * s, 11.0 * s, crate::typed::faded(sub, ha), 0); }
                 if editing.is_some() { Painter::pill(&mut pm, (end + 1.0 - ha) * s, (yy + 11.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
@@ -4509,7 +4576,7 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
                     // (a button on it: a little room before the first row)
                     let tall = if kind == "small:Clean up" { tall.max(mid + 18.0) } else { tall };
                     if in_view(y, tall) {
-                        let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + page_now - ptop).max(0.0) * 0.15).min(120.0), 280.0, OUT_CUBIC);
+                        let e = st.rise(i, id("rise", rid), ((y + page_now - ptop).max(0.0) * 0.15).min(120.0), 280.0);
                         let at = y + mid + (1.0 - e) * 16.0 + shift_all;
                         let own = crate::pages::head_button(p, Some(&mut pm), kind, px0 + pw, at, e * page_op, st, &mut hits, s);
                         crate::prefrail::head_words(p, &mut pm, t.trim_start_matches('^'), px0, at, pw - own, s, alpha(sub, e * page_op));
@@ -4530,7 +4597,7 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
             let ph = crate::barpage::part(p, None, kind, px0, y, pw, s, st, &mut Vec::new());
             if ph <= 0.0 { y += ph; continue; }
             if in_view(y - 20.0, ph + 40.0) {
-                let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + page_now - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);
+                let e = st.rise(i, id("rise", rid), ((y + page_now - ptop).max(0.0) * 0.18).min(140.0), 240.0);
                 let yy = y + (1.0 - e) * 16.0 + shift_all;
                 crate::barpage::part(p, Some(&mut pm), kind, px0, yy, pw, s, st, &mut hits);
                 if e * page_op < 0.999 {
@@ -4646,6 +4713,8 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
         if let Some(l) = lay.as_mut() { if lines.len() > if text_room < 260.0 { 3 } else { 5 } || p.width_k(r.title, title_px * s, 0) > text_room * s { l.tight(&mut st.isl); } }
         let texts_h = title_ln + if lines.is_empty() { 0.0 } else { 2.0 + lines.len() as f32 * desc_ln };
         let rh = match &keys { Some(k) => (texts_h + 22.0).max(56.0).max(k.2 as f32 * crate::keyspage::LINE + 14.0), None => (texts_h + 24.0).max(row_min) };
+        // (as rows come and go under a switch, one whose words need another line now grows into it)
+        let rh = st.folds.tall(i, rh);
         // (a multi-pick: its chips in rows under the words, as many rows as they take)
         let multi: Vec<(String, String)> = if let Ctl::Multi(src) = r.ctl { multi_opts(src) } else { Vec::new() };
         // (the capture menu's tools: chips with icons in a box of their own under the row, as Capture.qml)
@@ -4685,7 +4754,7 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
         }
         if in_view(row_y - 30.0, rh + 60.0) {
             // (rising in: 16 px up into place as it fades in, later the further down the page it is)
-            let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((row_y + page_now - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);
+            let e = st.rise(i, id("rise", rid), ((row_y + page_now - ptop).max(0.0) * 0.18).min(140.0), 240.0);
             let op = e * page_op;
             let y = row_y + (1.0 - e) * 16.0 + shift_all;
             let hov = st.hover.as_ref().is_some_and(|h| h.row() == Some(i)) || st.popup == Some(i);
@@ -5124,18 +5193,18 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
                     let shown_t = editing.clone().unwrap_or_else(|| { let t = val.as_str().unwrap_or("").to_string(); if !home.is_empty() && t.starts_with(&format!("{home}/")) { format!("~{}", &t[home.len()..]) } else { t } });
                     let empty = shown_t.is_empty();
                     let hpx = if rail { 12.0 } else { 11.0 };
-                    let (mut t, col, px) = if empty { (placeholder.to_string(), sub, hpx) } else { (shown_t, text, 12.0) };
+                    let (mut t, col, px) = if empty { (crate::deskicons::tilde_here(placeholder), sub, hpx) } else { (shown_t, text, 12.0) };
                     // (longer than the box: its end, which is where you type)
                     let long = p.width(&t, px * s) / s > fw - 28.0;
                     if long {
                         if empty { while !t.is_empty() && p.width(&format!("{t}…"), px * s) / s > fw - 28.0 { t.pop(); } t.push('…'); }
-                        else { while !t.is_empty() && p.width(&format!("…{t}"), px * s) / s > fw - 28.0 { t.remove(0); } t = format!("…{t}"); }
+                        else if editing.is_none() { while !t.is_empty() && p.width(&format!("…{t}"), px * s) / s > fw - 28.0 { t.remove(0); } t = format!("…{t}"); }
                     }
-                    // (being typed in, and all of it showing: its letters arrive one by one, typed.rs.
-                    // Cut at its start it moves along as a whole, so it's drawn as it is)
-                    if editing.is_some() && !(long && !empty) {
+                    // (being typed in: its letters arrive one by one, typed.rs. Longer than the box it
+                    // moves along with the caret)
+                    if editing.is_some() {
                         let tid = id("typed-fld", i);
-                        let end = p.typed(&mut pm, tid, if empty { "" } else { &t }, (cx + 14.0) * s, mid * s, 12.0 * s, text, 0) / s;
+                        let end = p.typed_in(&mut pm, tid, if empty { "" } else { &t }, (cx + 14.0) * s, mid * s, 12.0 * s, (fw - 28.0).max(20.0) * s, text, 0, false) / s;
                         let ha = crate::typed::hint(tid, empty);
                         if ha > 0.01 { let hint = if empty { t.clone() } else { placeholder.to_string() }; if !(long && !empty) && p.width(&hint, hpx * s) / s <= fw - 28.0 || empty { p.text_k(&mut pm, &hint, (cx + 14.0) * s, mid * s, hpx * s, crate::typed::faded(sub, ha), 0); } }
                         Painter::pill(&mut pm, (end + 1.0 - ha) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0, accent);
@@ -5221,7 +5290,8 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
         } else { st.motion.to(id("rise", rid), 1.0, 0.0, OUT_CUBIC); }
         y += place.as_ref().map_or(rh + if rail { 1.0 } else { 8.0 }, |pl| pl.advance);
     }
-    if let Some(l) = lay.as_mut() { y = l.done(&mut st.isl, y) + 10.0; }
+    if let Some(q) = run.take() { y = q.end(&mut pm, y, &mut hits, &mut st.folds, s); }
+    if let Some(l) = lay.as_mut() { y = l.done(&mut st.isl, y, &mut st.folds) + 10.0; }
     st.rising = rising;
     if rising { st.motion.moving = true; }
     st.max_scroll = (y + page_now - page_bottom + 8.0).max(0.0);
@@ -5336,8 +5406,9 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
                     // (what's typed, or what to do; a line under it)
                     glyph_f(p, &mut t, "search", 22.0, oy + 17.0, 16.0, sub, s, false);
                     let tid = id("typed-pop", 0);
-                    let shown = crate::typed::fit_end(p, &st.pop_q, 12.0 * s, (lw - 38.0 - 16.0) * s);
-                    let qe = p.typed(&mut t, tid, &shown, 38.0 * s, (oy + 17.0) * s, 12.0 * s, text, 0) / s;
+                    let qe = p.typed_in(&mut t, tid, &st.pop_q, 38.0 * s, (oy + 17.0) * s, 12.0 * s, (lw - 38.0 - 16.0) * s, text, 0, false) / s;
+                    // (drawn in the list's own picture, laid at lx, ly)
+                    crate::typed::moved_by(lx * s, ly * s);
                     let ha = crate::typed::hint(tid, st.pop_q.is_empty());
                     if ha > 0.01 { p.text_k(&mut t, "Type to search", 38.0 * s, (oy + 17.0) * s, 12.0 * s, crate::typed::faded(sub, ha), 0); }
                     if ha < 0.99 { Painter::pill(&mut t, (qe + 1.0) * s, (oy + 9.0) * s, 1.5 * s, 16.0 * s, 0.0, crate::typed::faded(accent, 1.0 - ha)); }
@@ -7501,6 +7572,25 @@ mod key_record_tests {
         // (one that's there: only its place)
         let l = Prefs::looked_up("warmth");
         assert!(l.iter().any(|r| r.1 == "Warmth" && !r.2.contains(" · ")), "{l:?}");
+    }
+
+    #[test]
+    fn a_box_pressed_again_keeps_whats_typed() {
+        let mut st = st();
+        let i = st.rows.iter().position(|r| matches!(r.ctl, Ctl::Field { .. } | Ctl::FieldBtn { .. })).unwrap();
+        for hit in [Hit::Field(i), Hit::Row(i)] {
+            st.editing = None;
+            st.press(hit.clone());
+            assert!(st.editing.as_ref().is_some_and(|e| e.0 == i));
+            st.editing = Some((i, "half a wo".into()));
+            assert!(matches!(st.press(hit), Do::Nothing));
+            assert_eq!(st.editing, Some((i, "half a wo".to_string())));
+        }
+        st.rows.extend(crate::prefs_data::ROWS.iter().find(|r| matches!(r.ctl, Ctl::Number { .. })));
+        let n = st.rows.len() - 1;
+        st.editing = Some((n, "12".into()));
+        st.press(Hit::NumEdit(n));
+        assert_eq!(st.editing, Some((n, "12".to_string())));
     }
 
     #[test]
