@@ -223,6 +223,7 @@ in
       enable = lib.mkDefault true;
       wayland.enable = lib.mkDefault true;
       theme = lib.mkDefault "monolith";
+      extraPackages = [ cfg.package ];
     };
 
     services.displayManager.sessionPackages =

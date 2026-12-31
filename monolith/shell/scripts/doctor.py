@@ -391,16 +391,17 @@ def theme_of(f):
 def c_login():
     t = sddm_theme()
     if not t or not has("sddm"): return SKIP
-    d = "/usr/share/sddm/themes/" + t
-    if not os.path.isdir(d):
-        if os.path.isdir("/usr/local/share/sddm/themes/" + t): return ok()
+    dirs = ["/run/current-system/sw/share/sddm/themes/" + t, "/usr/share/sddm/themes/" + t, "/usr/local/share/sddm/themes/" + t]
+    d = next((x for x in dirs if os.path.isdir(x)), "")
+    if not d:
+        if os.path.isdir("/nix/store"): return you("The login screen's theme ({}) isn't there: it falls back to a plain one", t, step="set programs.monolith.loginScreen = true (NixOS)")
         return you("The login screen's theme ({}) isn't there: it falls back to a plain one", t, step="monolith login-theme")
     if not os.access(d + "/Main.qml", os.R_OK): return you("The login screen can't read its theme ({})", t, step="sudo chmod -R a+rX " + d)
     if t != "monolith": return ok("{} (not Monolith's)", t)
     new = HERE + "/sddm/themes/monolith"
     if not os.path.isdir(new): new = os.path.dirname(HERE) + "/sddm/themes/monolith"
     try:
-        if any(not os.path.exists(d + f[len(new):]) or open(f, "rb").read() != open(d + f[len(new):], "rb").read() for f in [new + "/Main.qml"] + glob.glob(new + "/designs/*.qml")): return you("This Monolith brings a newer login screen than the one installed", step="monolith login-theme")
+        if not os.path.isdir("/nix/store") and any(not os.path.exists(d + f[len(new):]) or open(f, "rb").read() != open(d + f[len(new):], "rb").read() for f in [new + "/Main.qml"] + glob.glob(new + "/designs/*.qml")): return you("This Monolith brings a newer login screen than the one installed", step="monolith login-theme")
     except OSError: pass
     if os.path.isdir("/var/lib/monolith/login") and not os.access("/var/lib/monolith/login", os.W_OK): return you("Your changes don't reach the login screen: its folder isn't yours", step="monolith login-theme")
     return ok()
