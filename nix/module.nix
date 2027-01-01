@@ -278,6 +278,11 @@ in
       themePackages = [ bootAnimationTheme ];
     };
 
+    # shortcut: GTK IM rompe AltGr en latam sobre Wayland en Ghostty 1.4.0. Quitar cuando ghostty lo arregle.
+    environment.sessionVariables = lib.mkIf (cfg.terminal == "ghostty") {
+      GTK_IM_MODULE = "simple";
+    };
+
     services.displayManager.sessionPackages =
       lib.mkIf useBedrock [ (pkgs.runCommand "monolith-bedrock-session" { passthru.providedSessions = [ "bedrock" ]; } ''
         mkdir -p $out/share/wayland-sessions
