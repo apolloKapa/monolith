@@ -1619,6 +1619,11 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             if primary != *output {
                 return Some(primary);
             }
+            // (nothing to tell: its turn isn't used up. An app that asks a little later within this
+            // refresh, its picture drawn at once (redraw::early), is told then, not one later)
+            if states.cached_state.get::<smithay::wayland::compositor::SurfaceAttributes>().current().frame_callbacks.is_empty() {
+                return None;
+            }
             states.data_map.insert_if_missing_threadsafe(|| FrameTold(std::sync::Mutex::new(None)));
             let told = states.data_map.get::<FrameTold>()?;
             let mut told = told.0.lock().unwrap_or_else(|e| e.into_inner());

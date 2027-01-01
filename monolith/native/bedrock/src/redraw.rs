@@ -97,6 +97,36 @@ pub fn next_cycle(output: &smithay::output::Output) {
     }
 }
 
+/// an app's new picture came for a screen that waits for a reckoned refresh (kept with the output)
+struct Fresh(AtomicBool);
+
+/// a new picture of an app took effect that `output` shows
+pub fn fresh(output: &smithay::output::Output) {
+    output.user_data().insert_if_missing_threadsafe(|| Fresh(AtomicBool::new(false)));
+    if let Some(f) = output.user_data().get::<Fresh>() {
+        f.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// whether one came since the last ask
+pub fn fresh_take(output: &smithay::output::Output) -> bool {
+    output.user_data().get::<Fresh>().is_some_and(|f| f.0.swap(false, Ordering::Relaxed))
+}
+
+/// how many passes that turn out to draw nothing an app's pictures may bring within one refresh
+const EARLY: u8 = 2;
+
+/// A screen drew nothing at its last refresh and waits for when the next would be. Is it drawn now
+/// all the same? When an app's new picture came (`fresh`): it's late for the last refresh and in
+/// time for the next. It waited for that one to pass and was shown at the one after, and the app
+/// was told to go on only then: a game a little slower than the screen got half its frames (#141:
+/// 4.4 ms a frame on a 240 Hz screen, 227 a second possible, 120 shown). Nothing else (the mouse
+/// on another screen), and not again and again for pictures with nothing new in them (`empty` so
+/// far): that was 2000 passes a second
+pub fn early(fresh: bool, empty: u8) -> bool {
+    fresh && empty < EARLY
+}
+
 /// the frame log's counts for a screen since its last line: pictures handed to the screen, and
 /// refreshes that went by without one although the next was drawn in time (a picture late)
 static FLIPS: std::sync::Mutex<Vec<(String, u32, u32)>> = std::sync::Mutex::new(Vec::new());
@@ -228,6 +258,53 @@ pub fn trace_note(what: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One change, one picture: the next buffer being older isn't a reason to draw (vendored
+    /// smithay, `only_new`), and what it lacks is drawn with the next change
+    #[test]
+    fn nothing_new_is_not_drawn_again() {
+        use smithay::backend::renderer::damage::OutputDamageTracker;
+        use smithay::backend::renderer::element::{solid::SolidColorRenderElement, Id, Kind};
+        use smithay::utils::{Physical, Rectangle, Transform};
+        let (id, other) = (Id::new(), Id::new());
+        let boxed = |id: &Id, x: i32, n: usize| SolidColorRenderElement::new(id.clone(), Rectangle::<i32, Physical>::new((x, 0).into(), (10, 10).into()), n, [1.0f32, 0.0, 0.0, 1.0], Kind::Unspecified);
+        for only_new in [false, true] {
+            let mut t = OutputDamageTracker::new((100, 100), 1.0, Transform::Normal);
+            t.only_new(only_new);
+            let mut ask = |age: usize, a: usize, b: usize| {
+                let els = [boxed(&id, 0, a), boxed(&other, 50, b)];
+                t.damage_output(age, &els).unwrap().0.map(|d| d.iter().map(|r| r.loc.x).collect::<Vec<_>>())
+            };
+            // (new buffers: all of it, whatever the switch says)
+            assert!(ask(0, 1, 1).is_some());
+            assert!(ask(0, 1, 1).is_some());
+            // a change: drawn. Then nothing: only the other buffer is behind
+            assert_eq!(ask(2, 2, 1), Some(vec![0]));
+            assert_eq!(ask(2, 2, 1), (!only_new).then(|| vec![0]));
+            // another change: what that buffer lacked comes along
+            if only_new {
+                let mut d = ask(2, 2, 2).unwrap();
+                d.sort();
+                assert_eq!(d, vec![0, 50]);
+                assert_eq!(ask(1, 2, 2), None);
+            }
+        }
+    }
+
+    /// An app's late picture is drawn at once; nothing else is, and empty ones only so often
+    #[test]
+    fn a_late_picture_is_drawn_at_once() {
+        assert!(early(true, 0));
+        assert!(!early(false, 0));
+        assert!(!early(true, EARLY));
+        let o = smithay::output::Output::new("T-1".into(), smithay::output::PhysicalProperties {
+            size: (0, 0).into(), subpixel: smithay::output::Subpixel::Unknown, make: "".into(), model: "".into(),
+        });
+        assert!(!fresh_take(&o));
+        fresh(&o);
+        assert!(fresh_take(&o));
+        assert!(!fresh_take(&o));
+    }
     #[test]
     fn rests_only_when_still() {
         assert!(rest(false, false));

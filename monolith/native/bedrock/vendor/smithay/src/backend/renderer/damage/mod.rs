@@ -194,6 +194,8 @@ pub struct OutputDamageTracker {
     opaque_regions_index: Vec<Range<usize>>,
     element_opaque_regions: Vec<Rectangle<i32, Physical>>,
     element_visible_area_workhouse: Vec<Rectangle<i32, Physical>>,
+    // (Bedrock: see `only_new`)
+    only_new: bool,
     span: tracing::Span,
 }
 
@@ -259,6 +261,7 @@ impl OutputDamageTracker {
             opaque_regions_index: Default::default(),
             element_opaque_regions: Default::default(),
             element_visible_area_workhouse: Default::default(),
+            only_new: false,
             span: info_span!("renderer_damage"),
         }
     }
@@ -278,9 +281,16 @@ impl OutputDamageTracker {
             opaque_regions_index: Default::default(),
             element_opaque_regions: Default::default(),
             element_visible_area_workhouse: Default::default(),
+            only_new: false,
             last_state: Default::default(),
             span: info_span!("renderer_damage", output = output.name()),
         }
+    }
+
+    /// Bedrock: whether a render with nothing new in it is left out although older buffers lack
+    /// something (what's shown is right then). Only for who knows that the last render was shown
+    pub fn only_new(&mut self, yes: bool) {
+        self.only_new = yes;
     }
 
     /// Initialize a new [`OutputDamageTracker`] from an [`OutputModeSource`].
@@ -299,6 +309,7 @@ impl OutputDamageTracker {
             opaque_regions: Default::default(),
             opaque_regions_index: Default::default(),
             element_visible_area_workhouse: Default::default(),
+            only_new: false,
             last_state: Default::default(),
         }
     }
@@ -688,6 +699,16 @@ impl OutputDamageTracker {
         // That is all completely new damage, which we need to store for subsequent renders
         let mut new_damage = self.damage.clone();
         new_damage.shrink_to_fit();
+
+        // Bedrock: nothing new, and this buffer's own history is known: what's on the screen is
+        // right as it is. The older buffers' damage was added first, so each change was drawn and
+        // shown a second time, one refresh later, with nothing new in it, only to bring the next
+        // buffer up to date (that happens anyway, by its age, when there is something to draw). An
+        // app's frame that came meanwhile had to wait for that picture's refresh: #141
+        if self.only_new && self.damage.is_empty() && age > 0 && self.last_state.old_damage.len() >= age {
+            trace!("nothing new, exiting early");
+            return element_render_states;
+        }
 
         // We now add old damage states, if we have an age value
         if age > 0 && self.last_state.old_damage.len() >= age {

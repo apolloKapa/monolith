@@ -177,6 +177,10 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
         // picture (a dmabuf's fence, a syncobj point) or its time came (commit-timing). Those
         // later ones come from no client request, so they say so here (crate::redraw))
         crate::redraw::dirty();
+        // (and the screen that shows it may draw it at once: crate::redraw::early)
+        if let Some(o) = with_states(surface, |states| smithay::desktop::utils::surface_primary_scanout_output(surface, states)) {
+            crate::redraw::fresh(&o);
+        }
         // (a new picture in it: read before the handler takes it. Only while the frame rate is asked for)
         let drew = self.wm.ipc.frames.on()
             && with_states(surface, |states| {

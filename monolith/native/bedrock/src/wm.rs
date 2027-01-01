@@ -2644,6 +2644,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     Ok(ch) => wait_for(ch, Duration::from_secs(4)),
                     Err(e) => { tracing::warn!("systemctl: {e}"); false }
                 };
+                session_target();
                 // (both done: what Bedrock starts is told so (autostart). Not done, or not in
                 // time: `monolith start --login` hands the names over and restarts the portals
                 // itself, as before. The flag was set up front, and with the helper missing or
@@ -5615,6 +5616,44 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     }
 }
 
+/// The newest xdg-desktop-portal (1.22, seen on NixOS) is refused by systemd while its
+/// graphical-session.target isn't there: no screen sharing, no file pickers in sandboxed apps. That
+/// target can't be started by itself, only by a desktop's own one. Only where the portal asks for
+/// it: it brings along every service that waits for a desktop, other shells' bars and notifications
+/// among them, which Bedrock never started so far. It ends with the session (start-bedrock).
+fn session_target() {
+    use std::process::{Command, Stdio};
+    let sys = |args: &[&str]| {
+        let mut c = Command::new("systemctl");
+        c.arg("--user").args(args).stdin(Stdio::null()).stderr(Stdio::null());
+        c
+    };
+    let ask = |args: &[&str]| sys(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let needs = ask(&["show", "xdg-desktop-portal.service", "-p", "Requisite", "-p", "Requires", "-p", "BindsTo"]);
+    if !target_wanted(&needs, &ask(&["is-active", "graphical-session.target"])) {
+        return;
+    }
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("systemd/user")) else { return };
+    let unit = "[Unit]\nDescription=A Bedrock session\nBindsTo=graphical-session.target\nWants=graphical-session-pre.target\nAfter=graphical-session-pre.target\n";
+    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("bedrock-session.target"), unit)) {
+        tracing::warn!("systemd isn't told of the session: {e}");
+        return;
+    }
+    for args in [&["daemon-reload"][..], &["start", "--no-block", "bedrock-session.target"][..]] {
+        match sys(args).stdout(Stdio::null()).spawn() {
+            Ok(ch) => { wait_for(ch, Duration::from_secs(4)); }
+            Err(e) => tracing::warn!("systemctl: {e}"),
+        }
+    }
+    tracing::info!("systemd told that a desktop session is on (the portals ask for it)");
+}
+
+/// do the portals ask for graphical-session.target (`systemctl show`'s lines), with nobody having
+/// started it
+fn target_wanted(needs: &str, active: &str) -> bool {
+    needs.split(['=', ' ', '\n']).any(|w| w == "graphical-session.target") && !matches!(active, "active" | "activating")
+}
+
 /// a helper waited for, at most `limit` (then left to finish on its own, and waited for later
 /// so it's never a zombie)
 /// waited for, `limit` at most: true when it ended in time and well (else left to end by itself)
@@ -6046,5 +6085,19 @@ mod pull_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::target_wanted;
+
+    #[test]
+    fn systemd_is_told_of_the_session_only_where_the_portal_asks() {
+        assert!(target_wanted("Requires=\nRequisite=graphical-session.target\nBindsTo=", "inactive"));
+        assert!(target_wanted("Requires=dbus.service graphical-session.target\nRequisite=", "failed"));
+        assert!(!target_wanted("Requisite=graphical-session.target", "active"));
+        assert!(!target_wanted("Requires=dbus.service\nRequisite=\nBindsTo=", "inactive"));
+        assert!(!target_wanted("", ""));
     }
 }

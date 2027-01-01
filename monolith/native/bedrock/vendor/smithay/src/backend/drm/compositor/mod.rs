@@ -1060,6 +1060,8 @@ where
     primary_plane_damage_bag: DamageBag<i32, BufferCoords>,
     supports_fencing: bool,
     reset_pending: bool,
+    // (Bedrock: a picture was drawn that the screen hasn't taken: turned down, or never handed over)
+    unshown: bool,
     signaled_fence: Option<Arc<OwnedFd>>,
 
     framebuffer_exporter: F,
@@ -1245,7 +1247,7 @@ where
                         primary_plane_element_id: Id::new(),
                         primary_plane_damage_bag: DamageBag::new(4),
                         primary_is_opaque: is_opaque,
-                        reset_pending: true,
+                        reset_pending: true, unshown: true,
                         signaled_fence,
                         current_frame,
                         pending_frame: None,
@@ -1427,7 +1429,7 @@ where
             primary_plane_element_id: Id::new(),
             primary_plane_damage_bag: DamageBag::new(4),
             primary_is_opaque: is_opaque,
-            reset_pending: true,
+            reset_pending: true, unshown: true,
             signaled_fence,
             current_frame,
             pending_frame: None,
@@ -2239,6 +2241,14 @@ where
             let mut framebuffer = renderer
                 .bind(&mut dmabuf)
                 .map_err(|err| RenderFrameError::RenderFrame(OutputDamageTrackerError::Rendering(err)))?;
+            // (Bedrock: no picture for old damage alone (see the tracker). Not after an app's own
+            // picture was on the screen: this buffer is about to take its place, whatever it holds;
+            // nor when the whole state is set anew, or the last picture drawn never got there)
+            let shown_as_is = previous_state
+                .plane_state(self.surface.plane())
+                .map(|state| state.element_state.is_some())
+                .unwrap_or(true);
+            self.damage_tracker.only_new(allow_partial_update && !shown_as_is && !self.unshown);
             let render_res =
                 self.damage_tracker
                     .render_output(renderer, &mut framebuffer, age, &elements, clear_color);
@@ -2341,6 +2351,10 @@ where
             // we have to cleanup the renderer texture cache as this would
             // only happen implicit during rendering otherwise
             let _ = renderer.cleanup_texture_cache();
+        }
+
+        if render && !next_frame_state.plane_state(self.surface.plane()).is_some_and(|s| s.skip) {
+            self.unshown = true;
         }
 
         let primary_plane_element = if render {
@@ -2555,6 +2569,7 @@ where
     ) -> FrameResult<(), A, F> {
         match flip {
             Ok(_) => {
+                self.unshown = false;
                 if prepared_frame.kind == PreparedFrameKind::Full {
                     self.reset_pending = false;
                 }

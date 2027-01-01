@@ -175,6 +175,11 @@ fi
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
     bye() {
         systemctl --user stop 'xdg-desktop-portal*.service' >/dev/null 2>&1
+        # (the session's own target, where Bedrock started one: wm.rs, session_target)
+        if [ -f "$XDG_RUNTIME_DIR/systemd/user/bedrock-session.target" ]; then
+            systemctl --user stop bedrock-session.target >/dev/null 2>&1
+            rm -f "$XDG_RUNTIME_DIR/systemd/user/bedrock-session.target"
+        fi
         if systemctl --user show-environment 2>/dev/null | grep -qx 'XDG_CURRENT_DESKTOP=Bedrock'; then
             systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
                 XDG_SESSION_TYPE BEDROCK_SOCKET ELECTRON_OZONE_PLATFORM_HINT XCURSOR_THEME XCURSOR_SIZE >/dev/null 2>&1

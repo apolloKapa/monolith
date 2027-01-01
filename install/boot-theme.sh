@@ -39,10 +39,18 @@ put_back() {
 undone() { put_back; die "$1"; }
 stopped() { trap '' INT TERM HUP; echo; put_back; exit 130; }
 trap 'exit 130' INT TERM HUP
+# why mkinitcpio ended with an error, when it's a module its settings name and a kernel here hasn't got
+no_module() {
+    [ "$maker" = mkinitcpio ] || return 0
+    local m; m="$(boot_modules_missing | awk '{ print $2 " (not in " $1 ")" }' | paste -sd, - | sed 's/,/, /g')"
+    [ -z "$m" ] || printf 'The MODULES line in /etc/mkinitcpio.conf names what this computer doesn'"'"'t have: %s. Take it out there, or put a "?" right behind its name, and run this again. ' "$m"
+}
 make_image() {
     if [ -z "$maker" ]; then warn "What makes this system's start-up image isn't known for sure here: make it again yourself, then the change shows."; return 0; fi
+    # (a module named there that the newer kernels here don't have: an error at the end of every image)
+    if [ "$maker" = mkinitcpio ]; then boot_modules_ease || undone "mkinitcpio's settings couldn't be changed. Everything is as it was."; fi
     echo "Making the start-up image again ($maker)..."
-    boot_rebuild "$maker" || undone "The start-up image couldn't be made again (said above). Everything is as it was, and this computer starts as before."
+    boot_rebuild "$maker" || undone "$(no_module)The start-up image couldn't be made again (said above). Everything is as it was, and this computer starts as before."
     if boot_signed; then
         local left; left="$(boot_signed_again)" || undone "These weren't signed again: $(echo $left). Everything is as it was, and this computer starts as before."
         echo "The new start-up image is signed."
@@ -151,6 +159,7 @@ where=""; { ! $dark && boot_splash_on; } || where="$(boot_splash_where)"
 echo "What it does:"
 [ -n "$need" ] && echo "  - installs Plymouth, which shows it: $need"
 echo "  - copies the animation to $BOOT_THEME and tells Plymouth to use it"
+[ "$maker" = mkinitcpio ] && for f in $(boot_modules_files); do echo "  - marks modules newer kernels no longer have as \"only where it's there\" in $f (a copy is kept)"; done
 [ "$maker" = mkinitcpio ] && for f in $(boot_hook_files); do echo "  - adds plymouth to HOOKS in $f (a copy is kept)"; done
 said_words on
 [ -n "$maker" ] && echo "  - makes the start-up image again ($maker), which can take a minute"

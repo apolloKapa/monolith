@@ -120,7 +120,7 @@ type UdevRenderer<'a> = MultiRenderer<
     GbmGlesBackend<GlesRenderer, DrmDeviceFd>,
 >;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 struct UdevOutputId {
     device_id: DrmNode,
     crtc: crtc::Handle,
@@ -1096,6 +1096,10 @@ struct SurfaceData {
     est_timer: Option<RegistrationToken>,
     /// something changed while it waited for the reckoned refresh: looked at when that comes
     again: bool,
+    /// passes for an app's late picture since the last refresh that drew nothing (redraw::early)
+    early: u8,
+    /// this pass is one of those
+    early_now: bool,
     /// a pass waits for the loop's turn to end
     queued: bool,
     /// the last real refresh: when it was heard of, and the screen's own count
@@ -1268,6 +1272,7 @@ impl AnvilState<UdevData> {
     /// on the other, and each of them told its apps to draw
     pub fn wake_resting(&mut self) {
         let mut todo = Vec::new();
+        let fresh: Vec<UdevOutputId> = self.space.outputs().filter(|o| crate::redraw::fresh_take(o)).filter_map(|o| o.user_data().get::<UdevOutputId>().copied()).collect();
         for (node, dev) in self.backend_data.backends.iter_mut() {
             for (crtc, s) in dev.surfaces.iter_mut() {
                 if let Some(t) = s.idle_timer.take() {
@@ -1275,6 +1280,10 @@ impl AnvilState<UdevData> {
                     todo.push((*node, *crtc));
                 } else if s.est_timer.is_some() {
                     s.again = true;
+                    if crate::redraw::early(fresh.contains(&UdevOutputId { device_id: *node, crtc: *crtc }), s.early) {
+                        s.early_now = true;
+                        todo.push((*node, *crtc));
+                    }
                 } else if s.flip.is_some_and(|t| t.elapsed() > FLIP_LOST) {
                     // (a refresh that never came: the screen was taken away meanwhile)
                     s.flip = None;
@@ -1282,8 +1291,11 @@ impl AnvilState<UdevData> {
                 }
             }
         }
+        // (now, in this turn of the loop, whose end this is: everything that came in is seen to, and
+        // the apps are written to next. Queued for when the loop is idle, it waited for whatever
+        // event came next, a tenth of a second on a still desktop: #141)
         for (node, crtc) in todo {
-            self.queue_pass(node, crtc);
+            self.pass(node, crtc);
         }
     }
 
@@ -1757,6 +1769,8 @@ impl AnvilState<UdevData> {
                 owed: None,
                 est_timer: None,
                 again: false,
+                early: 0,
+                early_now: false,
                 queued: false,
                 last_vblank: None,
                 refused: 0,
@@ -2137,6 +2151,7 @@ impl AnvilState<UdevData> {
         // went by between this picture and the one before though it was handed over in time)
         let handed = surface.flip.take();
         surface.owed = None;
+        surface.early = 0;
         let skipped = match (surface.last_vblank, handed) {
             (Some((t, q)), Some(h)) if seq as u64 > q + 1 && h.saturating_duration_since(t) < frame_duration => (seq as u64 - q - 1) as u32,
             _ => 0,
@@ -2562,6 +2577,7 @@ impl AnvilState<UdevData> {
         }
         // (a pass now: the resting screen's own look isn't wanted any more)
         let mut looked = false;
+        let mut early = false;
         if let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
             looked = std::mem::take(&mut s.looking);
             if let Some(t) = s.idle_timer.take() {
@@ -2571,6 +2587,7 @@ impl AnvilState<UdevData> {
                 self.handle.remove(t);
             }
             s.again = false;
+            early = std::mem::take(&mut s.early_now);
         }
         // (asked before the pass: whether something moves by itself, so a still pass may rest)
         let moving = self.keeps_moving(&view);
@@ -2754,6 +2771,14 @@ impl AnvilState<UdevData> {
             // once when something says so (wake_resting) and looked at every IDLE_POLL. It
             // rested at once, and each event while it did brought a new pass)
             let _ = rest;
+            // (an app's late picture that turned out to hold nothing new: what it asked for, to be
+            // told when to go on most of all, is still to be seen to at the next refresh)
+            if early {
+                if let Some(s) = self.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
+                    s.early = s.early.saturating_add(1);
+                    s.again = true;
+                }
+            }
             let last = self.backend_data.backends.get(&node).and_then(|d| d.surfaces.get(&crtc)).and_then(|s| s.last_presentation_time);
             let frame = output.current_mode().map(|m| Duration::from_secs_f64(1_000f64 / m.refresh.max(1) as f64)).unwrap_or(Duration::from_millis(16));
             let wait = until_refresh(last.map(|l| Time::elapsed(&l, self.clock.now())), frame);
@@ -2765,6 +2790,7 @@ impl AnvilState<UdevData> {
                     let again = match data.backend_data.backends.get_mut(&node).and_then(|d| d.surfaces.get_mut(&crtc)) {
                         Some(s) => {
                             s.est_timer = None;
+                            s.early = 0;
                             std::mem::take(&mut s.again)
                         }
                         None => return TimeoutAction::Drop,

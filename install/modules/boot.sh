@@ -618,6 +618,41 @@ boot_hook_add() {
 # the settings whose images still come without it (none: all good)
 boot_hook_left() { local l; local -a f; boot_hook_sets | while IFS= read -r l; do IFS=$'\t' read -ra f <<< "$l"; case "$(boot_hooks_in "${f[@]}")" in *" plymouth "*) ;; *) echo "${f[0]}" ;; esac; done; }
 
+# ── modules asked for by name (MODULES) that a newer kernel no longer has ──
+# crc32c-intel most of all: Calamares (Manjaro's installer, and others') writes it there on an Intel
+# computer with Btrfs, and newer kernels (6.18 in the report) no longer have it as a module. mkinitcpio makes the
+# image all the same but ends with an error, so everything was put back (#140). A "?" behind the name is
+# mkinitcpio's own word for "only where it's there": an older kernel keeps it. Only for these: any other
+# one missing (a graphics driver that wasn't built, say) is for its owner to know of
+BOOT_GONE="crc32c-intel crc32-pclmul crct10dif-pclmul"
+boot_kernels() { local d; for d in "${BOOT_MODULES:-/usr/lib/modules}"/*/; do [ -d "$d/kernel" ] && basename "$d"; done; }
+boot_modules_in() { env -i PATH="$BOOT_PATH" bash -c 'for f; do . "$f"; done >/dev/null 2>&1; printf "%s\n" ${MODULES[*]}' _ "$@" 2>/dev/null; }
+# those asked for that a kernel here doesn't have: "KERNEL MODULE", one a line
+boot_modules_missing() {
+    local l k m; local -a f; boot_hook_sets | while IFS= read -r l; do IFS=$'\t' read -ra f <<< "$l"
+        boot_modules_in "${f[@]}" | while IFS= read -r m; do case "$m" in "" | *\?) continue ;; esac
+            for k in $(boot_kernels); do modinfo -k "$k" "$m" >/dev/null 2>&1 || echo "$k $m"; done; done; done | awk '!seen[$0]++'
+}
+boot_modules_text() {   # a config with "?" behind each of those (on stdin). MODULES may go over several lines
+    awk -v gone="$BOOT_GONE" -v sq="'" '
+        BEGIN { n = split(gone, g, " "); for (i = 1; i <= n; i++) gsub(/-/, "[-_]", g[i]) }
+        function one(t,   c, i, p, a) { c = ""; if (match(t, /(^|[ \t])#/)) { c = substr(t, RSTART); t = substr(t, 1, RSTART - 1) }
+            for (i = 1; i <= n; i++) { a = ""; while (match(t, "(^|[(=\"" sq " \t])" g[i] "([)\"" sq " \t]|$)")) {
+                    p = RSTART + RLENGTH - 1; if (substr(t, p, 1) !~ /[)"'"'"' \t]/) p++
+                    a = a substr(t, 1, p - 1) "?"; t = substr(t, p) }
+                t = a t }
+            return t c }
+        /^[ \t]*MODULES\+?=/ { inside = 1; many = ($0 ~ /=[ \t]*\(/) }
+        inside { b = $0; sub(/(^|[ \t])#.*/, "", b); print one($0); if (!many || b ~ /\)/) inside = 0; next }
+        { print }'
+}
+boot_modules_files() {   # the settings that get it
+    local f m; m="$(boot_modules_missing | tr _ - | awk -v g=" $BOOT_GONE " 'index(g, " " $2 " ")')"; [ -n "$m" ] || return 0
+    boot_hook_configs | awk '!seen[$0]++' | while IFS= read -r f; do [ "$(boot_modules_text < "$f")" = "$(cat "$f")" ] || echo "$f"; done
+}
+boot_modules_ease() { local f n; while IFS= read -r f <&3; do n="$(boot_modules_text < "$f")"; [ -n "$n" ] || return 1
+    boot_keep_copy "$f" && printf '%s\n' "$n" | boot_write "$f" || return 1; done 3< <(boot_modules_files); }
+
 # the image made again. Its maker keeps the old one when it can't
 boot_rebuild() {   # MAKER
     # (Limine's tool makes the image where Limine looks for it and writes its menu from the settings;
