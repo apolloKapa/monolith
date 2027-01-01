@@ -3332,6 +3332,8 @@ impl Motion {
     /// forgotten: what's drawn next arrives anew (another page)
     pub fn clear(&mut self) { self.vals.clear(); }
     pub fn forget(&mut self, id: u64) { self.vals.remove(&id); }
+    /// where it was last sent (None: not seen yet)
+    pub fn goal(&self, id: u64) -> Option<f32> { self.vals.get(&id).map(|v| v.0.to) }
 }
 
 /// one colour on its way to another (a ColorAnimation): `k` from 0 (a) to 1 (b)

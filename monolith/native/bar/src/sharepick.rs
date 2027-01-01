@@ -54,6 +54,9 @@ pub struct State {
     /// the arrows could still pick one of them (#745)
     pub scroll: f32,
     max_scroll: f32,
+    /// the card last brought into view: at each drawing it undid the wheel
+    in_view: Option<usize>,
+    pub born: std::time::Instant,
     /// when the asking command stops waiting (`monolith share-pick` waits 2 minutes, then takes its
     /// folder away): a pick after it went nowhere, unsaid (#747)
     until: std::time::Instant,
@@ -175,7 +178,7 @@ impl State {
             k
         });
         ABOUT_KEYS.store(keys.is_some(), std::sync::atomic::Ordering::Relaxed);
-        let mut st = State { dir: dir.to_path_buf(), items, tab: 0, chosen: None, main: None, hover: None, last_click: None, answered: false, mo: Motion::default(), scroll: 0.0, max_scroll: 0.0, until: now + WAIT, coming: None, keys };
+        let mut st = State { dir: dir.to_path_buf(), items, tab: 0, chosen: None, main: None, hover: None, last_click: None, answered: false, mo: Motion::default(), scroll: 0.0, max_scroll: 0.0, in_view: None, born: std::time::Instant::now(), until: now + WAIT, coming: None, keys };
         if st.shown().is_empty() && !st.of(1).is_empty() { st.tab = 1; }
         st.chosen = st.first();
         // (each window's app and picture: they come while the window opens)
@@ -293,6 +296,7 @@ impl State {
         if t > 1 || t == self.tab { return; }
         self.tab = t;
         self.scroll = 0.0;
+        self.in_view = None;
         self.chosen = self.first();
     }
     /// the wheel over the cards; true when they moved
@@ -404,11 +408,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     if laid.is_none() {
         let rows = list.len().div_ceil(COLS) as f32;
         st.max_scroll = (rows * (CARD_H + 12.0) - 12.0 - gh).max(0.0);
-        if let Some(k) = st.chosen.and_then(|c| list.iter().position(|x| *x == c)) {
+        if let Some(k) = st.chosen.filter(|_| st.in_view != st.chosen).and_then(|c| list.iter().position(|x| *x == c)) {
             let top = (k / COLS) as f32 * (CARD_H + 12.0);
             if top < st.scroll { st.scroll = top; }
             if top + CARD_H > st.scroll + gh { st.scroll = top + CARD_H - gh; }
         }
+        st.in_view = st.chosen;
         st.scroll = st.scroll.clamp(0.0, st.max_scroll);
     } else { st.max_scroll = 0.0; st.scroll = 0.0; }
     let sy = st.scroll;

@@ -659,15 +659,24 @@ pub enum Hit { Tab(usize), Switch, /** your address seen, or dots again */ See, 
 /// its command line: a command line is there for every user of the computer to read (ps) for as
 /// long as the program runs, up to the 45 seconds a connection may take
 pub fn connect(ssid: &str, pw: &str) -> (i32, String) {
-    use std::io::Write;
     // (its words read by `trouble`: in English whatever the session's language)
     if pw.is_empty() {
         let o = crate::reap::plain_words(&mut Command::new("nmcli")).args(["-w", "45", "dev", "wifi", "connect", ssid]).output();
         return match o { Ok(o) => (o.status.code().unwrap_or(1), String::from_utf8_lossy(&o.stderr).to_string()), Err(e) => (1, e.to_string()) };
     }
-    // (a saved one of that name, with the password that didn't work: gone first)
-    let _ = crate::reap::plain_words(&mut Command::new("sh")).args(["-c", "if [ \"$(nmcli -g connection.type connection show id \"$1\" 2>/dev/null)\" = 802-11-wireless ]; then nmcli connection delete id \"$1\" >/dev/null 2>&1; fi", "sh", ssid])
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    // (a saved one of that name: out of the way first, or nmcli would use it again with its old
+    // password; kept in mind, and put back when the new password doesn't work. One typed wrong cost
+    // you the password that was saved)
+    let gone = || { let _ = crate::reap::plain_words(&mut Command::new("sh")).args(["-c", "if [ \"$(nmcli -g connection.type connection show id \"$1\" 2>/dev/null)\" = 802-11-wireless ]; then nmcli connection delete id \"$1\" >/dev/null 2>&1; fi", "sh", ssid])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status(); };
+    let before = crate::wifilogin::saved(ssid);
+    gone();
+    let r = connect_new(ssid, pw);
+    if r.0 != 0 { gone(); crate::wifilogin::put_back(before); }
+    r
+}
+fn connect_new(ssid: &str, pw: &str) -> (i32, String) {
+    use std::io::Write;
     let child = crate::reap::plain_words(&mut Command::new("nmcli")).args(["--ask", "-w", "45", "dev", "wifi", "connect", ssid])
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
     let mut child = match child { Ok(c) => c, Err(e) => return (1, e.to_string()) };

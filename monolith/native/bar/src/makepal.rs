@@ -1009,7 +1009,7 @@ pub fn login_layout(v: &Value, mut login: Vec<String>) -> Vec<String> {
     let n = |k: &str, d: f64, lo: f64, hi: f64| v["login"][k].as_f64().unwrap_or(d).clamp(lo, hi).round() as i64;
     login.extend([
         format!("size={}", n("size", 100.0, 60.0, 140.0)), format!("vignette={}", n("vignette", 0.0, 0.0, 100.0)), format!("grain={}", n("grain", 0.0, 0.0, 100.0)), format!("rest={}", n("rest", 0.0, 0.0, 3600.0)),
-        format!("datestyle={}", w("dateStyle", "long")), format!("dots={}", w("dots", "dots")), format!("name={}", w("name", "full")), format!("tint={}", w("tint", "theme")), format!("powerplace={}", w("powerPlace", "right")),
+        format!("datestyle={}", w("dateStyle", "long")), format!("dots={}", w("dots", "dots")), format!("name={}", w("name", "full")), format!("tint={}", w("tint", "theme")), format!("powerplace={}", w("powerPlace", "right")), format!("dunes={}", w("dunes", "clock")),
         format!("powersleep={}", b("powerSleep")), format!("powerrestart={}", b("powerRestart")), format!("poweroff={}", b("powerOff")), format!("intro={}", b("intro")),
     ]);
     // (a font of its own: its name, as fonts are named)

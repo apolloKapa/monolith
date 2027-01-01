@@ -154,8 +154,7 @@ def hook(path=FILE):
     ends = ("/keybinds.conf", "/my-keys.conf") + (("/shell.conf",) if path == FILE else ())
     at = next((i for i, x in enumerate(ls) if x.strip().endswith(ends)), len(ls))
     ls.insert(at, want)
-    with open(INIT, "w", encoding="utf-8") as f:
-        f.write("\n".join(ls))
+    whole.write(INIT, "\n".join(ls))
 
 
 def shell_last():
@@ -553,4 +552,10 @@ def main(a):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    # (one at a time: the shell runs several of these at once, and the one that wrote last took what the
+    # others had just set out again)
+    if sys.argv[1:2] and sys.argv[1] not in ("read", "anims", "live"):
+        with whole.one_at_a_time():
+            main(sys.argv[1:])
+    else:
+        main(sys.argv[1:])

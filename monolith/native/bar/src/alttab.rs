@@ -192,7 +192,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
         Painter::pill(&mut pm, x * s, y * s, g.tw * s, g.ph * s, ROUND * s, high);
         // the window's picture in the middle of its frame (its corners round as the frame's are,
         // set in by the same all the way round), else the app's icon, big
-        let app = crate::desk::App { id: win.app.clone(), icon: win.app.clone(), running: true, focused: false, asking: false };
+        let app = crate::desk::App { id: win.app.clone(), icon: win.app.clone(), running: true, focused: false, asking: false, badge: 0 };
         let (cx, cy) = ((x + g.tw / 2.0) * s, (y + g.ph / 2.0) * s);
         let room = g.pic();
         let fits = |t: &tiny_skia::Pixmap| t.width() as f32 <= room.0 * s + 1.5 && t.height() as f32 <= room.1 * s + 1.5;

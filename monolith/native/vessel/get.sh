@@ -156,8 +156,8 @@ fetch() { # url file
 
 put() { # a new build in place, even over a running one (it keeps the old file until it closes)
     mkdir -p "$BIN_DIR"
-    # (a Vessel of your own there, with a menu entry you made: kept, as the entry is below)
-    if [ "$OURS" = false ] && [ -e "$ENTRY" ]; then keep "$BIN" || exit 1; fi
+    # (a program of your own called vessel there: kept, as a menu entry you made is below)
+    if [ "$OURS" = false ]; then keep "$BIN" || exit 1; fi
     cp "$1" "$BIN_DIR/.vessel.new" && chmod 755 "$BIN_DIR/.vessel.new" && mv -f "$BIN_DIR/.vessel.new" "$BIN"
 }
 

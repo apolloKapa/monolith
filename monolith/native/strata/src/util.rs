@@ -304,6 +304,9 @@ fn odd_number() -> u32 {
 /// not an empty list to write over it (#303, #318). `change` gives None to write nothing.
 pub fn edit_file(f: &Path, change: impl FnOnce(String) -> Result<Option<String>, String>) -> Result<(), String> {
     use std::os::unix::io::AsRawFd;
+    // (a link, dotfiles kept in a folder of their own: the file it stands for is changed, the link stays)
+    let real = std::fs::canonicalize(f);
+    let f = real.as_deref().unwrap_or(f);
     let locks = if cfg!(test) { std::env::temp_dir().join("strata-test-locks") } else { config_dir().join("strata") };
     let _ = std::fs::create_dir_all(&locks);
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!(".{:016x}.lock", fnv(&f.to_string_lossy())))).map_err(|e| trf("Couldn't change {}: {}", &[&(f.display()), &e]))?;
@@ -319,7 +322,9 @@ pub fn edit_file(f: &Path, change: impl FnOnce(String) -> Result<Option<String>,
     }
     let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = f.with_file_name(format!(".{name}.strata-{}", std::process::id()));
-    std::fs::write(&tmp, new).and_then(|_| std::fs::rename(&tmp, f)).map_err(|e| {
+    // (only yours to read, if it was)
+    let rights = std::fs::metadata(f).map(|m| m.permissions());
+    std::fs::write(&tmp, new).and_then(|_| rights.map_or(Ok(()), |r| std::fs::set_permissions(&tmp, r))).and_then(|_| std::fs::rename(&tmp, f)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         trf("Couldn't save {}: {}", &[&(tilde(f)), &e])
     })

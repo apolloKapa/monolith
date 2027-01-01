@@ -22,7 +22,7 @@ pub fn h() -> u32 { (pad() * 2.0 + FIELD + 8.0 + ROW * ROWS as f32) as u32 }
 pub enum Kind { Apps, Clipboard, Emoji, Power, Keys, Windows }
 
 #[derive(Clone, Debug)]
-pub enum Do { Run { exec: String, terminal: bool }, Clip(String), Pinned(u64), Copy(String), Cmd(Vec<String>), Power(&'static str), Lock, Nothing }
+pub enum Do { Run { exec: String, terminal: bool, dir: String }, Clip(String), Pinned(u64), Copy(String), Cmd(Vec<String>), Power(&'static str), Lock, Nothing }
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -360,7 +360,7 @@ fn parse_in(text: &str, locs: &[String]) -> Option<Entry> {
     // (each field's translation: how close its language is (0 the closest), and it)
     let mut own: [Option<(usize, String)>; 4] = Default::default();
     let (mut hidden, mut terminal, mut app) = (false, false, false);
-    let mut cats = String::new();
+    let (mut cats, mut dir) = (String::new(), String::new());
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') { in_entry = line == "[Desktop Entry]"; continue; }
@@ -383,6 +383,7 @@ fn parse_in(text: &str, locs: &[String]) -> Option<Entry> {
             "Categories" => cats = v.trim().to_string(),
             "NoDisplay" | "Hidden" => hidden |= v == "true",
             "Terminal" => terminal = v == "true",
+            "Path" => dir = unescaped(v.trim()),
             "Type" => app = v == "Application",
             _ => {}
         }
@@ -393,7 +394,7 @@ fn parse_in(text: &str, locs: &[String]) -> Option<Entry> {
     if let (Some(n), Some(orig)) = (&own_name, &name) { if n != orig { keywords = format!("{keywords} {orig}"); } }
     let name = own_name.or(name);
     let (generic, comment) = (own_generic.or(generic), own_comment.or(comment));
-    Some(Entry { id: String::new(), name: name?, sub: generic.or(comment).unwrap_or_default(), keywords, icon, glyph: None, act: Do::Run { exec: exec?, terminal }, cats })
+    Some(Entry { id: String::new(), name: name?, sub: generic.or(comment).unwrap_or_default(), keywords, icon, glyph: None, act: Do::Run { exec: unescaped(&exec?), terminal, dir }, cats })
 }
 
 /// the clipboard's history, newest first (cliphist's). Each says what it is: a picture (its size,
@@ -575,7 +576,7 @@ pub fn launch(e: &Entry) -> bool {
     if matches!(e.act, Do::Run { .. }) { crate::sounds::play("launch"); }
     let quiet = |c: &mut Command| { c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()); };
     match &e.act {
-        Do::Run { exec, terminal } => { run(exec, *terminal); false }
+        Do::Run { exec, terminal, dir } => { run(exec, *terminal, dir); false }
         // (the entry back to the clipboard: cliphist decodes it from its line)
         Do::Clip(line) => {
             let line = line.clone();
@@ -608,7 +609,7 @@ pub fn exec_argv(exec: &str) -> Vec<String> {
     while let Some(ch) = chars.next() {
         match ch {
             '"' => { quoted = !quoted; any = true; }
-            '\\' if quoted => { if let Some(n) = chars.next() { cur.push(n); } }
+            '\\' => { if let Some(n) = chars.next() { cur.push(n); } }
             c if c.is_whitespace() && !quoted => { if any || !cur.is_empty() { out.push(std::mem::take(&mut cur)); any = false; } }
             '%' => match chars.next() {
                 Some('%') => cur.push('%'),
@@ -647,6 +648,11 @@ pub fn terminal_argv() -> Vec<String> {
     v
 }
 
+/// said when a button that opens a terminal found none to open: it did nothing at all
+pub fn no_terminal() {
+    crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "No terminal", "No terminal could be started. Pick yours in Settings → Menus & launcher → Search → Terminal"]).spawn());
+}
+
 /// what a terminal wants between its name and the program it runs (foot: nothing)
 pub fn run_flag(terminal: &str) -> &'static [&'static str] {
     match terminal {
@@ -664,12 +670,32 @@ pub fn on_path(cmd: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
 }
 
-/// an app started on its own (not a child of the bar)
-fn run(exec: &str, terminal: bool) {
+/// a desktop file's text as it's meant: a backslash with s, n, t or r is a space, a line, a tab, a
+/// return, and two are one (Wine's own entries are full of them, and started with the wrong words)
+fn unescaped(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    let mut chars = v.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' { out.push(c); continue; }
+        match chars.next() {
+            Some('s') => out.push(' '), Some('n') => out.push('\n'), Some('t') => out.push('\t'), Some('r') => out.push('\r'),
+            Some('\\') | None => out.push('\\'),
+            Some(x) => { out.push('\\'); out.push(x); }
+        }
+    }
+    out
+}
+
+/// an app started on its own (not a child of the bar), in the folder its entry names (Path=): a game
+/// that looks for its files there was started in the shell's own folder and didn't find them
+fn run(exec: &str, terminal: bool, dir: &str) {
     let mut argv = exec_argv(exec);
     if argv.is_empty() { return; }
     if terminal { let mut t = terminal_argv(); t.append(&mut argv); argv = t; }
-    crate::reap::bg(Command::new("setsid").arg("-f").args(&argv).envs(crate::winlook::bedrock_cursor_env())
+    let mut c = Command::new("setsid");
+    let dir = dir.strip_prefix("~/").map_or_else(|| dir.to_string(), |d| format!("{}/{d}", std::env::var("HOME").unwrap_or_default()));
+    if !dir.is_empty() && std::path::Path::new(&dir).is_dir() { c.current_dir(&dir); }
+    crate::reap::bg(c.arg("-f").args(&argv).envs(crate::winlook::bedrock_cursor_env())
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn());
 }
 
@@ -852,8 +878,8 @@ pub fn actions(file: &std::path::Path) -> Vec<(String, String)> {
 
 /// a command of a desktop file run (an app's action)
 /// an app run from its desktop file's command (in a terminal when it asks for one)
-pub fn run_entry(exec: &str, terminal: bool) { crate::sounds::play("launch"); run(exec, terminal); }
-pub fn run_exec(exec: &str) { crate::sounds::play("launch"); run(exec, false); }
+pub fn run_entry(exec: &str, terminal: bool, dir: &str) { crate::sounds::play("launch"); run(exec, terminal, dir); }
+pub fn run_exec(exec: &str) { crate::sounds::play("launch"); run(exec, false, ""); }
 
 /// an app's name by its desktop file or window id, and whether there's one to start at all
 pub fn app_name(id: &str) -> Option<String> { entry_value(&std::fs::read_to_string(desktop_file(id.trim_end_matches(".desktop"))?.1).ok()?, "Name") }
@@ -1482,6 +1508,17 @@ mod calc_test {
 
 #[cfg(test)]
 mod terminal_tests {
+    /// an entry's folder, and its backslashes, as the format has them
+    #[test]
+    fn a_folder_and_backslashes() {
+        let e = super::parse_in("[Desktop Entry]\nType=Application\nName=G\nPath=/opt/my\\sgame\nExec=env WINEPREFIX=\"/h/a b\" wine C:\\\\\\\\Start\\\\ Menu\\\\\\\\G.lnk %U\n", &[]).unwrap();
+        let super::Do::Run { exec, dir, .. } = e.act else { panic!() };
+        assert_eq!(dir, "/opt/my game");
+        assert_eq!(super::exec_argv(&exec), ["env", "WINEPREFIX=/h/a b", "wine", "C:\\Start Menu\\G.lnk"]);
+        let e = super::parse_in("[Desktop Entry]\nType=Application\nName=G\nExec=sh -c \"echo \\\\\"a b\\\\\" \\$X\"\n", &[]).unwrap();
+        let super::Do::Run { exec, .. } = e.act else { panic!() };
+        assert_eq!(super::exec_argv(&exec), ["sh", "-c", "echo \"a b\" $X"]);
+    }
     #[test]
     fn a_terminal_named_alone_gets_its_flag() {
         assert_eq!(super::run_flag("alacritty"), ["-e"]);

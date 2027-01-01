@@ -46,22 +46,31 @@ pub fn wifi_on() -> Option<bool> {
 /// a media player's speed (MPRIS Rate) by its playerctl instance; 0: it doesn't say. Asked on a
 /// connection of its own that waits 0.3 s at most, and one that didn't answer isn't asked again for a
 /// minute: a player that hangs held every media widget up, for good
-pub fn player_rate(inst: &str) -> f64 {
+pub fn player_rate(inst: &str) -> f64 { player_says(inst, "Rate").and_then(|v| f64::try_from(&*v).ok()).filter(|r| r.is_finite() && (0.1..=8.0).contains(r)).unwrap_or(0.0) }
+/// whether any player there says it's playing (each asked as above)
+pub fn any_playing() -> bool {
+    let Some(names) = session().and_then(|c| zbus::blocking::fdo::DBusProxy::new(&c).ok()?.list_names().ok()) else { return false };
+    names.iter().filter_map(|n| n.as_str().strip_prefix("org.mpris.MediaPlayer2.")).filter(|i| *i != "playerctld")
+        .any(|i| player_says(i, "PlaybackStatus").and_then(|v| String::try_from(v).ok()).as_deref() == Some("Playing"))
+}
+/// whether the player with this playerctl name (or instance) isn't on the bus any more; false: can't tell
+pub fn player_gone(name: &str) -> bool {
+    let Some(names) = session().and_then(|c| zbus::blocking::fdo::DBusProxy::new(&c).ok()?.list_names().ok()) else { return false };
+    !names.iter().filter_map(|n| n.as_str().strip_prefix("org.mpris.MediaPlayer2.")).any(|i| i == name || i.strip_prefix(name).is_some_and(|r| r.starts_with('.')))
+}
+fn player_says(inst: &str, what: &str) -> Option<zbus::zvariant::OwnedValue> {
     use std::time::{Duration, Instant};
     static C: OnceLock<Option<Connection>> = OnceLock::new();
     static MUTE: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
-    if let Ok(mut m) = MUTE.lock() { m.retain(|x| x.1.elapsed() < Duration::from_secs(60)); if m.iter().any(|x| x.0 == inst) { return 0.0; } }
-    let Some(c) = C.get_or_init(|| zbus::blocking::connection::Builder::session().ok()?.method_timeout(Duration::from_millis(300)).build().ok()) else { return 0.0 };
+    if let Ok(mut m) = MUTE.lock() { m.retain(|x| x.1.elapsed() < Duration::from_secs(60)); if m.iter().any(|x| x.0 == inst) { return None; } }
+    let Some(c) = C.get_or_init(|| zbus::blocking::connection::Builder::session().ok()?.method_timeout(Duration::from_millis(300)).build().ok()) else { return None };
     let t = Instant::now();
     let got = c.call_method(Some(format!("org.mpris.MediaPlayer2.{inst}").as_str()), "/org/mpris/MediaPlayer2", Some("org.freedesktop.DBus.Properties"), "Get",
-        &("org.mpris.MediaPlayer2.Player", "Rate"));
+        &("org.mpris.MediaPlayer2.Player", what));
     if got.is_err() && t.elapsed() >= Duration::from_millis(250) { if let Ok(mut m) = MUTE.lock() { m.push((inst.to_string(), Instant::now())); } }
-    (|| {
-        let got = got.ok()?;
-        let body = got.body();
-        let v: zbus::zvariant::Value = body.deserialize().ok()?;
-        f64::try_from(&v).ok()
-    })().filter(|r| r.is_finite() && (0.1..=8.0).contains(r)).unwrap_or(0.0)
+    let got = got.ok()?;
+    let body = got.body();
+    body.deserialize::<zbus::zvariant::Value>().ok()?.try_to_owned().ok()
 }
 
 /// when a player that played said it's paused (or stopped); None: none did, or one plays again since

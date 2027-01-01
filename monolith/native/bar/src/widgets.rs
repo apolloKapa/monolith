@@ -107,7 +107,9 @@ fn parse(items: &serde_json::Value, lock: bool) -> Vec<Spec> {
 pub struct Media { pub playing: bool, pub title: String, pub artist: String, pub art: Option<String>, pub pos: f64, pub len: f64, pub album: String, pub url: String,
     /// how fast it plays (1: as sung; 0: not said, the same), and how far the clock here is from the
     /// player's last word (s), made up over the next FIX_FOR (glide)
-    pub rate: f64, pub fix: f64 }
+    pub rate: f64, pub fix: f64,
+    /// another player plays, though this one (the one shown) doesn't: Not while playing goes by it too
+    pub other: bool }
 
 /// the seconds a small difference to the player's clock is made up in
 const FIX_FOR: f64 = 1.5;
@@ -186,7 +188,7 @@ fn media_of(p: &[&str]) -> (Media, Option<(String, std::path::PathBuf)>) {
         Cover::None => None,
     };
     let theirs = |i: usize| crate::i18n::theirs(&g(i));
-    (Media { playing: g(0) == "Playing", title: theirs(1), artist: theirs(2), art,
+    (Media { other: false, playing: g(0) == "Playing", title: theirs(1), artist: theirs(2), art,
         pos: g(4).parse::<f64>().unwrap_or(0.0) / 1e6, len: g(5).parse::<f64>().unwrap_or(0.0) / 1e6, album: theirs(6), url: g(7), rate: 0.0, fix: 0.0 }, want)
 }
 
@@ -351,6 +353,9 @@ mod place_test {
     }
 }
 
+/// the Media page's pick let go of, unless another was picked meanwhile
+fn unpick(was: &str) { if let Ok(mut p) = crate::hub::PLAYER.lock() { if *p == was { p.clear(); } } }
+
 /// the media playing (playerctl), every 2 s while `on`; and the dock's player's (`dock`, while it's
 /// on: one playerctl run reads every player then, instead of the one)
 pub fn watch_media(tx: Sender<Media>, dock: Sender<Option<DockPlay>>, on: Arc<AtomicBool>) {
@@ -393,7 +398,11 @@ pub fn watch_media(tx: Sender<Media>, dock: Sender<Option<DockPlay>>, on: Arc<At
                     if seen.len() > 16 { let n = seen.len() - 16; seen.drain(..n); }
                 }
                 let picked = crate::hub::PLAYER.lock().ok().map(|p| p.clone()).unwrap_or_default();
-                let main = if picked.is_empty() { all.first() } else { all.iter().find(|a| is_player(&a.0, &a.1, &picked)) };
+                let mut main = if picked.is_empty() { all.first() } else { all.iter().find(|a| is_player(&a.0, &a.1, &picked)) };
+                // (the one picked was closed: playerctl's own pick again, as the Media page does. Everything
+                // looked for it alone, and showed and controlled nothing, till that page was opened)
+                if main.is_none() && !all.is_empty() { unpick(&picked); main = all.first(); }
+                let other = all.iter().any(|a| a.2.playing);
                 let keys: Vec<(String, String, bool, bool)> = all.iter().map(|a| (a.0.clone(), a.1.clone(), a.2.playing, !a.2.title.is_empty())).collect();
                 let was = last_dock.as_ref().and_then(|d| d.as_ref().map(|d| d.inst.clone()));
                 if let Some(i) = choose(&keys, was.as_deref(), pick) {
@@ -401,8 +410,8 @@ pub fn watch_media(tx: Sender<Media>, dock: Sender<Option<DockPlay>>, on: Arc<At
                     dk = Some(DockPlay { inst: a.0.clone(), name: a.1.clone(), m: a.2.clone(), vol: a.4.0, shuffle: a.4.1, looping: a.4.2.clone() });
                     if want.is_none() { want = a.3.clone(); }
                 }
-                match main { Some(a) => { if a.3.is_some() { want = a.3.clone(); } a.2.clone() } None => Media::default() }
-            } else { crate::hub::playerctl().args(["metadata", "--format", &format!("{FIELDS}\t{{{{playerInstance}}}}")]).output().ok()
+                match main { Some(a) => { if a.3.is_some() { want = a.3.clone(); } Media { other: other && !a.2.playing, ..a.2.clone() } } None => Media::default() }
+            } else { let mut m = (|| { crate::hub::playerctl().args(["metadata", "--format", &format!("{FIELDS}\t{{{{playerInstance}}}}")]).output().ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()).map(|s| {
                     let p: Vec<&str> = s.split('\t').collect();
                     let (mut m, w) = media_of(&p);
@@ -410,7 +419,13 @@ pub fn watch_media(tx: Sender<Media>, dock: Sender<Option<DockPlay>>, on: Arc<At
                     places.entry(String::new()).or_default().now(&mut m);
                     want = w;
                     m
-                }).unwrap_or_default() };
+                }) })().unwrap_or_default();
+                if m.title.is_empty() && !m.playing {
+                    let picked = crate::hub::PLAYER.lock().ok().map(|p| p.clone()).unwrap_or_default();
+                    if !picked.is_empty() && crate::bus::player_gone(&picked) { unpick(&picked); again = true; }
+                }
+                if !m.playing { m.other = crate::bus::any_playing(); }
+                m };
             if last.as_ref() != Some(&m) { last = Some(m.clone()); if tx.send(m).is_err() { return; } }
             if pick.is_some() && last_dock.as_ref() != Some(&dk) { last_dock = Some(dk.clone()); if dock.send(dk).is_err() { return; } }
             if pick.is_none() { last_dock = None; }

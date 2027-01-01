@@ -972,7 +972,7 @@ mod test {
         let media = crate::widgets::Media { title: "A Song With a Name".into(), artist: "Some Artist".into(), playing: true, pos: 1285.0, len: 2219.0, ..Default::default() };
         let weather = crate::desk::Weather { temp: 7.0, code, day: true, feels: 5.0, city: "Somewhere".into(), hours: vec![], rain: vec![], days: vec![], humid: None, wind: None, uv: None };
         let feed: Vec<crate::notify::Note> = [("Discord", "New message in #general"), ("Steam", "A download has finished"), ("", "A very long notification that can't possibly fit on one line of this widget")].iter().enumerate()
-            .map(|(i, x)| crate::notify::Note { id: i as u32, app: x.0.into(), summary: x.1.into(), body: String::new(), actions: vec![], critical: false, quiet: false, icon: String::new(), expires: None, at: std::time::SystemTime::now(), paused: None, born: std::time::Instant::now() }).collect();
+            .map(|(i, x)| crate::notify::Note { id: i as u32, app: x.0.into(), summary: x.1.into(), body: String::new(), actions: vec![], critical: false, quiet: false, icon: String::new(), expires: None, at: std::time::SystemTime::now(), paused: None, desktop: String::new(), born: std::time::Instant::now() }).collect();
         let levels: Vec<f32> = (0..36).map(|i| ((i as f32 * 0.7).sin() * 0.4 + 0.5) * (1.0 - i as f32 / 60.0)).collect();
         let spec = crate::widgets::from_items(&serde_json::json!([{"type": kind, "face": face, "x": 0, "y": 0, "w": w, "h": h, "opts": o}]), kind == "fingerprint").remove(0);
         assert_eq!((spec.face.as_str(), spec.w, spec.h), (face, w, h), "{kind}: not at the size asked for");

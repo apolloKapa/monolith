@@ -23,6 +23,8 @@ shell's colour (as the shell shows it: the wallpaper's or a colour theme's). The
                                    logo, in that order (none: back to the text logo)
     fastfetch.py logos             JSON: every logo name this fastfetch has, lower case
     fastfetch.py support           "yes" if this fastfetch can show pictures at all
+    fastfetch.py missing           JSON: the bundled presets that were deleted
+    fastfetch.py restore           those copied in again, as they came (yours aren't touched)
     fastfetch.py seed              copy in the bundled presets that are missing (list does it too)
     fastfetch.py intact            "yes" if fastfetch's config is still as Monolith wrote it
 """
@@ -37,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 
 HOME = os.path.expanduser("~")
@@ -116,6 +119,26 @@ def seed():
                 write_target("Monolith" if "Monolith" in names else names[0])
             except (OSError, ValueError):
                 pass
+
+
+def bundled_gone():
+    """The presets Monolith comes with that aren't there (deleted): their names."""
+    try:
+        return sorted(f[:-6] for f in os.listdir(BUNDLED) if f.endswith(".jsonc") and not os.path.exists(os.path.join(DIR, f)))
+    except OSError:
+        return []
+
+
+def restore():
+    os.makedirs(DIR, exist_ok=True)
+    failed = None
+    for name in bundled_gone():
+        try:
+            shutil.copy(os.path.join(BUNDLED, name + ".jsonc"), path(name))
+        except OSError as e:
+            failed = e
+    if failed:
+        sys.exit("Couldn't bring a preset back: %s" % failed)
 
 
 def presets():
@@ -763,10 +786,18 @@ def write_target(name):
     data = json.loads(strip_jsonc(body))
     if not isinstance(data, dict):
         raise ValueError("not a fastfetch config")
-    part = TARGET + ".part"
+    # (a config of your own there: kept beside it, for the first preset picked over it; `monolith remove`
+    # puts it back. A link: the file it stands for is written, the link stays)
+    real = os.path.realpath(TARGET)
+    if os.path.isfile(real) and os.path.getsize(real) and not active():
+        kept = TARGET + ".pre-monolith"
+        if os.path.exists(kept) and open(kept, "rb").read() != open(real, "rb").read():
+            kept += "." + time.strftime("%Y%m%d%H%M%S")
+        shutil.copy2(real, kept)
+    part = real + ".part"
     with open(part, "w") as f:
         f.write(HEADER % (name, path(name)) + body)
-    os.replace(part, TARGET)
+    os.replace(part, real)
     write_fits(body)
 
 
@@ -1189,6 +1220,10 @@ def main():
         print(json.dumps(builtin_logos()))
     elif a[0] == "text":
         back_to_text(a[1])
+    elif a[0] == "missing":
+        print(json.dumps(bundled_gone()))
+    elif a[0] == "restore":
+        restore()
     elif a[0] == "seed":
         seed()
     elif a[0] == "support":

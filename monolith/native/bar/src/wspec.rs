@@ -89,13 +89,17 @@ fn renamed(t: &str, face: &str) -> Option<&'static str> {
 /// a kind's look by its id (an unknown or empty one: the kind's first that's drawn here)
 pub fn face_of(t: &str, face: &str) -> Option<&'static Face> {
     let k = kind(t)?;
+    // (one of your own, saved)
+    if t == crate::wcustom::KIND { if let Some(f) = crate::ownlib::face(face) { return Some(f); } }
     let name = renamed(t, face).unwrap_or(face);
     k.faces.iter().find(|x| x.id == name && crate::widgets::drawn(t, x.id)).or_else(|| k.faces.iter().find(|x| crate::widgets::drawn(t, x.id))).or(k.faces.first())
 }
 pub fn face_id(t: &str, face: &str) -> &'static str { face_of(t, face).map_or("", |x| x.id) }
 /// the looks of a kind this shell draws (id, name)
 pub fn faces(t: &str) -> Vec<(&'static str, &'static str)> {
-    kind(t).map(|k| k.faces.iter().filter(|x| crate::widgets::drawn(t, x.id)).map(|x| (x.id, x.name)).collect()).unwrap_or_default()
+    let mut v = if t == crate::wcustom::KIND { crate::ownlib::faces() } else { Vec::new() };
+    if let Some(k) = kind(t) { v.extend(k.faces.iter().filter(|x| crate::widgets::drawn(t, x.id)).map(|x| (x.id, x.name))); }
+    v
 }
 /// the kinds that can be added (one of its looks is drawn here; the fingerprint only on the lock screen)
 pub fn kinds(lock: bool) -> Vec<&'static Kind> {

@@ -173,6 +173,10 @@ where
 
                 // Call compositor handler.
                 let lock_surface = LockSurface::new(surface, lock_surface);
+                // (Bedrock: one of a lock that was refused isn't shown)
+                if !state.holds_lock(lock) {
+                    return;
+                }
                 state.new_surface(lock_surface.clone(), output);
 
                 // Send initial configure when the interface is bound.
@@ -182,6 +186,10 @@ where
                 // Ensure session is locked.
                 if !data.lock_status.load(Ordering::Relaxed) {
                     lock.post_error(Error::InvalidUnlock, "Session is not locked.");
+                    // (Bedrock: and nothing more. It went on to unlock the session: any program could
+                    // open a locked screen by asking for a lock of its own, being refused, and
+                    // letting go of that one)
+                    return;
                 }
 
                 state.lock_state().locked_outputs.clear();

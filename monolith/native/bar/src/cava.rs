@@ -59,7 +59,14 @@ pub fn start(tx: Sender<Vec<f32>>) -> Option<Cava> {
     let text = config();
     if !crate::secure::write_private(&conf, text.as_bytes()) { return None; }
     let conf = conf.to_string_lossy().to_string();
-    let mut child = Command::new("cava").args(["-p", &conf]).stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null()).spawn().ok()?;
+    let mut cmd = Command::new("cava");
+    cmd.args(["-p", &conf]).stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null());
+    // (it goes with the shell, also when the shell is ended from outside (a restart, an update): the
+    // handle's drop never ran then, and each restart left one more listening to the sound for good.
+    // The main thread starts it, and that is there as long as the shell)
+    #[cfg(target_os = "linux")]
+    unsafe { use std::os::unix::process::CommandExt; cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
+    let mut child = cmd.spawn().ok()?;
     let out = child.stdout.take()?;
     std::thread::spawn(move || {
         for line in BufReader::new(out).lines() {

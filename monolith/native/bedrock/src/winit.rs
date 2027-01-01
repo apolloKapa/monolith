@@ -346,7 +346,9 @@ pub fn run_winit() {
         }
 
         // drawing logic
-        if !resting || rest_at.elapsed() >= crate::redraw::IDLE_POLL {
+        // (tests only, BEDROCK_TEST_DARK: nothing drawn while the screens are off, as on real ones)
+        let dark = state.wm.screens_off && std::env::var_os("BEDROCK_TEST_DARK").is_some();
+        if !dark && (!resting || rest_at.elapsed() >= crate::redraw::IDLE_POLL) {
             let looked = resting;
             let moving = state.wm.animating() || state.commits_held(&output);
             let pass_start = std::time::Instant::now();
@@ -500,7 +502,7 @@ pub fn run_winit() {
                     if looked && has_rendered {
                         crate::redraw::missed();
                         if std::env::var_os("BEDROCK_REDRAW_LOG").is_some() {
-                            info!("redraw: missed damage {:?}", render_output_result.damage.as_ref().map(|d| d.iter().take(4).map(|r| (r.loc.x, r.loc.y, r.size.w, r.size.h)).collect::<Vec<_>>()));
+                            info!("redraw: missed damage (the picture drawn on is {age} old) {:?}", render_output_result.damage.as_ref().map(|d| d.iter().take(4).map(|r| (r.loc.x, r.loc.y, r.size.w, r.size.h)).collect::<Vec<_>>()));
                         }
                     }
                     resting = crate::redraw::rest(has_rendered, moving);
@@ -511,6 +513,7 @@ pub fn run_winit() {
                     // (a frame that didn't reach the host isn't said to be shown, and the next is
                     // drawn whole (#683))
                     let mut shown = has_rendered;
+                    let part = crate::part::span(5);
                     if let Some(damage) = render_output_result.damage {
                         if let Err(err) = backend.submit(Some(damage)) {
                             warn!("Failed to submit buffer: {}", err);
@@ -548,10 +551,14 @@ pub fn run_winit() {
                         }
                     }
 
+                    drop(part);
                     let states = render_output_result.states;
                     // (which screen each surface is shown on: without it every client was sent its
                     // next frame only once a second, the throttle's, and drew at 1 fps here)
+                    let part = crate::part::span(12);
                     update_primary_scanout_output(&state.space, &output, &state.dnd_icon, &state.cursor_status, &states);
+                    drop(part);
+                    let _part = crate::part::span(5);
                     if shown {
                         let mut output_presentation_feedback =
                             take_presentation_feedback(&output, &state.space, &states);
@@ -620,17 +627,26 @@ pub fn run_winit() {
             #[cfg(feature = "cardtest")]
             crate::watchdog::pretend();
             let own = std::time::Instant::now();
+            let part = crate::part::span(7);
             let moving = state.wm_tick();
+            drop(part);
+            let part = crate::part::span(8);
             state.space.refresh();
             state.popups.cleanup();
+            drop(part);
+            let part = crate::part::span(9);
             let now = state.scene_sig();
+            drop(part);
             crate::redraw::loop_stats(own.elapsed());
             let busy = crate::redraw::take() || moving || now != scene;
             if busy {
                 scene = now;
                 resting = false;
             }
+            let part = crate::part::span(10);
             display_handle.flush_clients().unwrap();
+            drop(part);
+            let _part = crate::part::span(11);
             crate::mem::tick(busy);
             // (what captures were drawn on, let go once no one captures)
             crate::screencopy::sheets_rest();

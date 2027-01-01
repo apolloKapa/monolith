@@ -40,7 +40,10 @@ pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacit
     pub before: Vec<String>, pub after: Vec<String>, pub mod_size: f32,
     /// the apps grow under the pointer, their neighbours with them (Dock → Magnify on hover →
     /// "Its neighbours too"): None off
-    pub mag: Option<Mag> }
+    pub mag: Option<Mag>,
+    /// how many notifications each app has waiting, on its icon (Dock → Notification badges, off
+    /// until switched on), the bubble's colour (None: the accent), the apps left out
+    pub badges: bool, pub badge_colour: Option<(u8, u8, u8)>, pub badges_off: Vec<String> }
 
 /// Dock → Magnify on hover, the neighbours too: how big the app under the pointer gets (1.6: 160 %),
 /// how many apps either side of it grow with it, and how long it takes to come up (seconds)
@@ -75,7 +78,9 @@ impl Lens {
 /// an app drawn bigger than its cell (paint_big): which, its middle along the dock's picture, its
 /// size, and its own zoom (pressed: a little smaller)
 #[derive(Clone, Copy, Debug)]
-pub struct Big { pub i: usize, pub mid: f32, pub size: f32, pub zoom: f32 }
+pub struct Big { pub i: usize, pub mid: f32, pub size: f32, pub zoom: f32,
+    /// its badge: the number, and how far in it is (0 … 1)
+    pub badge: (u32, f32) }
 
 /// a colour's code ("#rrggbb")
 pub fn code(t: &str) -> Option<(u8, u8, u8)> {
@@ -162,6 +167,9 @@ impl Spec {
                 reach: n("magnifyReach", 2.0).clamp(1.0, 5.0) as f32,
                 secs: n("magnifySpeed", 0.15).clamp(0.0, 0.6) as f32,
             }),
+            badges: d["badges"].as_bool() == Some(true),
+            badge_colour: d["badgeColour"].as_str().and_then(code),
+            badges_off: crate::badges::off_of(d),
         }
     }
     /// how much of an icon's cell its picture takes: the tile the tinted, clear and dark looks stand on is bigger
@@ -403,10 +411,23 @@ fn paint_in(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &S
         // too it's the lens that makes it bigger: only the press is left of its own)
         let z = zoom.get(i).copied().unwrap_or(1.0);
         let z = if spec.mag.is_some() && !ed.on { z.min(1.0) } else { z };
+        // (its notifications' number: popping in, popping again as it goes up; the last one stays
+        // on the bubble while that shrinks away)
+        let bubble = if spec.badges {
+            let (kk, kn) = (id(&format!("dkn {}", a.id), 0), id(&format!("dkn {}", a.id), 1));
+            let was = mo.goal(kn).unwrap_or(0.0) as u32;
+            let lively = crate::draw::intensity() > 0.0;
+            if a.badge > was && was > 0 && lively && !ed.on && mo.goal(kk) == Some(1.0) { mo.set(kk, 0.7); }
+            if a.badge > 0 { mo.set(kn, a.badge as f32); }
+            let on = a.badge > 0 && !ed.on;
+            let k = mo.to(kk, if on { 1.0 } else { 0.0 }, if on { 320.0 } else { 160.0 }, if on && lively { OUT_BACK } else { OUT_CUBIC });
+            if k <= 0.0 && !on { mo.set(kn, 0.0); }
+            (if a.badge > 0 { a.badge } else { was }, k)
+        } else { (0, 0.0) };
         // (magnified: drawn once this picture is on the dock's surface, where it can stand out of
         // the dock: paint_big)
-        if lens.is_some() { bigs.push(Big { i, mid: xl + len / 2.0, size: len, zoom: z * grow }); }
-        else { let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0); icon(p, &mut pm, spec, a, cx, cy, cell, z * grow, wig, 0); }
+        if lens.is_some() { bigs.push(Big { i, mid: xl + len / 2.0, size: len, zoom: z * grow, badge: bubble }); }
+        else { let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0); icon(p, &mut pm, spec, a, cx, cy, cell, z * grow, wig, 0); badge(p, &mut pm, spec, bubble, cx, cy, cell, z * grow, s); }
         if spec.dots && a.running && !ed.on {
             let dw = if a.focused { 10.0 } else { 5.0 } * s;
             // (on the screen's side of the icon)
@@ -632,11 +653,41 @@ pub fn paint_big(p: &mut Painter, pm: &mut PixmapMut, spec: &Spec, apps: &[App],
         let k = b.size / cell;
         // (as it rests, or, as the app ships it, up to 130 %: drawn the way it is under a pointer.
         // On a tile every size that way would be a picture recoloured)
-        if k <= 1.001 || (f == 0.68 && k <= 1.3) { icon(p, pm, spec, a, cx, cy, cell, k * b.zoom, 0.0, 0); continue; }
+        if k <= 1.001 || (f == 0.68 && k <= 1.3) { icon(p, pm, spec, a, cx, cy, cell, k * b.zoom, 0.0, 0); badge(p, pm, spec, b.badge, cx, cy, cell, k * b.zoom, s); continue; }
         let src = [low_px, mid_px, top_px].into_iter().find(|v| rest * k <= *v as f32).unwrap_or(top_px);
         icon(p, pm, spec, a, cx, cy, b.size, b.zoom, 0.0, src);
+        badge(p, pm, spec, b.badge, cx, cy, b.size, b.zoom, s);
     }
     if let Some(w) = was { p.colors = w; }
+}
+
+/// the bubble with the number of an app's notifications, on its icon's top right corner (`cx`, `cy`,
+/// `cell`, `zoom`: the icon's, as `icon` has them), `k` in (0 … 1, a little past it as it pops)
+#[allow(clippy::too_many_arguments)]
+fn badge(p: &mut Painter, pm: &mut PixmapMut, spec: &Spec, (n, k): (u32, f32), cx: f32, cy: f32, cell: f32, zoom: f32, s: f32) {
+    if n == 0 || k <= 0.02 { return; }
+    let half = cell * spec.icon_part() / 2.0 * zoom;
+    // (a third of the cell, big enough to read on a small dock)
+    let h = (cell * zoom * 0.33).max(14.0 * s) * k;
+    let t = crate::badges::text(n);
+    let px = h * 0.68;
+    let tw = p.width_k(&t, px, 3);
+    let w = (tw + h * 0.56).max(h);
+    // (its middle on the icon's corner, a little in; a long number grows inwards, over its own
+    // icon and not the next one's; all of it in the picture)
+    let (bw, bh) = (pm.width() as f32, pm.height() as f32);
+    let right = (cx + half + h * 0.36).min(bw - s);
+    let (x, y) = ((right - w).max(0.0), (cy - half - h * 0.36).clamp(s, (bh - h - s).max(s)));
+    let fill = match spec.badge_colour { Some(c) => crate::draw::c(c.0, c.1, c.2, 255), None => { let mut a = p.colors.accent; a.set_alpha(1.0); a } };
+    // (the ink that reads on it: a Color is made for the buffers, blue first)
+    let l = crate::finish::rel_lum(fill.blue(), fill.green(), fill.red());
+    // (white wherever it reads, 3 to 1: on a red or a blue bubble that's what one looks for)
+    let ink = if 1.05 / (l + 0.05) < 3.0 { crate::draw::c(12, 12, 14, 255) } else { Color::WHITE };
+    // (a dark line around it: it stands off an icon of its own colour)
+    let e = 1.5 * s * k.min(1.0);
+    Painter::pill(pm, x - e, y - e, w + 2.0 * e, h + 2.0 * e, h / 2.0 + e, crate::draw::c(0, 0, 0, 90));
+    Painter::pill(pm, x, y, w, h, h / 2.0, fill);
+    p.text_k(pm, &t, x + (w - tw) / 2.0, y + h / 2.0, px, ink, 3);
 }
 
 thread_local! {
@@ -741,7 +792,7 @@ mod tests {
     use super::*;
 
     fn spec(edge: &str, player: Option<&str>) -> Spec {
-        Spec { colour: None, line: None, enabled: true, cell: 56.0, spacing: 4.0, opacity: 1.0, border: true, dots: true, margin: 12, radius: -1.0, running: true, hidden: Vec::new(), exclusive: false,
+        Spec { badges: false, badge_colour: None, badges_off: Vec::new(), colour: None, line: None, enabled: true, cell: 56.0, spacing: 4.0, opacity: 1.0, border: true, dots: true, margin: 12, radius: -1.0, running: true, hidden: Vec::new(), exclusive: false,
             show: "always".into(), hide_delay: 400, on_top: false, top: false, edge: edge.into(), scope: "all".into(), own_screen: false, max_apps: 0,
             icon_look: "normal".into(), icon_tint: None, glass: false, start: None, joined: false, player: player.map(String::from), before: Vec::new(), after: Vec::new(), mod_size: 1.0, mag: None }
     }

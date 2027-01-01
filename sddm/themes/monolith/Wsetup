@@ -20,6 +20,21 @@ kiosk() {
 kwin_args="--no-global-shortcuts --no-lockscreen"
 [ -d /run/systemd/system ] && kwin_args="$kwin_args --locale1"
 
+# (weston opens a keyboard of its own on the screen as soon as the password's box has the keys (#138):
+# told not to, with a file of ours. The one it would have read (what it looks for: the login user's,
+# then the system's) goes in after, so a scale or a keyboard layout set there still counts; one that
+# says which on-screen keyboard to use is yours, and that keyboard stays)
+ini="$run/monolith-login.ini"
+quiet() {
+    printf '%s\n' "$@" > "$ini"
+    f=""
+    for f in "${XDG_CONFIG_HOME:-$HOME/.config}/weston.ini" "$HOME/.config/weston.ini" "${XDG_CONFIG_DIRS:-/etc/xdg}/weston/weston.ini" ""; do
+        [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ] && break
+    done
+    [ -n "$f" ] && grep -q '^[[:space:]]*\[input-method\]' "$f" || printf '[input-method]\npath=\n' >> "$ini"
+    [ -z "$f" ] || { echo; cat "$f"; } >> "$ini"
+}
+
 pid=""; let_in=""; told=""
 end() { told=1; [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null; }
 trap end TERM INT HUP
@@ -63,12 +78,12 @@ over() { [ -n "$told" ] && exit 0; [ "$code" = 0 ] && exit 1; exit "$code"; }
 
 weston="$(prog weston)"; kwin="$(prog kwin_wayland)"
 for turn in 1 2 3; do
-    if [ -n "$weston" ] && kiosk; then try "$weston" --shell=kiosk && over; fi
+    if [ -n "$weston" ] && kiosk; then quiet; try "$weston" --shell=kiosk --config="$ini" && over; fi
     if [ -n "$kwin" ]; then try "$kwin" $kwin_args && over; fi
     # (weston's ordinary desktop, its panel hidden: the login window still fills the screen)
     if [ -n "$weston" ]; then
-        printf '[shell]\npanel-position=none\nlocking=false\n' > "$run/monolith-login.ini"
-        try "$weston" --config="$run/monolith-login.ini" && over
+        quiet '[shell]' panel-position=none locking=false
+        try "$weston" --config="$ini" && over
     fi
     say "none of them stayed up (try $turn)"
     sleep 1

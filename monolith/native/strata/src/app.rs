@@ -1220,6 +1220,8 @@ pub struct App {
     drag_called_off: bool,
     /// a drag from outside is over the window (shown as one of Strata's own)
     drag_in: bool,
+    /// the tab and its folders a drag was let go over, while its list is on the way
+    drop_over: Option<(usize, Vec<Place>)>,
     /// the window's background in the shell's style (skin.rs)
     /// what floats over the window, coming and going
     pub pops: crate::pops::Pops,
@@ -1255,7 +1257,7 @@ impl App {
         let icons = Icons::new(&theme::icon_theme(), &theme);
         let font = theme.font.clone();
         let sh = Sh { settings, theme, icons, thumbs: Thumbs::new(ctx), clip: Clip::default(), actions: Vec::new(), spots: places::fixed(), bookmarks: places::bookmarks(), drives: Vec::new(), menu: None, inside: None, jobs: Vec::new(), undo: Vec::new(), toast: None, drive_busy: None, udisks: None, pickable: Vec::new(), stars: recent::starred(), stars_stamp: recent::starred_stamp(), collected: crate::gathered::all(), collected_stamp: crate::gathered::stamp(), servers: Vec::new(), net_busy: None, sizes: Sizes::new(ctx), redo: Vec::new(), marks: Marks::load(), folders: Folders::load(), customs: crate::actions::load(), repos: Repos::new(ctx), shares: Vec::new(), tree: Tree::new(), drop_ask: None, drag_secondary: false, drop_moving: None, drop_taken: false, admin: unsafe { libc::geteuid() } == 0, editing: None, recording: None, finished: Vec::new(), jobs_open: false, closing: false, jobs_pop: false, jobs_hid: std::collections::HashSet::new(), jobs_cards: Vec::new(), other: None, closed: 0, presenting: false, searches: Vec::new(), searches_stamp: None, searches_bad: None, tab_list: false, tab_find: String::new() };
-        let mut app = App { go_after: HashMap::new(), archive_opened: None, tabs: Vec::new(), tab: 0, sh, dialog: None, loader: dir::Loader::new(), watcher: dir::Watcher::new(ctx), watch: theme::Watch::new(), next_gen: 1, handled: HashSet::new(), drives_rx: None, drives_at: -100.0, drives_changed: crate::places::watch_drives(ctx), drive_rx: None, drive_from: None, net_from: None, drive_moved: Vec::new(), net_moved: Vec::new(), net_req: 0, net_rx: None, servers_rx: None, connected: Vec::new(), preview: None, dialog_at: 0.0, dialog_shown: false, font, title: String::new(), first: true, frame_look: None, tabs_kept: None, tabs_away: Vec::new(), pick: None, size_sort_at: 0.0, moves_seen: String::new(), drop_answer: None, keeps_tabs: true, tabs_retry: 0.0, dragout: None, drag_out_sent: false, drag_own_dropped: false, drag_called_off: false, drag_in: false, pops: Default::default(), skin: crate::skin::Skin::default(), copy_rx: None, undoing: HashMap::new(), picture_rx: None, reveal_jobs: HashMap::new(), rename_jobs: HashMap::new(), font_jobs: HashSet::new(), wall_rx: None, shares_rx: None, closed: Vec::new() };
+        let mut app = App { go_after: HashMap::new(), archive_opened: None, tabs: Vec::new(), tab: 0, sh, dialog: None, loader: dir::Loader::new(), watcher: dir::Watcher::new(ctx), watch: theme::Watch::new(), next_gen: 1, handled: HashSet::new(), drives_rx: None, drives_at: -100.0, drives_changed: crate::places::watch_drives(ctx), drive_rx: None, drive_from: None, net_from: None, drive_moved: Vec::new(), net_moved: Vec::new(), net_req: 0, net_rx: None, servers_rx: None, connected: Vec::new(), preview: None, dialog_at: 0.0, dialog_shown: false, font, title: String::new(), first: true, frame_look: None, tabs_kept: None, tabs_away: Vec::new(), pick: None, size_sort_at: 0.0, moves_seen: String::new(), drop_answer: None, keeps_tabs: true, tabs_retry: 0.0, dragout: None, drag_out_sent: false, drag_own_dropped: false, drag_called_off: false, drag_in: false, drop_over: None, pops: Default::default(), skin: crate::skin::Skin::default(), copy_rx: None, undoing: HashMap::new(), picture_rx: None, reveal_jobs: HashMap::new(), rename_jobs: HashMap::new(), font_jobs: HashSet::new(), wall_rx: None, shares_rx: None, closed: Vec::new() };
         app.sh.read_searches();
         // (nothing asked for: the tabs open at the last close, when Settings says so)
         let mut front = 0;
@@ -2331,7 +2333,7 @@ impl App {
                         Ok(img) => {
                             let img = Arc::new(img.to_rgba8());
                             // (the preview at most 1024 across: a big screenshot needn't be whole)
-                            let small = if img.width().max(img.height()) > 1024 { image::imageops::thumbnail(&*img, 1024 * img.width() / img.width().max(img.height()), 1024 * img.height() / img.width().max(img.height())) } else { (*img).clone() };
+                            let small = if img.width().max(img.height()) > 1024 { image::imageops::thumbnail(&*img, (1024 * img.width() / img.width().max(img.height())).max(1), (1024 * img.height() / img.width().max(img.height())).max(1)) } else { (*img).clone() };
                             let tex = ctx.load_texture("pasted-picture", egui::ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], small.as_raw()), egui::TextureOptions::LINEAR);
                             let name = util::unique(&dest, &format!("{}.png", trf("Pasted picture {}", &[&util::iso_time(util::now()).replace('T', " ").replace(':', ".")]))).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                             self.dialog = Some(Dialog::PastePicture { dest, img, tex, name, webp: false, fresh: true });
@@ -4313,7 +4315,25 @@ impl App {
         }
         // (its own drag, come back over its own window: it goes on as before it was handed over)
         let own = self.drag_out_sent && d.active();
+        // (where it was let go: another folder opened before a slow app sent its list got the files)
+        let over = self.tabs.get(self.tab).map(|t| (self.tab, t.panes.iter().map(|p| p.place.clone()).collect::<Vec<_>>()));
+        if d.let_go() {
+            if self.drop_over.is_none() {
+                self.drop_over = over.clone();
+            }
+        } else {
+            self.drop_over = None;
+        }
+        let elsewhere = self.drop_over.is_some() && self.drop_over != over;
         match d.incoming() {
+            crate::dragout::In::Drop(_, _, _, answer) if elsewhere => {
+                drop(answer);
+                self.drop_over = None;
+                self.drag_in = false;
+                egui::DragAndDrop::clear_payload(ctx);
+                raw.events.push(egui::Event::PointerGone);
+                ctx.request_repaint();
+            }
             crate::dragout::In::None => {}
             crate::dragout::In::Waiting => ctx.request_repaint_after(std::time::Duration::from_millis(16)),
             crate::dragout::In::Hover(files, p) => {

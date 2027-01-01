@@ -203,6 +203,8 @@ pub fn write(path: &Path, values: &[Option<String>], stopped: &dyn Fn() -> bool)
         let e = String::from_utf8_lossy(&o.stderr);
         return Err(trf("ffmpeg couldn't write the tags: {}", &[&(e.lines().last().unwrap_or(""))]));
     }
+    // (Dolphin's stars, tags and comments are on the file itself: they went with the old one)
+    crate::ops::marks_to(path, &tmp);
     if let Ok(m) = std::fs::metadata(path) {
         let _ = std::fs::set_permissions(&tmp, m.permissions());
     }

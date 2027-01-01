@@ -2145,7 +2145,7 @@ fn clash_row(ui: &mut Ui, sh: &mut Sh, t: &Theme, i: usize, c: &mut crate::app::
     let (said, colour) = match c.choice {
         Conflict::KeepBoth => (trf("The one coming is named “{}”", &[&c.both_name]), t.dim),
         Conflict::Skip => (tr("The one coming is left where it is").to_string(), t.dim),
-        Conflict::Replace if c.there.as_ref().is_some_and(|e| e.is_dir) && c.from.as_ref().is_some_and(|e| e.is_dir) => (tr("The folders are joined: files with the same name are replaced for good (only once each new one is whole)").to_string(), t.error),
+        Conflict::Replace if c.there.as_ref().is_some_and(|e| e.is_dir && !e.link) && c.from.as_ref().is_some_and(|e| e.is_dir && !e.link) => (tr("The folders are joined: files with the same name are replaced for good (only once each new one is whole)").to_string(), t.error),
         Conflict::Replace if !c.trash => (tr("There is no trash on that drive: the one there is deleted for good once the new one is in").to_string(), t.error),
         Conflict::Replace => (tr("The one there goes to the trash once the new one is in").to_string(), t.error),
     };

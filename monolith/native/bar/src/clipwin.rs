@@ -41,10 +41,15 @@ pub struct Keeper {
 impl Drop for Keeper { fn drop(&mut self) { self.stop(); } }
 impl Keeper {
     fn stop(&mut self) {
+        // (one still being waited for from a recorder that goes now: no answer comes, and nothing could be
+        // saved after it till the shell was started again. Its file is taken in at the next start)
+        if self.asked.take().is_some() { self.saving = false; }
         if let (Some((since, game)), true) = (self.rec.take(), self.child.is_some()) {
             let Some(mut c) = self.child.take() else { return };
             // (a session being recorded is ended and kept; then it stops like any other)
             let (tx, dir, marks) = (self.tx.clone(), self.dir.clone(), std::mem::take(&mut self.marks));
+            // (till it's named: started again meanwhile (the screen unlocked), it was taken for one left over)
+            self.saving = tx.is_some();
             std::thread::spawn(move || {
                 let r = clips::ask(&clips::socket(), "stop-replay-recording", None).and_then(|f| f.ok_or_else(|| "no file".to_string()));
                 unsafe { libc::kill(c.id() as i32, libc::SIGINT); }
@@ -200,7 +205,8 @@ impl App {
         use std::os::unix::process::CommandExt;
         let _ = std::fs::create_dir_all(dir);
         // (one saved as the shell went down: kept, under its own name)
-        if let Some(up) = dir.parent() { for e in std::fs::read_dir(dir).ok().into_iter().flatten().flatten() { let p = e.path(); if p.extension().is_some_and(|x| x == "mp4") { if let Some(n) = p.file_stem().map(|n| n.to_string_lossy().into_owned()) { let _ = std::fs::rename(&p, clips::free_path(up, &clips::clean_name(&n), "mp4")); } } } }
+        // (not while one is being saved: that one is still being cut and named)
+        if let Some(up) = dir.parent().filter(|_| !self.clips.saving) { for e in std::fs::read_dir(dir).ok().into_iter().flatten().flatten() { let p = e.path(); if p.extension().is_some_and(|x| x == "mp4") { if let Some(n) = p.file_stem().map(|n| n.to_string_lossy().into_owned()) { let _ = std::fs::rename(&p, clips::free_path(up, &clips::clean_name(&n), "mp4")); } } } }
         let _ = std::fs::remove_file(clips::socket());
         self.clips.since = Some(Instant::now());
         (self.clips.tx, self.clips.dir) = (Some(self.clips_tx.clone()), dir.parent().unwrap_or(dir).to_path_buf());

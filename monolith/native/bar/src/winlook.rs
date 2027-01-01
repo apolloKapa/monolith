@@ -207,7 +207,7 @@ pub fn set_anims(name: &str) {
     let Some(set) = prefs::ANIM_PRESETS.iter().find(|(n, _)| *n == name) else { return };
     let of = |k: &str| set.1.iter().find(|(n, _)| *n == k).map(|x| x.1);
     if crate::mango::here() { for k in crate::pages::MANGO_ANIMS { prefs::mango_anim(k, of(k)); } }
-    else if crate::umbriel::bedrock() { for k in prefs::BEDROCK_ANIMS { prefs::bedrock_anim(k, of(k)); } }
+    else if crate::umbriel::bedrock() { crate::winmove::set(if name == "niri" { "own" } else { name }); crate::winmove::apply(); }
     else if let Some(d) = crate::makepal::shell_dir() {
         let nd = prefs::niri_dir();
         for k in prefs::ANIM_KINDS {

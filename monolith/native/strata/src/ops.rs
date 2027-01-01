@@ -466,6 +466,20 @@ pub fn spawn(title: impl Into<String>, ctx: &egui::Context, work: impl FnOnce(&J
 thread_local! {
     /// what the system called the last error put in words on this thread (0: none, or it was stopped)
     static WHY: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// the name the last copy on this thread was for, taken by something else by the time it was made
+    static TAKEN: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+/// `say`, of something new that couldn't be made at `at`: something else is there by now, noted
+fn say_new(e: std::io::Error, what: &str, at: &Path) -> String {
+    if e.kind() == std::io::ErrorKind::AlreadyExists {
+        TAKEN.set(Some(at.to_path_buf()));
+    }
+    say(e, what, at)
+}
+/// the copy to `at` failed as something else came there meanwhile: that isn't this copy's to take away
+/// (two films of one name moved to a stick at once: the second deleted the first, already moved)
+fn anothers(at: &Path) -> bool {
+    TAKEN.with_borrow(|t| t.as_deref() == Some(at))
 }
 /// what a copy couldn't take along: how many can't be copied by anyone (pipes, sockets, devices),
 /// and, where it goes on past a file it can't read or write (`go_on`), what it said of each
@@ -631,7 +645,7 @@ fn copy_file(src: &Path, dst: &Path, job: &Job) -> Result<Copied, String> {
     let dst = part.as_deref().unwrap_or(dst);
     // (made private, its own rights given once it's all there: a 0600 file was readable by others
     // while it was copied)
-    let mut to = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(dst).map_err(|e| say(e, words!("Couldn't write “{}”: {}"), dst))?;
+    let mut to = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(dst).map_err(|e| say_new(e, words!("Couldn't write “{}”: {}"), dst))?;
     // (in pieces, each counted as it is written: a big file's bar moves all the way through it,
     // and Pause and Stop are heard within a piece)
     let mut buf = Vec::new();
@@ -709,8 +723,10 @@ fn copy_file(src: &Path, dst: &Path, job: &Job) -> Result<Copied, String> {
             }
         } else if let Err(e) = crate::rename::rename_new(dst, final_dst) {
             // (its name taken while it was copied: a free one beside it, and said)
+            TAKEN.set(Some(final_dst.to_path_buf()));
             let free = util::unique_of(final_dst.parent().unwrap_or(Path::new("/")), final_dst.file_name().unwrap_or_default(), false);
             if e.kind() == std::io::ErrorKind::AlreadyExists && crate::rename::rename_new(dst, &free).is_ok() {
+                WHY.set(libc::EEXIST);
                 return Err(trf("“{}” was taken meanwhile: the copy is “{}”", &[&(final_dst.display()), &(free.file_name().unwrap_or_default().to_string_lossy())]));
             }
             let _ = std::fs::remove_file(dst);
@@ -743,6 +759,13 @@ fn copy_marks(from: &std::fs::File, to: &std::fs::File) {
 
 #[cfg(not(target_os = "linux"))]
 fn copy_marks(_: &std::fs::File, _: &std::fs::File) {}
+
+/// the same, for a file made anew in another's place
+pub(crate) fn marks_to(from: &Path, to: &Path) {
+    if let (Ok(a), Ok(b)) = (std::fs::File::open(from), std::fs::File::open(to)) {
+        copy_marks(&a, &b);
+    }
+}
 
 /// closed, and whether all of it was written
 fn close(f: std::fs::File) -> std::io::Result<()> {
@@ -906,7 +929,7 @@ fn copy_counting(src: &Path, dst: &Path, job: &Job, missed: &mut Missed, mut log
         // (beside what is there first: a drive without links lost the old one and got nothing)
         let over = std::fs::symlink_metadata(dst).is_ok();
         let at = if over { part_name(dst) } else { dst.to_path_buf() };
-        std::os::unix::fs::symlink(target, &at).map_err(|e| say(e, words!("Couldn't make “{}”: {}"), dst))?;
+        std::os::unix::fs::symlink(target, &at).map_err(|e| say_new(e, words!("Couldn't make “{}”: {}"), dst))?;
         if over {
             if let Err(e) = std::fs::rename(&at, dst) {
                 let _ = std::fs::remove_file(&at);
@@ -927,7 +950,7 @@ fn copy_counting(src: &Path, dst: &Path, job: &Job, missed: &mut Missed, mut log
             }
             // (joined with a folder there: its rights stay its own, for what was in it already (#87))
             Ok(d) if d.is_dir() => joined = true,
-            _ => std::fs::create_dir(dst).map_err(|e| say(e, words!("Couldn't make “{}”: {}"), dst))?,
+            _ => std::fs::create_dir(dst).map_err(|e| say_new(e, words!("Couldn't make “{}”: {}"), dst))?,
         }
         // (a thing in it that can't be read stops it: dropped quietly, a move then removed it (#82))
         let mut names = Names { ours: !joined, put: Default::default() };
@@ -1276,7 +1299,8 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                         Conflict::KeepBoth => target = util::unique_of(&dest, name_os, is_dir),
                         Conflict::Replace => {
                             // (a folder onto a folder: its things join the ones there)
-                            merge = target.is_dir() && src.is_dir() && !std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
+                            // (a link to a folder isn't one: it was gone through, and what it points at emptied)
+                            merge = is_dir && std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir());
                             if !merge {
                                 replace_at = Some(target.clone());
                                 target = part_name(&target);
@@ -1337,9 +1361,12 @@ pub fn transfer_each(ctx: &egui::Context, sources: Vec<PathBuf>, dest: PathBuf, 
                 let mut log = Log::new();
                 // (wholly new there: what Undo may take back (#84))
                 let fresh = replace_at.is_none() && !merge;
+                TAKEN.set(None);
                 if let Err(e) = copy_counting(src, &target, job, &mut missed, moving.then_some(&mut log)) {
                     let own = !moving && !job.stopped() && its_own(&target);
-                    if replace_at.is_some() {
+                    if anothers(&target) {
+                        // (what's there now isn't ours: left alone, and not Undo's either)
+                    } else if replace_at.is_some() {
                         let _ = remove_any(&target);
                     } else if moving && fresh {
                         // (a move stopped or failed part way through a thing: that thing is all
@@ -1474,10 +1501,11 @@ pub fn duplicate(ctx: &egui::Context, paths: Vec<PathBuf>) -> JobRef {
                 let (Some(dir), Some(name)) = (src.parent(), src.file_name()) else { continue };
                 let target = copy_name(dir, &name.to_string_lossy(), util::is_folder(src));
                 job.note(&name.to_string_lossy());
+                TAKEN.set(None);
                 if let Err(e) = copy_tree(src, &target, job) {
                     let own = !job.stopped() && its_own(&target);
                     // (stopped part way: what was made of it can be taken back (#88))
-                    if std::fs::symlink_metadata(&target).is_ok() && (!own || std::fs::remove_dir(&target).is_err()) {
+                    if !anothers(&target) && std::fs::symlink_metadata(&target).is_ok() && (!own || std::fs::remove_dir(&target).is_err()) {
                         made.push(target);
                     }
                     if own {
@@ -2474,10 +2502,13 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
             r
         }),
         Undo::Renamed(pairs) => spawn(tr("Undoing"), ctx, move |job| {
-            let now: Vec<PathBuf> = pairs.iter().map(|p| p.0.clone()).collect();
-            let was: Vec<std::ffi::OsString> = pairs.iter().map(|p| p.1.file_name().unwrap_or_default().to_owned()).collect();
+            // (one that's gone, or whose old name something else has now, doesn't keep the others from
+            // theirs: this Undo is used up, and their old names went with it)
+            let (now, was, mut failed) = crate::rename::can_go_back(&pairs);
             // (Redo made of what was really done, also when it stopped part way (#341))
             let (done, err) = crate::rename::apply_names(&now, &was);
+            failed.extend(err);
+            let err = (!failed.is_empty()).then(|| say_failed(&failed, false));
             *job.made.lock().unwrap() = done.iter().map(|p| p.0.clone()).collect();
             if !done.is_empty() {
                 *job.undo.lock().unwrap() = Some(Undo::Renamed(done));
@@ -2757,7 +2788,7 @@ pub fn run_gauged(job: &Job, cmd: &mut std::process::Command, gauge: Gauge, mut 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
@@ -2775,6 +2806,47 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("the job never ended");
+    }
+
+    /// a file of the same name that came while a big one was moved there stays, whoever made it
+    #[test]
+    fn what_took_the_name_meanwhile_is_left_alone() {
+        let d = scratch("taken");
+        let Some(far) = far(&d, "taken") else { return };
+        std::fs::write(d.join("film"), vec![7u8; 24 << 20]).unwrap();
+        for moving in [true, false] {
+            let at = far.join("film");
+            let _ = std::fs::remove_file(&at);
+            let j = transfer(&egui::Context::default(), vec![d.join("film")], far.clone(), Conflict::KeepBoth, moving);
+            j.limit.store(40 << 20, Ordering::Relaxed);
+            let t = std::time::Instant::now();
+            while std::fs::read_dir(&far).unwrap().count() == 0 && t.elapsed().as_secs() < 5 { std::thread::sleep(std::time::Duration::from_millis(2)); }
+            std::fs::write(&at, "another film").unwrap();
+            assert!(wait(&j).is_some());
+            assert_eq!(std::fs::read_to_string(&at).unwrap(), "another film");
+            assert!(d.join("film").exists());
+            assert!(!j.made.lock().unwrap().contains(&at) && j.undo.lock().unwrap().is_none());
+            for e in std::fs::read_dir(&far).unwrap().flatten() { std::fs::remove_file(e.path()).unwrap(); }
+        }
+        let _ = std::fs::remove_dir_all(&far);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a link to a folder moved (or copied) over a folder takes its place; what it points at stays whole
+    #[test]
+    fn a_link_to_a_folder_is_not_gone_through() {
+        for moving in [true, false] {
+            let d = scratch(if moving { "linkover" } else { "linkover2" });
+            for p in ["real", "a", "b/Photos"] { std::fs::create_dir_all(d.join(p)).unwrap(); }
+            for (p, t) in [("real/1", "mine"), ("real/2", "mine"), ("b/Photos/1", "there")] { std::fs::write(d.join(p), t).unwrap(); }
+            std::os::unix::fs::symlink(d.join("real"), d.join("a/Photos")).unwrap();
+            let j = transfer(&egui::Context::default(), vec![d.join("a/Photos")], d.join("b"), Conflict::Replace, moving);
+            assert_eq!(wait(&j), None);
+            assert_eq!((std::fs::read_to_string(d.join("real/1")).unwrap().as_str(), std::fs::read_dir(d.join("real")).unwrap().count()), ("mine", 2));
+            assert!(std::fs::symlink_metadata(d.join("b/Photos")).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::symlink_metadata(d.join("a/Photos")).is_err(), moving);
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]
@@ -3136,13 +3208,13 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn tag_file(p: &Path, k: &str, v: &[u8]) -> bool {
+    pub(crate) fn tag_file(p: &Path, k: &str, v: &[u8]) -> bool {
         use std::os::unix::ffi::OsStrExt;
         let (p, k) = (std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap(), std::ffi::CString::new(k).unwrap());
         unsafe { libc::setxattr(p.as_ptr(), k.as_ptr(), v.as_ptr().cast(), v.len(), 0) == 0 }
     }
     #[cfg(target_os = "linux")]
-    fn tag_of(p: &Path, k: &str) -> Option<Vec<u8>> {
+    pub(crate) fn tag_of(p: &Path, k: &str) -> Option<Vec<u8>> {
         use std::os::unix::ffi::OsStrExt;
         let (p, k) = (std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap(), std::ffi::CString::new(k).unwrap());
         let mut b = vec![0u8; 256];
@@ -3150,9 +3222,9 @@ mod tests {
         (n >= 0).then(|| { b.truncate(n as usize); b })
     }
     #[cfg(not(target_os = "linux"))]
-    fn tag_file(_: &Path, _: &str, _: &[u8]) -> bool { false }
+    pub(crate) fn tag_file(_: &Path, _: &str, _: &[u8]) -> bool { false }
     #[cfg(not(target_os = "linux"))]
-    fn tag_of(_: &Path, _: &str) -> Option<Vec<u8>> { None }
+    pub(crate) fn tag_of(_: &Path, _: &str) -> Option<Vec<u8>> { None }
 
     /// a folder's name has no ending: its number, or "(copy)", goes at its end
     #[test]

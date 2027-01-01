@@ -23,6 +23,8 @@ struct Drag { id: u64, output: String, zone: String, area: [f64; 4], shown: bool
 
 #[derive(Default)]
 pub struct DeskWin {
+    /// the floated and the minimised ones as last written down, for a shell started again
+    noted: (Vec<u64>, Vec<u64>),
     wins: HashMap<u64, Value>,
     workspaces: Vec<Value>,
     focused: Option<u64>,
@@ -68,6 +70,9 @@ pub struct DeskWin {
     pub preview: Option<(String, [f64; 4])>,
     pub preview_changed: bool,
 }
+
+fn note_file() -> std::path::PathBuf { crate::secure::runtime_dir().join("monolith-desktop-niri.json") }
+fn niri_session() -> String { std::env::var("NIRI_SOCKET").unwrap_or_default() }
 
 fn niri(args: &[&str]) { crate::reap::bg(Command::new("niri").args(["msg", "action"]).args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn()); }
 
@@ -123,7 +128,7 @@ impl DeskWin {
             self.started = true;
             self.on = want;
             self.bars_on = want && self.titlebars;
-            if want { self.windows_for(true); self.float_pending = self.wins.is_empty(); }
+            if want { self.known_again(); self.windows_for(true); self.float_pending = self.wins.is_empty(); }
             else if let Some(dir) = crate::makepal::shell_dir() {
                 // (Desktop mode off: title bars only ever come with it)
                 let niri_dir = format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default())));
@@ -502,7 +507,30 @@ impl DeskWin {
                 if self.wins.get(&id).is_some_and(floating) { niri(&["move-window-to-tiling", "--id", &id.to_string()]); }
             }
             bars(false);
+            self.min_ids.clear();
         }
+        self.note();
+    }
+
+    /// which windows Desktop mode floated and minimised, kept for as long as this niri runs: the shell
+    /// started again (an update, `monolith restart`) knew none of them, and Desktop mode turned off
+    /// after that left them all floating and the minimised ones away
+    fn note(&mut self) {
+        let mut mins: Vec<u64> = self.min_ids.iter().copied().collect();
+        mins.sort_unstable();
+        let now = (self.floated.clone(), mins);
+        if now == self.noted { return; }
+        self.noted = now;
+        let f = note_file();
+        if self.noted.0.is_empty() && self.noted.1.is_empty() { let _ = std::fs::remove_file(f); return; }
+        let _ = std::fs::write(f, serde_json::json!({ "session": niri_session(), "floated": self.noted.0, "min": self.noted.1 }).to_string());
+    }
+    fn known_again(&mut self) {
+        let v: Value = std::fs::read_to_string(note_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        if niri_session().is_empty() || v["session"].as_str() != Some(niri_session().as_str()) { return; }
+        let ids = |k: &str| v[k].as_array().into_iter().flatten().filter_map(Value::as_u64).collect::<Vec<u64>>();
+        self.floated = ids("floated");
+        self.min_ids = ids("min").into_iter().collect();
     }
 
     fn restore(&mut self, id: u64) {
@@ -517,6 +545,7 @@ impl DeskWin {
 
     /// the timers: centring, a maximise looked at again, the outline, sizes noted. The next one due
     pub fn tick(&mut self) -> Option<Duration> {
+        if self.on { self.note(); }
         let now = Instant::now();
         if self.center_at.is_some_and(|t| now >= t) {
             self.center_at = None;

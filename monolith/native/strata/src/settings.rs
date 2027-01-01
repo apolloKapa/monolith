@@ -280,7 +280,8 @@ impl Settings {
             return Ok(());
         }
         // (what is in the file now, with what this window changed put over it)
-        let f = file();
+        // (a link: the file it stands for, the link stays)
+        let f = std::fs::canonicalize(file()).unwrap_or_else(|_| file());
         let mut out = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or_else(|| ours.clone());
         if let (Some(o), Some(mine)) = (out.as_object_mut(), ours.as_object()) {
             for (k, v) in mine {

@@ -24,7 +24,7 @@ const TOP: f32 = 6.0;
 const LABEL_PX: f32 = 11.5;
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Kind { Home, Trash, Folder, File, App { exec: String, terminal: bool }, Link(String) }
+pub enum Kind { Home, Trash, Folder, File, App { exec: String, terminal: bool, dir: String }, Link(String) }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
@@ -177,7 +177,7 @@ pub fn scan(dir: &Path, o: &Opts) -> (Vec<Item>, bool) {
         if !is_dir && name.ends_with(".desktop") && trusted(&path) {
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             if let Some(e) = crate::launcher::parse_entry(&text) {
-                if let crate::launcher::Do::Run { exec, terminal } = e.act { it.kind = Kind::App { exec, terminal }; it.label = e.name; it.icon = e.icon; }
+                if let crate::launcher::Do::Run { exec, terminal, dir } = e.act { it.kind = Kind::App { exec, terminal, dir }; it.label = e.name; it.icon = e.icon; }
             } else if let Some((n, url, icon)) = link_of(&text) { it.kind = Kind::Link(url); it.label = n; it.icon = icon; }
         }
         own.push(it);
@@ -237,8 +237,21 @@ pub fn load_cells() -> HashMap<String, (u32, u32)> {
     let v: Value = std::fs::read_to_string(cells_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     v["cells"].as_object().map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), (c[0].as_u64()? as u32, c[1].as_u64()? as u32)))).collect()).unwrap_or_default()
 }
-pub fn save_cells(items: &[Item]) {
-    let cells: serde_json::Map<String, Value> = items.iter().map(|i| (i.key.clone(), serde_json::json!([i.cell.0, i.cell.1]))).collect();
+pub fn save_cells(items: &[Item]) { write_cells(items.iter().map(|i| (i.key.clone(), i.cell)).collect()); }
+/// only these moved (`was`: the name one had before): the others keep the places they were given,
+/// on a larger screen too, or folded away in "N more"
+pub fn save_moved(items: &[Item], moved: &[(String, (u32, u32))], was: Option<&str>) {
+    let kept = load_cells();
+    write_cells(with_moved(if kept.is_empty() { items.iter().map(|i| (i.key.clone(), i.cell)).collect() } else { kept }, moved, was));
+}
+fn with_moved(mut all: HashMap<String, (u32, u32)>, moved: &[(String, (u32, u32))], was: Option<&str>) -> HashMap<String, (u32, u32)> {
+    let had = was.and_then(|w| all.remove(w));
+    for (k, c) in moved { all.insert(k.clone(), had.unwrap_or(*c)); }
+    all.remove(":more");
+    all
+}
+fn write_cells(cells: HashMap<String, (u32, u32)>) {
+    let cells: serde_json::Map<String, Value> = cells.into_iter().map(|(k, c)| (k, serde_json::json!([c.0, c.1]))).collect();
     let f = cells_file();
     if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
     let tmp = f.with_extension("json.new");
@@ -411,7 +424,7 @@ fn xdg_open(what: &std::ffi::OsStr) { let mut c = std::process::Command::new("xd
 /// an item opened: an app run, anything else handed to whatever opens its kind
 pub fn open(it: &Item) {
     match &it.kind {
-        Kind::App { exec, terminal } => crate::launcher::run_entry(exec, *terminal),
+        Kind::App { exec, terminal, dir } => crate::launcher::run_entry(exec, *terminal, dir),
         Kind::Link(url) => xdg_open(url.as_ref()),
         Kind::Trash => {
             let mut c = std::process::Command::new("gio");
@@ -578,6 +591,16 @@ pub fn watch() {
 
 #[cfg(test)]
 mod tests {
+    /// one moved, renamed or made on a small screen: the others keep their places on the large one
+    #[test]
+    fn one_moved_leaves_the_others_where_they_were() {
+        let all: std::collections::HashMap<String, (u32, u32)> = [("a", (20, 3)), ("b", (21, 9)), ("c", (1, 1))].map(|(k, c)| (k.to_string(), c)).into();
+        let m = super::with_moved(all.clone(), &[("c".into(), (2, 2))], None);
+        assert_eq!((m["a"], m["b"], m["c"], m.len()), ((20, 3), (21, 9), (2, 2), 3));
+        // (a new name: the place stays the one it was given, not the one it's squeezed into now)
+        let m = super::with_moved(all, &[("z".into(), (5, 5))], Some("b"));
+        assert_eq!((m["z"], m.contains_key("b"), m.len()), ((21, 9), false, 3));
+    }
     /// Clips and Wallpapers kept under the English name stay in use till there are some under this system's
     #[test]
     fn folders_from_before_are_found() {
@@ -731,7 +754,7 @@ mod tests {
         std::fs::set_permissions(dir.join("paint.desktop"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let (found, _) = scan(&dir, &o);
         let paint = found.iter().find(|i| i.key == "paint.desktop").unwrap();
-        assert_eq!((paint.kind.clone(), paint.label.as_str(), paint.icon.as_str()), (Kind::App { exec: "paint %f".into(), terminal: false }, "Paint", "paint"));
+        assert_eq!((paint.kind.clone(), paint.label.as_str(), paint.icon.as_str()), (Kind::App { exec: "paint %f".into(), terminal: false, dir: String::new() }, "Paint", "paint"));
         // (folders first, then by name)
         let keys: Vec<&str> = found.iter().skip(1).map(|i| i.key.as_str()).collect();
         assert_eq!(keys, vec!["New folder", "New folder 2", "b.txt", "c.txt", "paint.desktop"]);

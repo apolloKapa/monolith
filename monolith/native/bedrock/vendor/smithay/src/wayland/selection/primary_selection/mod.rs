@@ -251,6 +251,16 @@ where
     }
 }
 
+/// The kinds the current selection is offered in, whoever has it (None: nothing is selected)
+pub fn current_primary_selection_types<D>(seat: &Seat<D>) -> Option<Vec<String>>
+where
+    D: SeatHandler + PrimarySelectionHandler + 'static,
+{
+    let data = seat.user_data().get::<RefCell<SeatData<D::SelectionUserData>>>()?;
+    let data = data.borrow();
+    data.get_primary_selection().map(|s| s.mime_types())
+}
+
 /// Gets the user_data for the currently active selection, if set by the compositor
 #[instrument(name = "wayland_primary_selection", level = "debug", skip_all, fields(seat = seat.name()))]
 pub fn current_primary_selection_userdata<D>(seat: &Seat<D>) -> Option<Ref<'_, D::SelectionUserData>>

@@ -542,7 +542,10 @@ pub fn days(evs: &[Event], from: Day, to: Day, here: &dyn Fn(i64) -> (Day, u32))
         let (lo, hi) = (from - back, to + 1);
         let mut put = |day: Day, sec: Option<i64>, left: &mut usize| {
             let utc = match (&e.zone, sec) { (Some(z), Some(s)) => Some(z.utc(day * 86400 + s)), _ => None };
-            if e.not.iter().any(|n| match n { When::Day(d) => *d == day, When::Wall(d, s) => *d == day && Some(*s) == sec, When::At(u) => utc == Some(*u) }) { return; }
+            // (an all-day one's days off are often written with a time all the same, midnight here or in
+            // UTC: by the day. They never matched, and a day taken out of a series still showed)
+            if e.not.iter().any(|n| match (n, sec) { (When::Day(d), _) => *d == day, (When::Wall(d, _), None) => *d == day, (When::Wall(d, s), Some(x)) => *d == day && *s == x,
+                (When::At(u), None) => day == if u.rem_euclid(86400) == 0 { u.div_euclid(86400) } else { here(*u).0 }, (When::At(u), Some(_)) => utc == Some(*u) }) { return; }
             let (first, at, last) = match (utc, sec) {
                 (_, None) => (day, None, day + e.len.max(1) - 1),
                 (None, Some(s)) => (day, Some(s as u32), day + (s + (e.len - 1).max(0)) / 86400),
@@ -766,6 +769,9 @@ mod tests {
         let e = cal("BEGIN:VEVENT\nUID:a\nSUMMARY:x\nDTSTART:20261201T090000\nRRULE:FREQ=WEEKLY;COUNT=3\nEND:VEVENT\nBEGIN:VEVENT\nUID:a\nSUMMARY:moved\nRECURRENCE-ID:20261208T090000\nDTSTART:20261209T110000\nEND:VEVENT\nBEGIN:VEVENT\nUID:a\nRECURRENCE-ID:20261215T090000\nDTSTART:20261215T090000\nSTATUS:CANCELLED\nEND:VEVENT");
         assert_eq!(on(&e, d(2026, 12, 1), d(2026, 12, 31)), ["12.1", "12.9"]);
         assert_eq!(at(&e, d(2026, 12, 9)), [(Some(39600), "moved".to_string())]);
+        // (all day, and left out by a time: midnight in UTC, midnight there)
+        let e = ev("DTSTART;VALUE=DATE:20261201\nRRULE:FREQ=DAILY;COUNT=5\nEXDATE:20261202T000000Z\nEXDATE;TZID=Europe/Madrid:20261204T000000");
+        assert!(!on(&e, d(2026, 12, 1), d(2026, 12, 31)).contains(&"12.2".to_string()), "{:?}", on(&e, d(2026, 12, 1), d(2026, 12, 31)));
         let e = ev("DTSTART:20261201T090000\nRDATE:20261205T100000,20261207T090000");
         assert_eq!(on(&e, d(2026, 12, 1), d(2026, 12, 31)), ["12.1", "12.5", "12.7"]);
         assert_eq!(at(&e, d(2026, 12, 5))[0].0, Some(36000));

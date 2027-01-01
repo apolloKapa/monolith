@@ -1,7 +1,7 @@
 use smithay::{
     backend::{allocator::Fourcc, renderer::element::{memory::MemoryRenderBuffer, solid::SolidColorBuffer}},
     input::Seat,
-    utils::{Logical, Point, Serial, Transform},
+    utils::{Logical, Point, Rectangle, Serial, Size, Transform},
 };
 
 use std::cell::{RefCell, RefMut};
@@ -18,6 +18,24 @@ pub struct Fx {
     pub alpha: f32,
     /// the point it grows from, from its box's corner (logical)
     pub anchor: Point<f64, Logical>,
+    /// how far from its place it's drawn (sliding in or out; logical)
+    pub by: (f64, f64),
+    /// the part of it shown, from its box's corner (logical, before `sx`/`sy`): what's in the
+    /// window stays at its own size, its frame is drawn round this. It may be larger than the
+    /// window is by now: the rest shows `before`. None: all of it
+    pub cut: Option<Rectangle<f64, Logical>>,
+    /// how much of its new picture shows over `before` (1: all of it)
+    pub mix: f32,
+}
+
+/// a window's picture from before it changed size, shown where the new one doesn't reach while
+/// its frame is still on its way
+pub struct Before {
+    /// a ghost::Picture
+    pub pic: Box<dyn std::any::Any>,
+    pub size: Size<i32, Logical>,
+    pub ids: Vec<smithay::backend::renderer::element::Id>,
+    pub commit: smithay::backend::renderer::utils::CommitCounter,
 }
 
 pub struct WindowState {
@@ -25,6 +43,8 @@ pub struct WindowState {
     pub header_bar: HeaderBar,
     /// Bedrock's border round it: how wide and its colour (0: none), and its four sides
     pub border: (i32, [f32; 4]),
+    /// its colour on its way there: from which, since when, how long and how (moves.rs)
+    pub border_was: Option<([f32; 4], std::time::Instant, u64, crate::wm::Ease)>,
     pub edges: [SolidColorBuffer; 4],
     /// its rounded corners (logical px; 0: square)
     pub radius: f64,
@@ -44,6 +64,7 @@ pub struct WindowState {
     pub fx: Option<Fx>,
     /// its picture as last drawn (a ghost::Picture): it fades from it when it goes
     pub last: Option<Box<dyn std::any::Any>>,
+    pub before: Option<Before>,
     /// the blur behind the window, when it asks for it (blur.rs): each of its pieces
     pub behind: Vec<Under>,
     /// and what's really behind it (behind.rs): its title bar's piece first, then each of those
@@ -378,6 +399,7 @@ impl WindowElement {
             RefCell::new(WindowState {
                 is_ssd: false,
                 border: (0, [0.0; 4]),
+                border_was: None,
                 edges: Default::default(),
                 radius: 0.0,
                 opacity: 1.0,
@@ -387,6 +409,7 @@ impl WindowElement {
                 over: Vec::new(),
                 fx: None,
                 last: None,
+                before: None,
                 behind: Vec::new(),
                 lens: Vec::new(),
                 ring: (smithay::backend::renderer::element::Id::new(), Default::default(), None),
@@ -423,8 +446,27 @@ impl WindowElement {
     }
 
     /// Bedrock's border (wm.rs): drawn round the window under it, the focused one's in the accent
-    pub fn set_border(&self, width: i32, color: [f32; 4]) {
-        self.decoration_state().border = (width.max(0), color);
+    /// (`ms` 0: the colour changes at once)
+    pub fn set_border(&self, width: i32, color: [f32; 4], ms: u64, ease: crate::wm::Ease) {
+        let now = self.border_colour();
+        let mut st = self.decoration_state();
+        if st.border.1 != color {
+            // (its first colour isn't a change)
+            st.border_was = (ms > 0 && st.border.0 > 0 && width > 0).then(|| (now, std::time::Instant::now(), ms, ease));
+            if st.border_was.is_some() {
+                crate::moves::busy(ease.settle_ms(ms));
+            }
+        }
+        st.border = (width.max(0), color);
+    }
+
+    /// its colour now
+    pub fn border_colour(&self) -> [f32; 4] {
+        let st = self.decoration_state();
+        match st.border_was {
+            Some((from, t0, ms, ease)) if (t0.elapsed().as_secs_f64() * 1000.0) < ease.settle_ms(ms) => crate::moves::mix(from, st.border.1, crate::wm::reached(t0, ms, ease) as f32),
+            _ => st.border.1,
+        }
     }
 
     pub fn set_home(&self, name: &str) {

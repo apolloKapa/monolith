@@ -84,12 +84,95 @@ impl Corners {
 /// Monolith's Roundness as window corners (px): its setting times its style's scale, 0 for the
 /// square styles (and Cyberpunk's cut corners), as the shell's own Theme.radius. None: no Monolith
 pub fn monolith_corners() -> Option<f64> {
-    let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(monolith_settings()?).ok()?).ok()?;
+    monolith_settings()?;
+    let Read::Text(Some(j)) = monolith_json() else { return None };
     let th = &j["theme"];
     let setting = th["radius"].as_f64().unwrap_or(12.0);
     let style = monolith_style(th["style"].as_str().unwrap_or("material"));
     let square = style["square"].as_bool() == Some(true) || style["chamfer"].as_bool() == Some(true) || setting <= 0.0;
     Some(if square { 0.0 } else { (setting * style["radiusScale"].as_f64().unwrap_or(1.0)).clamp(0.0, 64.0) })
+}
+
+/// a file as it stands on the disk: when it was written and changed, how long it is, which one it
+/// is. The same again, and what was read from it last time still holds
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp(std::time::SystemTime, (i64, i64), u64, (u64, u64));
+
+pub fn stamp(f: &std::path::Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(f).ok()?;
+    Some(Stamp(m.modified().ok()?, (m.ctime(), m.ctime_nsec()), m.len(), (m.dev(), m.ino())))
+}
+
+/// what's kept of a file is believed for this long at most, whatever its stamp says (a disk that
+/// doesn't tell of a change)
+const BELIEVED: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// what reading Monolith's settings gave: not there; there but not to be read; its text, taken
+/// apart (None: not JSON)
+#[derive(Clone)]
+pub enum Read {
+    Missing,
+    Unreadable,
+    Text(Option<std::sync::Arc<serde_json::Value>>),
+}
+
+type Seen<T> = std::sync::Mutex<Option<(std::path::PathBuf, Stamp, std::time::Instant, T)>>;
+
+/// Monolith's settings, read and taken apart only when the file was written since the last time.
+/// Bedrock looks at them every second (Desktop mode, Roundness) and did both each time, twice,
+/// and the styles' list with them: 70 kB of JSON on the main loop every second, for as long as
+/// the session lasts
+pub fn monolith_json() -> Read {
+    json_of(&monolith_settings().unwrap_or_default())
+}
+
+fn json_of(f: &std::path::Path) -> Read {
+    static SEEN: Seen<Read> = std::sync::Mutex::new(None);
+    let f = f.to_path_buf();
+    // (its stamp from before it's read: written anew meanwhile, the next look reads it again)
+    let now = stamp(&f);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let (Some(now), Some((p, s, at, r))) = (&now, seen.as_ref()) {
+        if *p == f && s == now && at.elapsed() < BELIEVED {
+            return r.clone();
+        }
+    }
+    let r = match std::fs::read_to_string(&f) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Read::Missing,
+        Err(_) => Read::Unreadable,
+        Ok(t) => Read::Text(serde_json::from_str(&t).ok().map(std::sync::Arc::new)),
+    };
+    *seen = now.map(|s| (f, s, std::time::Instant::now(), r.clone()));
+    r
+}
+
+/// the styles in one core/styles.js (None: not there, or not a list of them), kept the same way
+fn style_list(f: &std::path::Path) -> Option<std::sync::Arc<Vec<serde_json::Value>>> {
+    static SEEN: Seen<Option<std::sync::Arc<Vec<serde_json::Value>>>> = std::sync::Mutex::new(None);
+    let now = stamp(f);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let (Some(now), Some((p, s, at, r))) = (&now, seen.as_ref()) {
+        if p == f && s == now && at.elapsed() < BELIEVED {
+            return r.clone();
+        }
+    }
+    let r = std::fs::read_to_string(f).ok().and_then(|t| styles_in(&t)).map(std::sync::Arc::new);
+    // (only the one that's used is kept: the first folder that has the list)
+    if r.is_some() || seen.as_ref().is_none_or(|(p, ..)| p == f) {
+        *seen = now.map(|s| (f.to_path_buf(), s, std::time::Instant::now(), r.clone()));
+    }
+    r
+}
+
+fn styles_in(t: &str) -> Option<Vec<serde_json::Value>> {
+    let start = t.find("var list")?;
+    let (i, j) = (t[start..].find('[').map(|i| i + start)?, t.rfind(']')?);
+    // (a file cut short: its last ] can come before the list's [, and the session ended)
+    if j < i {
+        return None;
+    }
+    Some(serde_json::from_str(&t[i..=j]).unwrap_or_default())
 }
 
 /// a style from Monolith's list (its core/styles.js, the user's copy, else the system's)
@@ -104,15 +187,8 @@ fn monolith_style(id: &str) -> serde_json::Value {
     }
     dirs.push("/run/current-system/sw/share/monolith/shell".into());
     for d in dirs {
-        let Ok(t) = std::fs::read_to_string(d.join("core/styles.js")) else { continue };
-        let Some(start) = t.find("var list") else { continue };
-        let (Some(i), Some(j)) = (t[start..].find('[').map(|i| i + start), t.rfind(']')) else { continue };
-        // (a file cut short: its last ] can come before the list's [, and the session ended)
-        if j < i {
-            continue;
-        }
-        let list: Vec<serde_json::Value> = serde_json::from_str(&t[i..=j]).unwrap_or_default();
-        return list.into_iter().find(|s| s["id"].as_str() == Some(id)).unwrap_or_default();
+        let Some(list) = style_list(&d.join("core/styles.js")) else { continue };
+        return list.iter().find(|s| s["id"].as_str() == Some(id)).cloned().unwrap_or_default();
     }
     match id {
         "terminal" | "concrete" => serde_json::json!({ "square": true }),
@@ -292,6 +368,19 @@ pub struct AnimSaved {
     pub close_ease: Option<String>,
     pub move_ease: Option<String>,
     pub workspace_ease: Option<String>,
+    /// how a window comes and goes, in Hyprland's words: "popin 87%", "slide left", "gnomed", "fade"
+    pub open_style: Option<String>,
+    pub close_style: Option<String>,
+    /// panels (layer surfaces) coming and going: the same three each (moves.rs)
+    pub layer_open_ms: Option<u64>,
+    pub layer_close_ms: Option<u64>,
+    pub layer_open_ease: Option<String>,
+    pub layer_close_ease: Option<String>,
+    pub layer_open_style: Option<String>,
+    pub layer_close_style: Option<String>,
+    /// a window's border changing colour as the keys come and go (0 or none: at once)
+    pub border_ms: Option<u64>,
+    pub border_ease: Option<String>,
 }
 
 /// input.toml: what Settings → Input set for the mouse, the touchpad and the keyboard
@@ -550,6 +639,7 @@ fn assemble(p: &std::path::Path, live: Option<&Config>) -> Result<(Config, Vec<S
         if s.natural_scroll.is_some() { mine.natural_scroll = s.natural_scroll; }
         if s.tap.is_some() { mine.tap = s.tap; }
         if s.disable_while_typing.is_some() { mine.disable_while_typing = s.disable_while_typing; }
+        if s.left_handed.is_some() { mine.left_handed = s.left_handed; }
     }
     // (the keyboard's languages and switch keys: Monolith couldn't keep them on Bedrock (#13))
     if let Some(l) = saved.keyboard.layout.clone().filter(|l| !l.trim().is_empty()) { c.input.layout = Some(l); }
@@ -889,6 +979,69 @@ pub fn binds(c: &Config) -> Vec<(Combo, String)> {
         }
     }
     all.into_iter().filter_map(|(k, a)| Some((Combo::parse(&k)?, a))).collect()
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("bedrock-kept-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn settings_are_read_again_only_when_written() {
+        let d = dir("json");
+        let f = d.join("next.json");
+        // (not there: said so each time, nothing kept)
+        assert!(matches!(json_of(&f), Read::Missing));
+        std::fs::write(&f, r#"{"theme":{"radius":11}}"#).unwrap();
+        let Read::Text(Some(a)) = json_of(&f) else { panic!("not read") };
+        assert_eq!(a["theme"]["radius"], 11);
+        // (untouched: the very same one, not read again)
+        let Read::Text(Some(b)) = json_of(&f) else { panic!("not read") };
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+        // (put in place anew as the shell does it, as long as before: seen at once)
+        let t = d.join("next.json.tmp");
+        std::fs::write(&t, r#"{"theme":{"radius":12}}"#).unwrap();
+        std::fs::rename(&t, &f).unwrap();
+        let Read::Text(Some(c)) = json_of(&f) else { panic!("not read") };
+        assert_eq!(c["theme"]["radius"], 12);
+        // (written over where it is, longer: seen too)
+        std::fs::write(&f, r#"{"theme":{"radius":13.5}}"#).unwrap();
+        let Read::Text(Some(e)) = json_of(&f) else { panic!("not read") };
+        assert_eq!(e["theme"]["radius"], 13.5);
+        // (broken: said so, and good again when it is)
+        std::fs::write(&f, "{ half").unwrap();
+        assert!(matches!(json_of(&f), Read::Text(None)));
+        std::fs::write(&f, r#"{"theme":{"radius":2}}"#).unwrap();
+        assert!(matches!(json_of(&f), Read::Text(Some(v)) if v["theme"]["radius"] == 2));
+        std::fs::remove_file(&f).unwrap();
+        assert!(matches!(json_of(&f), Read::Missing));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_styles_list_is_kept_till_its_file_changes() {
+        let d = dir("styles");
+        let (none, f) = (d.join("none/styles.js"), d.join("styles.js"));
+        assert!(style_list(&f).is_none());
+        std::fs::write(&f, r#"var list = [{"id":"material","radiusScale":1.8},{"id":"concrete","square":true}];"#).unwrap();
+        let a = style_list(&f).expect("a list");
+        assert_eq!(a.len(), 2);
+        // (a folder without the file looked in first, as every second: the one kept stays)
+        assert!(style_list(&none).is_none());
+        assert!(std::sync::Arc::ptr_eq(&a, &style_list(&f).unwrap()));
+        std::fs::write(&f, r#"var list = [{"id":"material","radiusScale":2.5}];"#).unwrap();
+        assert_eq!(style_list(&f).unwrap()[0]["radiusScale"], 2.5);
+        // (cut short: no list, and never a panic)
+        std::fs::write(&f, "] var list = [").unwrap();
+        assert!(style_list(&f).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
 
 #[cfg(test)]

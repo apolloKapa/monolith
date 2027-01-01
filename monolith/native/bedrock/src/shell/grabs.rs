@@ -52,8 +52,9 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
             }
         }
 
-        // (closed or hidden by its app while held: it was put back, an empty window with a title bar)
-        if !data.wm.windows.values().any(|w| *w == self.window) && data.space.element_location(&self.window).is_none() {
+        // (closed or hidden by its app while held: it was put back, an empty window with a title bar;
+        // or put away with Show Desktop: it came back with the next move, minimised all the same)
+        if data.wm_put_away(&self.window) && data.space.element_location(&self.window).is_none() {
             return;
         }
         self.window.set_held(true);
@@ -446,11 +447,11 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfa
         event: &smithay::input::touch::UpEvent,
         seq: Serial,
     ) {
+        handle.up(data, event, seq);
         if event.slot != self.start_data.slot {
             return;
         }
 
-        handle.up(data, event, seq);
         touch_move_over(data, &self.window, false);
         handle.unset_grab(self, data);
     }
@@ -475,8 +476,9 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfa
         // (as the mouse's drag: the bar went with the finger, a tap on it after isn't a second
         // tap, #984)
         super::ssd::finger_went(&mut self.window.decoration_state().header_bar.last_press, delta);
-        // (closed or hidden by its app while held: it was put back, an empty window with a title bar)
-        if !data.wm.windows.values().any(|w| *w == self.window) && data.space.element_location(&self.window).is_none() {
+        // (closed or hidden by its app while held: it was put back, an empty window with a title bar;
+        // or put away with Show Desktop: it came back with the next move, minimised all the same)
+        if data.wm_put_away(&self.window) && data.space.element_location(&self.window).is_none() {
             return;
         }
         self.window.set_held(true);
@@ -792,8 +794,10 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchResizeSur
         data: &mut AnvilState<BackendData>,
         handle: &mut smithay::input::touch::TouchInnerHandle<'_, AnvilState<BackendData>>,
         event: &smithay::input::touch::UpEvent,
-        _seq: Serial,
+        seq: Serial,
     ) {
+        // (the app hears each finger lift: it had heard them come down, and one stayed down for it)
+        handle.up(data, event, seq);
         if event.slot != self.start_data.slot {
             return;
         }
@@ -1046,7 +1050,13 @@ fn resize_over<BackendData: Backend>(
         }
         #[cfg(feature = "xwayland")]
         WindowSurface::X11(x11) => {
-            let Some(location) = moved(data) else { return };
+            let Some(location) = moved(data) else {
+                // (put away while it was held: the resize is over all the same)
+                if let Some(surface) = window.wl_surface() {
+                    with_states(&surface, |states| states.data_map.get_or_insert(|| RefCell::new(SurfaceData::default())).borrow_mut().resize_state = ResizeState::NotResizing);
+                }
+                return;
+            };
             let _ = x11.configure(Rectangle::new(location + Point::from((0, bar)), own));
             let Some(surface) = window.wl_surface() else {
                 // X11 Window got unmapped, abort

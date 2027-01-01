@@ -119,8 +119,9 @@ if [ ! -f "$ENTRY" ] || grep -qxF -e "# program: $BIN" -e "Exec=$BIN %U" -e "Exe
 # ---- taking it out ---------------------------------------------------------------------------
 if [ "$REMOVE" = true ]; then
     # (--ours: Monolith going altogether, which leaves a Strata of your own as it is)
-    if [ "$ONLY_OURS" = true ] && { [ "$OURS" = false ] || { [ ! -f "$ENTRY" ] && [ ! -e "$BIN" ]; }; }; then
-        [ ! -e "$BIN" ] || say "The Strata in $BIN has a menu entry of your own, so it's left alone."
+    if [ "$ONLY_OURS" = true ] && { [ "$OURS" = false ] || [ ! -f "$ENTRY" ]; }; then
+        # (a program called strata without Monolith's menu entry isn't Monolith's: it was deleted)
+        [ ! -e "$BIN" ] || say "The Strata in $BIN has no menu entry of Monolith's, so it's left alone."
         exit 0
     fi
     # (apps ask where to save in the window they had before; an older Strata doesn't know this)
@@ -148,6 +149,7 @@ if [ "$REMOVE" = true ]; then
     f="$DATA/dbus-1/services/org.freedesktop.impl.portal.desktop.strata.service"
     if [ ! -f "$f" ] || serves "$f" --portal; then rm -f "$f" "$DATA/xdg-desktop-portal/portals/strata.portal"; fi
     rm -f "$BIN" "$BIN_DIR"/.strata.*
+    back "$BIN"
     # (folders open in what they opened in before: the one Monolith's installer noted, else the
     # next in the list, else your desktop's own)
     if [ "$OURS" = true ]; then
@@ -172,6 +174,8 @@ fetch() { # url file
 
 put() { # a new build in place, even over a running one (it keeps the old file until it closes)
     mkdir -p "$BIN_DIR"
+    # (a program of your own called strata there: kept beside it)
+    if [ "$OURS" = false ] || [ ! -f "$ENTRY" ]; then keep "$BIN" || exit 1; fi
     cp "$1" "$BIN_DIR/.strata.new" && chmod 755 "$BIN_DIR/.strata.new" && mv -f "$BIN_DIR/.strata.new" "$BIN"
 }
 

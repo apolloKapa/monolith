@@ -9,11 +9,16 @@ fn ran(cmd: &str, args: &[&str]) -> bool {
 
 /// logind's Manager.Suspend / Reboot / PowerOff (interactive: polkit may ask, as when someone else
 /// is logged in too)
-fn logind(what: &str) -> bool {
+/// None: it isn't there; Some(false): it said no
+fn logind(what: &str) -> Option<bool> {
     let method = match what { "suspend" => "Suspend", "reboot" => "Reboot", _ => "PowerOff" };
-    let Ok(conn) = zbus::blocking::Connection::system() else { return false };
-    let Ok(proxy) = zbus::blocking::Proxy::new(&conn, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager") else { return false };
-    proxy.call::<_, _, ()>(method, &(true,)).is_ok()
+    let conn = zbus::blocking::Connection::system().ok()?;
+    let Ok(proxy) = zbus::blocking::Proxy::new(&conn, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager") else { return None };
+    match proxy.call::<_, _, ()>(method, &(true,)) {
+        Ok(()) => Some(true),
+        Err(zbus::Error::MethodError(n, ..)) if ["AccessDenied", "NotAuthorized"].iter().any(|x| n.as_str().ends_with(x)) => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// the commands worth trying for `what` here, in order
@@ -39,7 +44,14 @@ fn commands(what: &str, systemd: bool) -> Vec<(&'static str, Vec<&'static str>)>
 pub fn act(what: &str) {
     let what = what.to_string();
     std::thread::spawn(move || {
-        if logind(&what) { return; }
+        let asked = std::time::Instant::now();
+        match logind(&what) {
+            Some(true) => return,
+            // (it took a while to say no: you were asked for your password and said no to that. The
+            // commands would only ask again, one after the other)
+            Some(false) if asked.elapsed().as_millis() > 900 => return,
+            _ => {}
+        }
         for (cmd, args) in commands(&what, std::path::Path::new("/run/systemd/system").exists()) { if ran(cmd, &args) { return; } }
         let said = match what.as_str() { "suspend" => "The computer couldn't be put to sleep", "reboot" => "The computer couldn't be restarted", _ => "The computer couldn't be shut down" };
         eprintln!("power: {what}: logind refused and no command worked");

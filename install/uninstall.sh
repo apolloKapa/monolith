@@ -483,7 +483,8 @@ PY
 fi
 # (kitty's colours file, when it's Monolith's: emptied, so the include in kitty.conf still finds it)
 if head -n 1 "$CONF/kitty/colors.conf" 2>/dev/null | grep -q '^# Monolith'; then
-    : > "$CONF/kitty/colors.conf" && done_ "its colours taken out of kitty"
+    if [ -f "$CONF/kitty/colors.conf.before-monolith" ]; then mv -f "$CONF/kitty/colors.conf.before-monolith" "$CONF/kitty/colors.conf" && done_ "your own kitty colours put back"
+    else : > "$CONF/kitty/colors.conf" && done_ "its colours taken out of kitty"; fi
 fi
 # (and gone, when no kitty.conf takes it in: it was Monolith's alone)
 if [ -f "$CONF/kitty/colors.conf" ] && [ ! -s "$CONF/kitty/colors.conf" ] && ! grep -qs 'colors\.conf' "$CONF/kitty/kitty.conf"; then
@@ -506,10 +507,14 @@ pkill -u "$(id -u)" -x monolith-bar 2>/dev/null && stopped=true
 # them; the settings of both, and Vessel's library, covers and prefixes, stay). Before the shell's
 # folder goes: they're in it, else in the copy of Monolith this was started from
 take_out() { # name
-    local n="$1" d g="" out r=0 l
+    local n="$1" d g="" out r=0 l beside=""
     [ -e "$BIN/$n" ] || [ -e "$DATA/applications/$n.desktop" ] || return 0
-    d="$(dirname "$0")"
-    for g in "$d/../monolith/native/$n/get.sh" "$d/$n-get.sh" "$SHELL_HOME/install/$n-get.sh"; do
+    d="$(cd "$(dirname "$0")" && pwd -P)" || return 0
+    # (the checkout's own only when this is in one: copied to /tmp/tmp.XXXX and run there, "beside it"
+    # was /tmp/monolith, a folder anybody on this computer can make and put a script of theirs in)
+    [ "${d##*/}" != install ] || beside="$d/../monolith/native/$n/get.sh"
+    for g in "$beside" "$d/$n-get.sh" "$SHELL_HOME/install/$n-get.sh"; do
+        [ -n "$g" ] || continue
         # (one that knows --ours: an older one takes out one of your own too)
         grep -qs -- '--ours)' "$g" && break
         g=""
@@ -639,6 +644,9 @@ if grep -qs '^# foot config from Monolith' "$CONF/foot/foot.ini"; then
     # (one from before the record was kept: the one version there was)
     if ! made_same "$CONF/foot/foot.ini" && [ "$(cksum < "$CONF/foot/foot.ini")" = "2322968640 509" ]; then rm -f "$CONF/foot/foot.ini"; fi
     drop_made "$CONF/foot/foot.ini" ""
+fi
+if [ -f "$CONF/foot/colors.ini.before-monolith" ] && { [ ! -s "$CONF/foot/colors.ini" ] || grep -q '^# Monolith' "$CONF/foot/colors.ini"; }; then
+    mv -f "$CONF/foot/colors.ini.before-monolith" "$CONF/foot/colors.ini" && done_ "your own foot colours put back"
 fi
 if [ -f "$CONF/foot/colors.ini" ] && { [ ! -s "$CONF/foot/colors.ini" ] || grep -q '^# Monolith' "$CONF/foot/colors.ini"; }; then
     grep -qs 'colors.ini' "$CONF/foot/foot.ini" || rm -f "$CONF/foot/colors.ini"

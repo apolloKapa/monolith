@@ -133,7 +133,7 @@ except ImportError:
 path, mark, mods, added = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 sys.path.insert(0, mods)
 from merge_keys import autostart_off, without_shells
-lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+lines = open(path, encoding="utf-8", errors="surrogateescape").read().split("\n")
 out, changed = [], False
 
 def off(line):
@@ -227,7 +227,7 @@ if changed:
         if before is not None and (after is None or rest(before) != rest(after)):
             sys.exit("mango: %s couldn't be changed safely" % path)
     tmp = os.path.realpath(path) + ".monolith-new"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write(text)
     os.chmod(tmp, os.stat(path).st_mode & 0o777)
     os.replace(tmp, os.path.realpath(path))

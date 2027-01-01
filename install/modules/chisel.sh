@@ -83,8 +83,8 @@ PY
 chisel_put() {
     local src="$1" dir="${CHISEL_BIN%/*}" tmp
     mkdir -p "$dir"
-    # (a Chisel of your own there, with a menu entry you made: kept beside it, as the entry is)
-    if [ -e "$(chisel_entry)" ] && ! chisel_present; then yours_keep "$CHISEL_BIN" || return 1; fi
+    # (a program of your own called chisel there, the tunnel say: kept beside it, as a menu entry you made is)
+    if ! chisel_present; then yours_keep "$CHISEL_BIN" || return 1; fi
     tmp="$(mktemp "$dir/.chisel.XXXXXX")" || return 1
     cp "$src" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$CHISEL_BIN" || { rm -f "$tmp"; return 1; }
 }

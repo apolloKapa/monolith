@@ -51,10 +51,52 @@ fn wheel_steps(kept: &mut (f64, Option<Instant>, Option<(Combo, usize)>), combo:
 
 /// the round corners (before it's scaled by `grown`) of a window on its way to fill `full`: its own
 /// size of them, less over the last stretch, none once it's there
-fn growing_radius(corner: f64, full: Size<i32, Logical>, size: Size<i32, Logical>, grown: Option<(f64, f64)>) -> f64 {
+fn growing_radius(corner: f64, full: Size<i32, Logical>, size: Size<i32, Logical>, grown: Option<(f64, f64)>, cut: Option<Size<f64, Logical>>) -> f64 {
     let Some((sx, sy)) = grown.filter(|(x, y)| *x > 0.01 && *y > 0.01) else { return 0.0 };
-    let gap = (full.w as f64 - size.w as f64 * sx).max(full.h as f64 - size.h as f64 * sy) / 2.0;
+    let size = cut.unwrap_or(size.to_f64());
+    let gap = (full.w as f64 - size.w * sx).max(full.h as f64 - size.h * sy) / 2.0;
     corner.min(gap.max(0.0)) / sx.max(sy)
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+    /// what stands still sets off gently, whichever curve; and it gets there, when it should
+    #[test]
+    fn no_curve_begins_with_a_jump() {
+        for c in crate::curves::CURVES {
+            let e = Ease::parse(c.id);
+            for ms in [200.0, 420.0, 900.0] {
+                let at = |t: f64| motion(t / 1000.0, ms, 0.0, e).0;
+                assert!(at(0.0).abs() < 1e-6 && (at(ms * 6.0) - 1.0).abs() < 1e-6, "{} {ms}", c.id);
+                assert!(at(16.7).abs() < if ms < 300.0 { 0.29 } else { 0.085 }, "{} {ms}: {} in its first frame", c.id, at(16.7));
+                // (and nowhere on its way: a joint in it would show as one. Those that only speed up
+                // end at their fastest)
+                let steps: Vec<f64> = (0..ms as usize - 4).map(|t| (at(t as f64 + 1.0) - at(t as f64)).abs() * ms).collect();
+                assert!(steps.windows(2).all(|w| (w[1] - w[0]).abs() < 2.5), "{} {ms}", c.id);
+            }
+        }
+    }
+
+    /// sent on half way, it keeps the speed it had and doesn't pass its place
+    #[test]
+    fn a_curve_sent_on_keeps_its_speed() {
+        for e in [Ease::Bezier(0.05, 0.7, 0.1, 1.0), Ease::Bezier(0.65, 0.05, 0.36, 1.0), Ease::OutCubic] {
+            let (x, v) = motion(0.001, 400.0, 5.0, e);
+            assert!((x - 0.005).abs() < 0.002 && (v - 5.0).abs() < 0.6, "{e:?} {x} {v}");
+            assert!((0..400).all(|t| motion(t as f64 / 1000.0, 400.0, 5.0, e).0 <= 1.0 + 1e-9), "{e:?}");
+        }
+    }
+
+    /// smaller: cut off at its frame, its text as it is; larger than it has a picture for: made so
+    #[test]
+    fn a_resized_window_isnt_stretched() {
+        let f = size_fx((900.0, 500.0).into(), (600, 500).into(), Some((1200, 500).into()), false, 1.0);
+        assert_eq!((f.sx, f.sy, f.cut), (1.0, 1.0, Some(Rectangle::from_size((900.0, 500.0).into()))));
+        let f = size_fx((900.0, 500.0).into(), (600, 500).into(), None, false, 1.0);
+        assert!(f.sx == 1.5 && f.cut.unwrap().size.w == 600.0);
+        assert_eq!(size_fx((300.0, 250.0).into(), (600, 500).into(), None, true, 1.0).cut, None);
+    }
 }
 
 #[cfg(test)]
@@ -63,14 +105,14 @@ mod growing_tests {
     #[test]
     fn a_growing_window_loses_its_corners_at_the_end() {
         let full: Size<i32, Logical> = (2560, 1440).into();
-        assert_eq!(growing_radius(12.0, full, full, None), 0.0);
-        assert_eq!(growing_radius(12.0, full, full, Some((1.0, 1.0))), 0.0);
+        assert_eq!(growing_radius(12.0, full, full, None, None), 0.0);
+        assert_eq!(growing_radius(12.0, full, full, Some((1.0, 1.0)), None), 0.0);
         // (its new picture shown smaller: the corners on the screen are 12 px)
-        let r = growing_radius(12.0, full, full, Some((0.95, 0.95)));
+        let r = growing_radius(12.0, full, full, Some((0.95, 0.95)), None);
         assert!((r * 0.95 - 12.0).abs() < 1e-6);
-        assert!(growing_radius(12.0, full, full, Some((0.998, 0.998))) < 3.0);
+        assert!(growing_radius(12.0, full, full, Some((0.998, 0.998)), None) < 3.0);
         // (still its old picture)
-        assert!((growing_radius(12.0, full, (2500, 1380).into(), Some((1.0, 1.0))) - 12.0).abs() < 1e-6);
+        assert!((growing_radius(12.0, full, (2500, 1380).into(), Some((1.0, 1.0)), None) - 12.0).abs() < 1e-6);
     }
 }
 
@@ -221,8 +263,19 @@ impl Ease {
                 (Some(a), Some(b), Some(c), Some(d)) => Ease::Bezier(a.clamp(0.0, 1.0), b, c.clamp(0.0, 1.0), d),
                 _ => Ease::OutCubic,
             },
-            _ => Ease::default(),
+            // (a curve by its name: curves.rs)
+            Some(name) => match crate::curves::find(name).map(|c| c.shape) {
+                Some(crate::curves::Shape::Bezier(a, b, c, d)) => Ease::Bezier(a, b, c, d),
+                Some(crate::curves::Shape::Spring(z)) => Ease::Spring(z),
+                None => Ease::default(),
+            },
+            None => Ease::default(),
         }
+    }
+
+    /// the same in ms
+    pub fn settle_ms(self, ms: u64) -> f64 {
+        self.settle_s(ms as f64) * 1000.0
     }
 
     /// how long it runs, given its time: a bouncy spring settles later than a still one
@@ -266,9 +319,36 @@ fn curve(e: Ease, u: f64) -> (f64, f64) {
     }
 }
 
-/// a curve's place at `u` (0..1 of its time), for the close fade
-pub fn curve_at(e: Ease, u: f64) -> f64 {
-    curve(e, u).0
+/// a curve as a window goes along it: what stands still gathers speed first, over the first third of
+/// its time (130 ms at most), then goes on as the curve says. The ones that only slow down begin at
+/// their fastest: a window was a third of the way there in its first frame, and seemed to jump. One
+/// that begins slowly by itself is left as it is
+fn from_rest(e: Ease, u: f64, total: f64) -> (f64, f64) {
+    if matches!(e, Ease::Spring(_)) || u >= 1.0 {
+        return curve(e, u);
+    }
+    let steep = curve(e, 0.02).0 / 0.02;
+    let quick = ((steep - 0.5) / 2.0).clamp(0.0, 1.0);
+    let over = (0.13 / total.max(0.001)).min(0.33) * quick;
+    if over < 1e-3 {
+        return curve(e, u);
+    }
+    // (the steeper, the gentler)
+    let n = 2.0 + ((steep - 6.0) / 6.0).clamp(0.0, 1.0);
+    let all = 1.0 - over * (1.0 - 1.0 / n);
+    let (w, wd) = if u < over { (over * (u / over).powf(n) / n, (u / over).powf(n - 1.0)) } else { (u - over * (1.0 - 1.0 / n), 1.0) };
+    let (x, d) = curve(e, w / all);
+    (x, d * wd / all)
+}
+
+/// a curve's place at `u` (0..1 of its time, `ms` long), for a closing one
+pub fn curve_at(e: Ease, u: f64, ms: f64) -> f64 {
+    from_rest(e, u, ms / 1000.0).0
+}
+
+/// how far one of `ms` begun at `start` is (0 to 1; a bouncy one past it and back)
+pub fn reached(start: Instant, ms: u64, e: Ease) -> f64 {
+    motion(start.elapsed().as_secs_f64(), ms as f64, 0.0, e).0
 }
 
 /// where an animation is `t` s in (0 → 1, a bouncy spring past 1 and back) and its speed (parts a
@@ -293,8 +373,10 @@ fn motion(t: f64, ms: f64, v0: f64, e: Ease) -> (f64, f64) {
             if t >= total {
                 return (1.0, 0.0);
             }
-            let (x, d) = curve(e, t / total);
-            (x, d / total)
+            let (x, d) = from_rest(e, t / total, total);
+            // (sent on while it still went: it keeps that speed, and slows into the new way)
+            let keep = (-v0 * t).exp();
+            (1.0 - (1.0 - x) * keep, d / total * keep + (1.0 - x) * v0 * keep)
         }
     }
 }
@@ -312,15 +394,48 @@ fn spring(t: f64, ms: f64, v0: f64) -> (f64, f64) {
     (x, v)
 }
 
-/// a window's size changing: drawn from the old size to the new one (its new picture stretched)
+/// a window's size changing: its frame drawn from the old size to the new one, what's in it at its
+/// own size (size_fx)
 #[derive(Debug, Clone, Copy)]
 pub struct SizeAnim {
     from: Size<f64, Logical>,
     to: Size<i32, Logical>,
     start: Instant,
-    /// started before the window had its new size (fullscreen, maximise): its old picture
-    /// stretched on the way meanwhile, so the key shows at once, not when the app gets there
+    /// started before the window had its new size (fullscreen, maximise): its old picture shown
+    /// on the way meanwhile, so the key shows at once, not when the app gets there
     ahead: bool,
+    /// all of it made larger or smaller (let go of while it was drawn smaller, by the same both ways)
+    whole: bool,
+    /// the speed it set off with, as Anim's
+    v0: f64,
+    /// when its new picture came: it comes up over the old one from then (None: not yet)
+    drawn: Option<Instant>,
+}
+
+/// how long the others wait for a new window's first picture before they make room for it
+const ROOM_WAIT: Duration = Duration::from_millis(300);
+
+/// BEDROCK_MOVE_LOG=1: where each window is drawn, every step (ms, id, x, y, w, h, how solid, the
+/// size its picture has), to see whether the windows move evenly and together
+fn move_log(id: u64, at: Option<Point<i32, Logical>>, size: Size<i32, Logical>, fx: Option<Fx>) {
+    static ON: std::sync::OnceLock<Option<Instant>> = std::sync::OnceLock::new();
+    let Some(t0) = *ON.get_or_init(|| std::env::var_os("BEDROCK_MOVE_LOG").map(|_| Instant::now())) else { return };
+    let Some(at) = at else { return };
+    let (sx, sy, by, alpha) = fx.map_or((1.0, 1.0, (0.0, 0.0), 1.0), |f| (f.sx, f.sy, f.by, f.alpha));
+    let cut = fx.and_then(|f| f.cut).unwrap_or(Rectangle::from_size(size.to_f64()));
+    eprintln!("move {:.1} {id} {:.0} {:.0} {:.0} {:.0} {alpha:.2} {}x{} {sx:.3}", t0.elapsed().as_secs_f64() * 1000.0, at.x as f64 + by.0 + cut.loc.x * sx, at.y as f64 + by.1 + cut.loc.y * sy, cut.size.w * sx, cut.size.h * sy, size.w, size.h);
+}
+
+/// a window `size` large drawn as `now` large on its way: cut off where its frame ends. Its text
+/// was stretched to fit before, pulled thin or wide till it got there. `old`: how large its
+/// picture from before is, seen where the new one ends; where neither reaches (the app hasn't
+/// drawn its larger size yet, or a bouncy spring goes past it) it's made as much larger as it takes
+fn size_fx(now: Size<f64, Logical>, size: Size<i32, Logical>, old: Option<Size<i32, Logical>>, whole: bool, mix: f32) -> Fx {
+    let have = old.map_or(size, |o| (size.w.max(o.w), size.h.max(o.h)).into());
+    let fit = |now: f64, have: i32| { let k = now / have.max(1) as f64; if k > 1.0 + 1e-3 { k } else { 1.0 } };
+    let (sx, sy) = if whole { (now.w / size.w.max(1) as f64, now.h / size.h.max(1) as f64) } else { (fit(now.w, have.w), fit(now.h, have.h)) };
+    let cut = (!whole).then(|| Rectangle::from_size((now.w / sx, now.h / sy).into()));
+    Fx { sx, sy, alpha: 1.0, anchor: (0.0, 0.0).into(), by: (0.0, 0.0), cut, mix }
 }
 
 /// a window pulled out of fullscreen by Super+drag
@@ -402,6 +517,21 @@ pub struct Wm {
     /// fullscreen window of their workspace makes way for them. Last: which window had the keys
     /// before, and the screen they acted on
     pub newcomers: Vec<(u64, bool, (Option<u64>, usize))>,
+    /// since when the others wait to make room for a new window that hasn't drawn yet
+    room_for: Option<Instant>,
+    /// the size each window was last told
+    asked: HashMap<u64, Size<i32, Logical>>,
+    /// windows placed at that moment wait to set off till those that grow have drawn (a few
+    /// frames): all of them go at once
+    together: Option<Instant>,
+    /// X's focus put back on the window with the keys: since when, how often (shell/x11.rs)
+    pub x_back: Option<(Instant, u8)>,
+    /// where the strip was when a new window came onto it (it may turn out to be a dialog)
+    pub strip_was: Option<(u64, f64)>,
+    /// the workspace a screen turned to when another went (screen, before, after)
+    pub turned_to: Option<(String, usize, usize)>,
+    /// the window the keys go to once everything's placed (the screen it was on went)
+    pub keys_to: Option<u64>,
     /// the windows whose app's rule was looked at (apps.toml)
     pub ruled: Vec<u64>,
     /// a tile being made wider or narrower by hand (Super+right drag): everything follows the
@@ -505,6 +635,12 @@ pub struct Wm {
     pub open_ease: Ease,
     pub close_ease: Ease,
     pub ws_ease: Ease,
+    /// how windows come and go (moves.rs)
+    pub open_style: crate::moves::Style,
+    pub close_style: crate::moves::Style,
+    /// a border changing colour: how long and how
+    pub border_ms: u64,
+    pub border_ease: Ease,
     /// workspaces switched with a crossfade where the windows are (Settings → Fade)
     pub ws_fade: bool,
     pub ipc: crate::ipc::Ipc,
@@ -551,6 +687,13 @@ impl Wm {
             dragging: None,
             pulled: None,
             newcomers: Vec::new(),
+            room_for: None,
+            asked: HashMap::new(),
+            together: None,
+            x_back: None,
+            strip_was: None,
+            keys_to: None,
+            turned_to: None,
             ruled: Vec::new(),
             growing: false,
             keys_stay: false,
@@ -603,6 +746,10 @@ impl Wm {
             open_ease: Ease::default(),
             close_ease: Ease::default(),
             ws_ease: Ease::default(),
+            open_style: crate::moves::Style::Grow(0.88),
+            close_style: crate::moves::Style::Grow(0.92),
+            border_ms: 0,
+            border_ease: Ease::default(),
             ws_ms: 400,
             ws_fade: false,
             ipc: crate::ipc::Ipc::default(),
@@ -657,6 +804,22 @@ impl Wm {
         self.open_ease = ease(&a.open_ease);
         self.close_ease = ease(&a.close_ease);
         self.ws_ease = ease(&a.workspace_ease);
+        {
+            use crate::moves::{Style, Way, LAYER_IN, LAYER_OUT};
+            let style = |x: &Option<String>, d: Style| x.as_deref().and_then(Style::parse).unwrap_or(d);
+            self.open_style = style(&a.open_style, Style::Grow(0.88));
+            self.close_style = style(&a.close_style, Style::Grow(0.92));
+            // (no animations at all in config.toml: none for the panels either)
+            let none = base == 0;
+            let way = |ms: Option<u64>, e: &Option<String>, st: &Option<String>, d: Way| Way {
+                ms: if none && ms.is_none() { 0 } else { pick(ms, d.ms) },
+                ease: e.as_deref().map(Ease::parse).unwrap_or(d.ease),
+                style: style(st, d.style),
+            };
+            crate::moves::set(way(a.layer_open_ms, &a.layer_open_ease, &a.layer_open_style, LAYER_IN), way(a.layer_close_ms, &a.layer_close_ease, &a.layer_close_style, LAYER_OUT));
+            self.border_ms = pick(a.border_ms, 0);
+            self.border_ease = ease(&a.border_ease);
+        }
         crate::cursor::pick(c.look.cursor_theme.as_deref(), c.look.cursor_size);
         self.corner = c.look.corner_radius.fixed().or_else(config::monolith_corners).unwrap_or(10.0);
         self.binds = config::binds(&c);
@@ -753,7 +916,7 @@ impl Wm {
     pub fn animating(&self) -> bool {
         // (a window waiting for its first picture (or hidden before it drew) isn't moving yet: it
         // kept every screen drawing each frame till it showed (#392); its commit wakes the loop)
-        crate::zoom::moving() || !self.anims.is_empty() || self.opening.values().any(|v| v.is_some()) || !self.sizing.is_empty() || !self.arriving.is_empty() || !self.fading.is_empty() || self.dragging.is_some() || self.pulled.is_some() || !self.closing.is_empty() || !self.restoring.is_empty() || !self.pulse.is_empty() || self.ghosts_until.is_some_and(|t| Instant::now() < t)
+        crate::zoom::moving() || crate::moves::moving() || self.room_for.is_some() || !self.anims.is_empty() || self.opening.values().any(|v| v.is_some()) || !self.sizing.is_empty() || !self.arriving.is_empty() || !self.fading.is_empty() || self.dragging.is_some() || self.pulled.is_some() || !self.closing.is_empty() || !self.restoring.is_empty() || !self.pulse.is_empty() || self.ghosts_until.is_some_and(|t| Instant::now() < t)
             || self.screens.iter().any(|s| s.wss.iter().any(|w| w.view.is_some() || w.zoom_view.is_some() || w.fling.is_some()))
     }
 
@@ -812,8 +975,27 @@ impl Wm {
         l[..i.min(l.len())].iter().rev().find(|w| !w.minimized).or_else(|| l.iter().find(|w| !w.minimized)).map(|w| w.id)
     }
 
+    /// how much of a resized window's new picture shows over the old one: its text was somewhere
+    /// else at once, laid out anew, while its frame had only set off
+    fn mixed(&self, a: &SizeAnim) -> f32 {
+        if a.whole { return 1.0; }
+        let Some(t0) = a.drawn else { return 1.0 };
+        let k = (t0.elapsed().as_secs_f64() * 1000.0 / (self.anim_ms as f64 * 0.45).clamp(1.0, 260.0)).min(1.0);
+        (k * k * (3.0 - 2.0 * k)) as f32
+    }
+
+    /// a size change sent on to another size: the speed it had, along the new way
+    fn size_v0(&self, a: &SizeAnim, from: Size<f64, Logical>, to: Size<i32, Logical>) -> f64 {
+        let v = motion(a.start.elapsed().as_secs_f64(), self.anim_ms as f64, a.v0, self.move_ease).1;
+        let (vx, vy) = ((a.to.w as f64 - a.from.w) * v, (a.to.h as f64 - a.from.h) * v);
+        let (dx, dy) = (to.w as f64 - from.w, to.h as f64 - from.h);
+        let dd = dx * dx + dy * dy;
+        let most = 0.9 * 10.0 / (self.anim_ms as f64 / 1000.0).max(0.001);
+        if dd > 1.0 { ((vx * dx + vy * dy) / dd).clamp(0.0, most) } else { 0.0 }
+    }
+
     fn size_now(&self, a: &SizeAnim) -> Size<f64, Logical> {
-        let t = self.eased(a.start);
+        let t = motion(a.start.elapsed().as_secs_f64(), self.anim_ms as f64, a.v0, self.move_ease).0;
         let to = a.to.to_f64();
         // (a bouncy spring goes past it: a window made much smaller had a size below nothing on the way)
         let at = |from: f64, to: f64| (from + (to - from) * t).max(from.min(to) * 0.6).max(1.0);
@@ -881,8 +1063,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let any_gone = !gone.is_empty();
         // (the screen they go to: its size, for the floating windows to fit on it)
         let room = self.space.output_geometry(&outs[0]).map(|g| g.size);
+        let mut came = false;
         for i in gone.into_iter().rev() {
             let sc = self.wm.screens.remove(i);
+            came |= sc.wss.iter().any(|w| w.wins.iter().any(|w| Some(w.id) == self.wm.focused));
             let first = outs[0].name();
             if sc.wss.iter().any(|w| !w.wins.is_empty()) && sc.name != "pending" {
                 let ids: Vec<u64> = sc.wss.iter().flat_map(|w| w.wins.iter().map(|w| w.id)).collect();
@@ -932,9 +1116,27 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if let Some(f) = self.wm.focused.filter(|_| any_gone) {
             if let Some((s, k, _)) = self.wm.find(f) {
                 if self.wm.screens[s].active != k {
+                    // (the one shown there comes back with that screen: windows_back)
+                    let was = self.wm.turned_to.take().filter(|t| t.0 == self.wm.screens[s].name && t.2 == self.wm.screens[s].active).map_or(self.wm.screens[s].active, |t| t.1);
+                    self.wm.turned_to = Some((self.wm.screens[s].name.clone(), was, k));
                     self.wm.screens[s].active = k;
                 }
+                if came {
+                    // (and in sight there: it came in off the strip's end, or behind a fullscreen
+                    // window, and what you typed went to it unseen. That one has the keys then: a game
+                    // isn't taken out of fullscreen by another screen going)
+                    let ws = &self.wm.screens[s].wss[k];
+                    let own = |g: &u64| self.wm.windows.get(&f).zip(self.wm.windows.get(g)).is_some_and(|(me, fw)| self.belongs_to(me, fw));
+                    let to = if ws.get(f).is_some_and(|w| w.fullscreen) { f } else { ws.full_over(f).into_iter().find(|g| !own(g)).unwrap_or(f) };
+                    self.wm.screens[s].wss[k].focus = Some(to);
+                    self.wm.keys_to = Some(to);
+                }
             }
+        }
+        // (the places on a screen that went: a window's size was looked up there as well)
+        if any_gone {
+            let there: Vec<String> = self.wm.screens.iter().map(|s| s.name.clone()).collect();
+            self.wm.places.retain(|n, _| there.contains(n));
         }
         match keys_on.map(|n| self.wm.screens.iter().position(|s| s.name == n)) {
             Some(Some(i)) => self.wm.screen = i,
@@ -965,12 +1167,22 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
         }
         tracing::info!("screen {name} is back: {} windows with it", sc.wss.iter().map(|w| w.wins.len()).sum::<usize>());
-        self.wm.screens[new] = sc;
+        // (what came to it before that, from a screen that went at the same time, stays with it. It was
+        // dropped: those windows ran on, on no screen and in no list)
+        let had = std::mem::replace(&mut self.wm.screens[new], sc);
+        self.wm.screens[new].take_in(had);
         // (the window with the keys went with it: on the workspace it's on, and that screen in use)
         if let Some((s, k, _)) = self.wm.focused.and_then(|f| self.wm.find(f)).filter(|(s, _, _)| *s == new) {
             self.wm.screens[s].active = k;
             self.wm.screens[s].wss[k].focus = self.wm.focused;
             self.wm.screen = s;
+            // (the workspace the other screen had turned to for it: back to the one it showed. It
+            // stayed there, so a monitor off and on again changed the workspace of another)
+            if let Some((on, was, now)) = self.wm.turned_to.take() {
+                if let Some(o) = self.wm.screens.iter_mut().find(|x| x.name == on && x.name != name && x.active == now) {
+                    o.active = was;
+                }
+            }
         }
     }
 
@@ -1104,6 +1316,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             });
         }
         self.wm.newcomers.push((id, takes, keys_were));
+        self.wm.room_for = (self.wm.anim_ms > 0).then(Instant::now);
+        self.wm.strip_was = self.wm.find(id).map(|(s, k, _)| (id, self.wm.screens[s].wss[k].scroll));
         self.relayout();
         if takes {
             self.wm_focus(Some(id));
@@ -1359,6 +1573,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     start: Instant::now(),
                     ms,
                     ease: self.wm.close_ease,
+                    style: self.wm.close_style,
+                    layer: None,
                     zoom: self.window_zoom(&w),
                     pic,
                     ids: Vec::new(),
@@ -1366,6 +1582,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     to: Some(to - at.to_f64()),
                     win: Some(id),
                     from: from.clamp(0.0, 1.0),
+                    glass: None,
+                    mine: Vec::new(),
                 });
                 let until = Instant::now() + Duration::from_millis(ms as u64 + 50);
                 self.wm.ghosts_until = Some(self.wm.ghosts_until.map_or(until, |t| t.max(until)));
@@ -1430,6 +1648,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         start: Instant::now(),
                         ms,
                         ease: self.wm.close_ease,
+                        style: self.wm.close_style,
+                        layer: None,
                         zoom,
                         pic,
                         ids: Vec::new(),
@@ -1437,6 +1657,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         to: None,
                         win: None,
                         from: 0.0,
+                        glass: None,
+                        mine: Vec::new(),
                     });
                     self.wm.ghosts_until = Some(Instant::now() + Duration::from_millis(ms as u64 + 50));
                 }
@@ -1465,6 +1687,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.wm.attention.retain(|x| *x != id);
         self.wm.ruled.retain(|x| *x != id);
         self.wm.newcomers.retain(|x| x.0 != id);
+        self.wm.asked.remove(&id);
         if self.wm.pulled.is_some_and(|p| p.id == id) { self.wm.pulled = None; }
         self.wm.stack.retain(|x| *x != id);
         let mut next = None;
@@ -1522,21 +1745,63 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // (Desktop mode: maximised fills the free part of the screen, no gaps)
         let look = if desk { Look { gap_out: 0, ..self.wm.look } } else { self.wm.look };
         let mut shown: Vec<u64> = Vec::new();
+        let placing = Instant::now();
         for o in self.outputs() {
             let Some((area, full)) = areas(&self.space, &o) else { continue };
             let Some(s) = self.wm.screens.iter().position(|x| x.name == o.name()) else { continue };
             self.wm.rooms.insert(o.name(), area.size);
             let mode = self.wm.mode_on(s);
+            // (a tile gone to with a maximised window over it: that one goes back to its place, as
+            // on Hyprland. It stayed under them, over its own place; a floating one stayed over
+            // every tile, the one with the keys too. Not while Alt+Tab only passes over them, nor
+            // for a new one that hasn't shown yet: it may be the maximised window's own dialog)
+            if !desk && mode != Mode::Drift && self.wm.cycle.is_none() {
+                let new: Vec<u64> = self.wm.newcomers.iter().map(|x| x.0).collect();
+                let part = Size::from((area.size.w * 3 / 5, area.size.h * 3 / 5));
+                for id in maxed_behind(self.wm.screens[s].ws(), &self.wm.stack, mode, &new) {
+                    if let Some(w) = self.wm.screens[s].ws_mut().get_mut(id) { unmax(w, part); }
+                }
+            }
+            let before = if mode == Mode::Tiling { self.wm.places.get(&o.name()).cloned().unwrap_or_default() } else { Vec::new() };
             let mut places = layout::arrange(self.wm.screens[s].ws_mut(), mode, area, full, look);
             // (in front last: tiles, then by when they were raised, then floating and fullscreen ones)
             let stack = self.wm.stack.clone();
             places.sort_by_key(|p| (p.above, stack.iter().position(|x| *x == p.id).unwrap_or(0)));
             let mut full_win = None;
+            // (a new window that hasn't drawn yet: the others make room as it comes, not before.
+            // They went while there was nothing to go for, and it came to a gap. Not for long)
+            let was: Vec<u64> = self.wm.places.get(&o.name()).map_or(Vec::new(), |l| l.iter().filter(|p| p.tiled).map(|p| p.id).collect());
+            let new = |id: u64| self.wm.newcomers.iter().any(|n| n.0 == id);
+            let wait = self.wm.room_for.is_some_and(|t| t.elapsed() < ROOM_WAIT)
+                && places.iter().any(|p| p.tiled && new(p.id) && self.wm.windows.get(&p.id).is_some_and(|w| SpaceElement::geometry(w).size.is_empty()));
+            let wait: Vec<u64> = if wait { places.iter().filter(|p| p.tiled && !new(p.id) && was.contains(&p.id)).map(|p| p.id).collect() } else { Vec::new() };
             for p in &places {
                 let Some(w) = self.wm.windows.get(&p.id).cloned() else { continue };
-                // (a column wholly off the screen: not mapped, it would show on the next screen)
-                if mode == Mode::Tiling && !p.above && !p.rect.overlaps(full) {
+                if wait.contains(&p.id) && self.space.element_location(&w).is_some() {
+                    shown.push(p.id);
                     continue;
+                }
+                // (a column wholly off the screen: not mapped, it would show on the next screen)
+                let column = mode == Mode::Tiling && !self.wm.win(p.id).is_some_and(|x| x.floating);
+                if column && !p.rect.overlaps(full) {
+                    // (it slides off with the strip first, then it's gone: it went at once, and
+                    // the others slid over the empty place)
+                    let on = self.space.element_location(&w).is_some_and(|at| Rectangle::new(at, SpaceElement::geometry(&w).size).overlaps(full));
+                    if self.wm.anim_ms > 0 && !self.wm.growing && (on || self.wm.anims.contains_key(&p.id)) {
+                        self.place(&w, p.id, p.rect.loc);
+                        if self.wm.anims.contains_key(&p.id) {
+                            self.wm.leaving.insert(p.id);
+                        } else {
+                            self.wm.leaving.remove(&p.id);
+                        }
+                    }
+                    continue;
+                }
+                // (back from off the screen: in from where its column was)
+                if column && self.wm.anim_ms > 0 && self.space.element_location(&w).is_none() {
+                    if let Some(b) = before.iter().find(|b| b.id == p.id && !b.rect.overlaps(full)) {
+                        self.space.map_element(w.clone(), b.rect.loc, false);
+                    }
                 }
                 let fullscreen = self.wm.win(p.id).is_some_and(|x| x.fullscreen);
                 if fullscreen {
@@ -1558,7 +1823,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 self.configure_window(&w, p, fullscreen);
                 let color = if self.wm.focused == Some(p.id) { self.wm.active_color } else { self.wm.inactive_color };
                 let flat = fullscreen || (desk && maxed);
-                w.set_border(if flat { 0 } else { self.wm.look.border }, color);
+                w.set_border(if flat { 0 } else { self.wm.look.border }, color, self.wm.border_ms, self.wm.border_ease);
                 w.set_radius(if flat { 0.0 } else { self.wm.corner });
                 w.set_opacity(if fullscreen { 1.0 } else { self.wm.config.opacity.of(&window_names(&w).1, self.wm.focused == Some(p.id)) });
                 w.set_home(&o.name());
@@ -1585,7 +1850,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     fs.clear();
                 }
             }
+            // (their sizes change from now as well, with their places: each began when its app had
+            // drawn, and the edges between two windows came apart on the way)
+            let asked: Vec<(u64, Size<i32, Logical>)> = places.iter().filter(|p| p.sized && !wait.contains(&p.id)).map(|p| (p.id, p.rect.size)).collect();
             self.wm.places.insert(o.name(), places);
+            let t0 = Instant::now();
+            for (id, size) in asked {
+                if self.wm.asked.insert(id, size).is_some_and(|s| s != size) {
+                    self.size_ahead(id);
+                    let larger = self.wm.sizing.get(&id).is_some_and(|a| a.ahead && a.start >= t0 && (a.to.w as f64 > a.from.w + 1.0 || a.to.h as f64 > a.from.h + 1.0));
+                    if larger && self.wm.together.is_none() {
+                        self.wm.together = Some(placing);
+                    }
+                }
+            }
         }
         for w in self.space.elements().cloned().collect::<Vec<_>>() {
             let id = win_id(&w);
@@ -1596,6 +1874,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 self.wm.anims.remove(&id);
             }
         }
+        // (each mapped again above, the last one on top: maximised ones came over the window with
+        // the keys on the Canvas, and over the one Alt+Tab had come to)
+        self.restack();
         #[cfg(feature = "xwayland")]
         {
             self.sats_sync();
@@ -1603,6 +1884,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
         self.hidden_tick();
         self.wm.ipc_dirty = true;
+        if let Some(id) = self.wm.keys_to.take().filter(|id| self.wm.windows.contains_key(id)) {
+            self.wm.keys_stay = self.panel_has_keys();
+            self.focus_reveal(id);
+            self.wm.keys_stay = false;
+        }
     }
 
     /// the size and states the layout gives a window, told to it (only when they changed)
@@ -1732,6 +2018,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
         // (corners as Monolith's Roundness: a change in its Settings shows within a second)
         if self.wm.corner_at.elapsed().as_millis() >= 1000 {
+            let _part = crate::part::span(13);
             self.wm.corner_at = Instant::now();
             if self.wm.config.look.corner_radius.fixed().is_none() {
                 let now = config::monolith_corners().unwrap_or(10.0);
@@ -1745,6 +2032,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.maybe_autostart();
         self.prune();
         self.layer_keys_back();
+        // (the new window takes its time: room made for it all the same)
+        if self.wm.room_for.is_some_and(|t| t.elapsed() >= ROOM_WAIT) {
+            self.wm.room_for = None;
+            self.relayout();
+        }
+        self.set_off();
         if !self.wm.anims.is_empty() {
             let ids: Vec<u64> = self.wm.anims.keys().copied().collect();
             for id in ids {
@@ -1791,6 +2084,22 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         // next change before, half a line left hanging when nothing changed (#54))
         self.wm.ipc.flush_waiting();
         self.wm.animating()
+    }
+
+    /// windows that grow need their new picture to show more of themselves: till it's there (80 ms at
+    /// most) all those placed with them stay where they are, and then go at the same moment
+    fn set_off(&mut self) {
+        let Some(t) = self.wm.together else { return };
+        let waits = t.elapsed() < Duration::from_millis(80) && self.wm.sizing.values().any(|a| a.ahead && a.start >= t && (a.to.w as f64 > a.from.w + 1.0 || a.to.h as f64 > a.from.h + 1.0));
+        // (not one that is moving already: it would stop on its way)
+        let going = self.wm.anims.values().any(|a| a.start >= t && a.v0 > 0.01) || self.wm.sizing.values().any(|a| a.start >= t && a.v0 > 0.01);
+        if !waits || going {
+            self.wm.together = None;
+            return;
+        }
+        let now = Instant::now();
+        for a in self.wm.anims.values_mut().filter(|a| a.start >= t) { a.start = now; }
+        for a in self.wm.sizing.values_mut().filter(|a| a.start >= t) { a.start = now; }
     }
 
     /// the windows raised in the order they should stand in (tiles under floating ones, the
@@ -2478,11 +2787,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
                 let shown = k == self.wm.screens[s].active;
                 // (maximised ones let go: each mode places its windows its own way)
-                for w in &mut self.wm.screens[s].wss[k].wins { if w.maxed.take().is_some() { w.want_size = true; } }
+                let mut big = false;
+                for w in &mut self.wm.screens[s].wss[k].wins { if w.maxed.is_some() { unmax(w, Size::default()); big = true; } }
                 // (into Drift: every window stays on the canvas where it is on the screen now, those
                 // of a workspace not shown where the tiles would have them)
                 if let (Mode::Drift, Some(area)) = (now, area) {
-                    let ps = if shown { self.wm.places.get(&self.wm.screens[s].name).cloned().unwrap_or_default() }
+                    // (one was maximised: where they'd be without. It took the whole screen's box
+                    // onto the canvas, as its own from then on)
+                    let ps = if shown && !big { self.wm.places.get(&self.wm.screens[s].name).cloned().unwrap_or_default() }
                         else { layout::arrange(&mut self.wm.screens[s].wss[k], was, area, area, self.wm.look) };
                     let ws = &mut self.wm.screens[s].wss[k];
                     let (cam, z) = (ws.shown_cam(), ws.shown_zoom());
@@ -2715,6 +3027,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     return Ok(());
                 }
                 if let Some(w) = self.wm.win_mut(f) {
+                    // (maximised: back from that first. It looked as if nothing happened, and it
+                    // was a floating one over everything from then on)
+                    unmax(w, Size::default());
                     w.floating = !w.floating;
                 }
                 self.relayout();
@@ -2750,9 +3065,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     // third, as "grow" counts it. It went to two thirds (#358))
                     let lone = self.wm.screens[s].wss[k].tiled_ids(Mode::Tiling).len() == 1;
                     // (as wide as the others on the strip leave it, or the whole screen)
-                    let others: f64 = self.wm.screens[s].wss[k].wins.iter().filter(|w| w.id != f && !w.floating && !w.minimized).map(|w| w.width).sum();
+                    let others: f64 = self.wm.screens[s].wss[k].wins.iter().filter(|w| w.id != f && !w.floating && !w.minimized).map(|w| if w.maxed.is_some() { 1.0 } else { w.width }).sum();
                     if let Some(w) = self.wm.win_mut(f) {
-                        let from = if lone && !w.by_hand { 1.0 } else { w.width };
+                        // (maximised: from the whole width, and no longer maximised, as on niri. It
+                        // changed out of sight)
+                        let from = if w.maxed.take().is_some() || lone && !w.by_hand { 1.0 } else { w.width };
                         w.width = match name {
                             "width-fill" => if others < 0.9 { 1.0 - others } else { 1.0 },
                             "width-prev" => layout::prev_width(from),
@@ -3012,19 +3329,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             if leave_full {
                 w.fullscreen = false;
             }
-            match w.maxed.take() {
-                Some(was) => {
-                    // (opened maximised by an app rule, its own size never known: part of the
-                    // screen. It went back to nothing wide)
-                    let was = if was.is_empty() { part } else { was };
-                    if let Some(c) = &mut w.canvas { c.size = was; }
-                    if let Some(c) = &mut w.float_rect { c.size = was; }
-                    w.want_size = true;
-                }
+            match w.maxed {
+                Some(_) => unmax(w, part),
                 // (a floating one goes back to its floating size: the size it has now may be
                 // one it asked for before it was placed (kitty starting maximised))
                 None => w.maxed = Some(w.float_rect.filter(|_| w.floating).map(|r| r.size).or(w.canvas.map(|c| c.size)).or(geo).unwrap_or(w.natural)),
             }
+        }
+        // (Scrolling: back from it, the strip is where it was. It stayed where the whole screen's
+        // column had it: a window beside it was gone from sight, and another one there)
+        if self.wm.mode_at(s, k) == Mode::Tiling {
+            let ws = &mut self.wm.screens[s].wss[k];
+            if ws.get(f).is_some_and(|w| w.maxed.is_some()) { ws.scroll_was = Some((f, ws.scroll)); }
+            else if let Some((_, at)) = ws.scroll_was.take_if(|x| x.0 == f) { ws.scroll = at; }
         }
         if zoomed && s == self.focused_screen_ws().0 { self.zoom_key("reset")?; }
         self.relayout();
@@ -3041,6 +3358,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         tracing::info!("screens {}", if on { "on" } else { "off" });
         BackendData::screens_power(self, on);
         crate::redraw::dirty();
+        self.hidden_tick();
     }
 
     fn places_here(&self) -> Vec<Place> {
@@ -3062,6 +3380,26 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.wm.screen = t;
         let f = self.screen_focus(t);
         self.wm_focus(f);
+    }
+
+    /// a window `p` of the way in, the way that style comes
+    fn style_fx(&self, w: &WindowElement, style: crate::moves::Style, p: f64, size: Size<i32, Logical>) -> Fx {
+        let home = w.home();
+        let screen = self.space.outputs().find(|o| home.as_deref() == Some(o.name().as_str())).or_else(|| self.space.outputs().next()).and_then(|o| self.space.output_geometry(o)).unwrap_or_default();
+        let loc = self.space.element_location(w).unwrap_or(screen.loc) - screen.loc;
+        let l = style.look(p, Rectangle::new(loc, size).to_f64(), screen.size.to_f64());
+        Fx { sx: l.sx, sy: l.sy, alpha: l.alpha, anchor: crate::moves::middle(size), by: l.by, cut: crate::moves::strip(size.to_f64(), l.show), mix: 1.0 }
+    }
+
+    /// a window on its way to another size: how large it's shown now, and how
+    fn sized_fx(&mut self, id: &u64, w: &WindowElement, size: Size<i32, Logical>) -> Option<(Size<f64, Logical>, Fx)> {
+        let a = self.wm.sizing.get(id).copied()?;
+        if Wm::over(a.start, self.wm.anim_ms, self.wm.move_ease) {
+            self.wm.sizing.remove(id);
+            return None;
+        }
+        let now = self.wm.size_now(&a);
+        Some((now, size_fx(now, size, w.decoration_state().before.as_ref().map(|b| b.size), a.whole, self.wm.mixed(&a))))
     }
 
     /// each frame: opening windows grow in and fade in; a window whose size changed is drawn
@@ -3094,7 +3432,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     self.wm.opening.insert(id, None);
                 } else {
                     self.wm.sizes.insert(id, size);
-                    let fx = Some(Fx { sx: 1.0, sy: 1.0, alpha: 0.0, anchor: (0.0, 0.0).into() });
+                    let fx = Some(Fx { cut: None, mix: 1.0, by: (0.0, 0.0), sx: 1.0, sy: 1.0, alpha: 0.0, anchor: (0.0, 0.0).into() });
                     if w.fx() != fx {
                         w.set_fx(fx);
                     }
@@ -3106,7 +3444,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             // the screen from where it was)
             let before = self.wm.sizes.insert(id, size);
             if let Some(b) = before {
-                if b != size && !b.is_empty() && !size.is_empty() && mapped && self.wm.anim_ms > 0 && !resizing_by_hand(&w) && !self.wm.growing && !self.wm.opening.contains_key(&id) {
+                if b != size && !b.is_empty() && !size.is_empty() && mapped && self.wm.anim_ms > 0 && !resizing_by_hand(&w) && !self.wm.growing && !matches!(self.wm.opening.get(&id), Some(None)) {
                     let from = match self.wm.sizing.get(&id) {
                         Some(a) => {
                             // (scaled by its old picture: what's shown now, in the new size's terms)
@@ -3115,10 +3453,24 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         }
                         None => b.to_f64(),
                     };
-                    // (its new size arrived for a change already on its way: carried on, not begun again)
+                    // (what it showed till now: the new one comes up over it, and it's seen where that
+                    // ends while the frame is still larger. Two changes close together: the one
+                    // that reaches furthest)
+                    {
+                        let mut st = w.decoration_state();
+                        let st = &mut *st;
+                        let over = |s: Size<i32, Logical>| s.w as f64 + 1.0 >= from.w && s.h as f64 + 1.0 >= from.h;
+                        if !st.before.as_ref().is_some_and(|x| over(x.size) && !over(b)) {
+                            st.before = st.last.take().map(|pic| crate::shell::ssd::Before { pic, size: b, ids: Vec::new(), commit: Default::default() });
+                        }
+                    }
+                    // (its new picture came for a change already on its way: carried on, not begun
+                    // again; to the size it took, if that isn't quite the one it was told)
+                    let now = Some(Instant::now());
+                    let v0 = self.wm.sizing.get(&id).map_or(0.0, |a| self.wm.size_v0(a, from, size));
                     match self.wm.sizing.get_mut(&id) {
-                        Some(a) if a.ahead && a.to == size => a.ahead = false,
-                        _ => { self.wm.sizing.insert(id, SizeAnim { from, to: size, start: Instant::now(), ahead: false }); }
+                        Some(a) if a.ahead => { a.to = size; a.ahead = false; a.drawn = now; }
+                        _ => { self.wm.sizing.insert(id, SizeAnim { from, to: size, start: Instant::now(), ahead: false, whole: false, v0, drawn: now }); }
                     }
                 }
             }
@@ -3127,7 +3479,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 match start {
                     None if mapped && !size.is_empty() => {
                         self.wm.opening.insert(id, Some(Instant::now()));
-                        fx = Some(Fx { sx: 0.88, sy: 0.88, alpha: 0.0, anchor: (size.w as f64 / 2.0, size.h as f64 / 2.0).into() });
+                        fx = Some(self.style_fx(&w, self.wm.open_style, 0.0, size));
                     }
                     None => {}
                     Some(t0) => {
@@ -3135,26 +3487,40 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         if Wm::over(t0, self.wm.open_ms, self.wm.open_ease) {
                             self.wm.opening.remove(&id);
                         } else {
-                            let k = 0.88 + 0.12 * t;
-                            fx = Some(Fx { sx: k, sy: k, alpha: t.clamp(0.0, 1.0) as f32, anchor: (size.w as f64 / 2.0, size.h as f64 / 2.0).into() });
+                            fx = Some(match self.sized_fx(&id, &w, size) {
+                                // (still coming when it had to make room for the next one: both at
+                                // once. It was at its new size in one frame)
+                                Some((now, s)) => {
+                                    let o = self.style_fx(&w, self.wm.open_style, t, now.to_i32_round());
+                                    let whole = Rectangle::from_size((now.w / s.sx, now.h / s.sy).into());
+                                    let cut = o.cut.map_or(whole, |c| Rectangle::new((c.loc.x / s.sx, c.loc.y / s.sy).into(), (c.size.w / s.sx, c.size.h / s.sy).into()));
+                                    // (the point it grows from: the same one with both its scales)
+                                    let at = |a: f64, o: f64, s: f64| if (1.0 - o * s).abs() > 1e-6 { a * (1.0 - o) / (1.0 - o * s) } else { 0.0 };
+                                    Fx { sx: o.sx * s.sx, sy: o.sy * s.sy, anchor: (at(o.anchor.x, o.sx, s.sx), at(o.anchor.y, o.sy, s.sy)).into(), cut: Some(cut), mix: s.mix, ..o }
+                                }
+                                None => self.style_fx(&w, self.wm.open_style, t, size),
+                            });
                         }
                     }
                 }
             } else if let Some(a) = self.wm.sizing.get(&id).copied().filter(|a| a.ahead && a.to != size) {
-                // (still waiting for the app's new size: its picture stretched towards it, held
-                // there once it's arrived until the app catches up (not past a second and a half))
-                if a.start.elapsed() > Duration::from_millis(1500) {
-                    self.wm.sizing.remove(&id);
+                // (still waiting for the app's new size: its old picture till it's there, its frame
+                // on its way already (not past a second and a half))
+                let big = self.wm.win(id).is_some_and(|x| x.fullscreen || x.maxed.is_some());
+                if a.start.elapsed() > Duration::from_millis(if big { 1500 } else { 400 }) {
+                    // (it stays as it is: back to that, not at once)
+                    let from = self.wm.size_now(&a);
+                    self.wm.sizing.insert(id, SizeAnim { from, to: size, start: Instant::now(), ahead: false, whole: false, v0: 0.0, drawn: None });
                 } else {
                     let now = self.wm.size_now(&a);
-                    fx = Some(Fx { sx: now.w / size.w.max(1) as f64, sy: now.h / size.h.max(1) as f64, alpha: 1.0, anchor: (0.0, 0.0).into() });
+                    fx = Some(size_fx(now, size, w.decoration_state().before.as_ref().map(|b| b.size), a.whole, self.wm.mixed(&a)));
                 }
             } else if let Some(a) = self.wm.sizing.get(&id).copied() {
                 if Wm::over(a.start, self.wm.anim_ms, self.wm.move_ease) || a.to != size {
                     self.wm.sizing.remove(&id);
                 } else {
                     let now = self.wm.size_now(&a);
-                    fx = Some(Fx { sx: now.w / size.w.max(1) as f64, sy: now.h / size.h.max(1) as f64, alpha: 1.0, anchor: (0.0, 0.0).into() });
+                    fx = Some(size_fx(now, size, w.decoration_state().before.as_ref().map(|b| b.size), a.whole, self.wm.mixed(&a)));
                 }
             }
             // (closing by a key: shrinking a little and fading; asked to close once faded. Still
@@ -3174,14 +3540,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     _ => {}
                 }
                 if self.wm.closing.contains_key(&id) {
-                    let k = 1.0 - 0.08 * e;
-                    fx = Some(Fx { sx: k, sy: k, alpha: (1.0 - e) as f32, anchor: (size.w as f64 / 2.0, size.h as f64 / 2.0).into() });
+                    fx = Some(self.style_fx(&w, self.wm.close_style, 1.0 - e, size));
                 }
             }
             // (fullscreen and still gliding to its place: drawn as any window till it's there (the
             // screen's fullscreen picture is the window alone, at its place, with no effects))
             if fx.is_none() && self.wm.anims.contains_key(&id) && self.wm.win(id).is_some_and(|x| x.fullscreen) {
-                fx = Some(Fx { sx: 1.0, sy: 1.0, alpha: 1.0, anchor: (0.0, 0.0).into() });
+                fx = Some(Fx { cut: None, mix: 1.0, by: (0.0, 0.0), sx: 1.0, sy: 1.0, alpha: 1.0, anchor: (0.0, 0.0).into() });
             }
             // (brought back after being minimised: growing out of the bar's point to its place)
             if let Some((t0, to, p0)) = self.wm.restoring.get(&id).copied() {
@@ -3192,7 +3557,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     Some(loc) => {
                         let p = p0 * (1.0 - Wm::eased_ms(t0, self.wm.open_ms, self.wm.open_ease));
                         let (k, alpha) = crate::ghost::min_look(p);
-                        fx = Some(Fx { sx: k, sy: k, alpha: alpha * fx.map_or(1.0, |f| f.alpha), anchor: to - loc.to_f64() });
+                        fx = Some(Fx { cut: None, mix: 1.0, by: (0.0, 0.0), sx: k, sy: k, alpha: alpha * fx.map_or(1.0, |f| f.alpha), anchor: to - loc.to_f64() });
                     }
                     None => {}
                 }
@@ -3207,7 +3572,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     let a = (if coming { e } else { 1.0 - e }) as f32;
                     fx = Some(match fx {
                         Some(f) => Fx { alpha: f.alpha * a, ..f },
-                        None => Fx { sx: 1.0, sy: 1.0, alpha: a, anchor: (0.0, 0.0).into() },
+                        None => Fx { cut: None, mix: 1.0, by: (0.0, 0.0), sx: 1.0, sy: 1.0, alpha: a, anchor: (0.0, 0.0).into() },
                     });
                 }
             }
@@ -3218,7 +3583,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         let t = self.wm.progress(&a).clamp(0.0, 1.0);
                         if fx.is_none() {
                             let k = 1.0 - 0.1 * t;
-                            fx = Some(Fx { sx: k, sy: k, alpha: (1.0 - t) as f32, anchor: (size.w as f64 / 2.0, size.h as f64 / 2.0).into() });
+                            fx = Some(Fx { cut: None, mix: 1.0, by: (0.0, 0.0), sx: k, sy: k, alpha: (1.0 - t) as f32, anchor: (size.w as f64 / 2.0, size.h as f64 / 2.0).into() });
                         }
                     }
                     None => {
@@ -3235,7 +3600,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 } else if fx.is_none() && !self.wm.win(id).is_some_and(|x| x.fullscreen) {
                     let b = 0.5 - 0.5 * (std::f64::consts::TAU * t).cos();
                     let k = 1.0 - 0.03 * b;
-                    fx = Some(Fx { sx: k, sy: k, alpha: (1.0 - 0.15 * b) as f32, anchor: (size.w as f64 / 2.0, size.h as f64 / 2.0).into() });
+                    fx = Some(Fx { cut: None, mix: 1.0, by: (0.0, 0.0), sx: k, sy: k, alpha: (1.0 - 0.15 * b) as f32, anchor: (size.w as f64 / 2.0, size.h as f64 / 2.0).into() });
                 }
             }
             // (held by the pointer: a little smaller and see-through, lifted off the strip)
@@ -3250,10 +3615,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     self.wm.pulled = None;
                 } else {
                     let (r, anchor) = p.drawn(size, t);
-                    fx = Some(Fx { sx: r, sy: r, alpha: if held { 1.0 - 0.15 * t.clamp(0.0, 1.0) as f32 } else { 1.0 }, anchor });
+                    fx = Some(Fx { cut: None, mix: 1.0, by: (0.0, 0.0), sx: r, sy: r, alpha: if held { 1.0 - 0.15 * t.clamp(0.0, 1.0) as f32 } else { 1.0 }, anchor });
                 }
             } else if self.wm.dragging.is_some_and(|(d, _)| d == id) {
-                fx = Some(Fx { sx: 0.96, sy: 0.96, alpha: 0.85, anchor: (size.w as f64 / 2.0, size.h as f64 / 2.0).into() });
+                fx = Some(Fx { cut: None, mix: 1.0, by: (0.0, 0.0), sx: 0.96, sy: 0.96, alpha: 0.85, anchor: (size.w as f64 / 2.0, size.h as f64 / 2.0).into() });
             }
             // (Canvas zoomed: drawn smaller about its box's corner, on top of any other effect)
             if self.wm.mode_of(id) == Mode::Drift {
@@ -3262,12 +3627,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 // and was shrunk into its corner while still told it was maximised (#456))
                 if (z - 1.0).abs() > 1e-4 && !self.wm.win(id).is_some_and(|x| x.fullscreen || x.maxed.is_some()) {
                     fx = Some(match fx {
-                        None => Fx { sx: z, sy: z, alpha: 1.0, anchor: (0.0, 0.0).into() },
+                        None => Fx { cut: None, mix: 1.0, by: (0.0, 0.0), sx: z, sy: z, alpha: 1.0, anchor: (0.0, 0.0).into() },
                         Some(f) => {
                             let (kx, ky) = (z * f.sx, z * f.sy);
                             let ax = if (1.0 - kx).abs() > 1e-6 { z * f.anchor.x * (1.0 - f.sx) / (1.0 - kx) } else { 0.0 };
                             let ay = if (1.0 - ky).abs() > 1e-6 { z * f.anchor.y * (1.0 - f.sy) / (1.0 - ky) } else { 0.0 };
-                            Fx { sx: kx, sy: ky, alpha: f.alpha, anchor: (ax, ay).into() }
+                            Fx { sx: kx, sy: ky, alpha: f.alpha, anchor: (ax, ay).into(), by: f.by, cut: f.cut, mix: f.mix }
                         }
                     });
                 }
@@ -3276,11 +3641,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             // edges. Square from the start, they stuck out over the Frame's round ones on the way)
             if self.wm.win(id).is_some_and(|x| x.fullscreen) {
                 let full = self.wm.places.values().flatten().find(|p| p.id == id).map(|p| p.rect.size);
-                w.set_radius(full.map_or(0.0, |full| growing_radius(self.wm.corner, full, size, fx.map(|f| (f.sx, f.sy)))));
+                w.set_radius(full.map_or(0.0, |full| growing_radius(self.wm.corner, full, size, fx.map(|f| (f.sx, f.sy)), fx.and_then(|f| f.cut).map(|c| c.size))));
             }
             if w.fx() != fx {
                 w.set_fx(fx);
             }
+            if !self.wm.sizing.contains_key(&id) {
+                w.decoration_state().before = None;
+            }
+            move_log(id, self.space.element_location(&w), size, fx);
         }
     }
 
@@ -3422,6 +3791,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             // (one that's over: a new column, from the workspace shown)
             let mut col = self.wm.screens[s].column.take().filter(|c| c.row(from_ws) == Some(c.to) && !c.over(c.start.elapsed().as_secs_f64())).unwrap_or_else(|| Column::new(from_ws));
             let was = col.to;
+            self.wm.together = None;
             col.go(to, to > from_ws, col.start.elapsed().as_secs_f64(), ms, ease);
             let (start, v0, view) = (col.start, col.v0, col.from);
             for id in arriving(self) {
@@ -3818,7 +4188,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let id = win_id(w);
         let Some((_, off)) = self.wm.dragging.filter(|(d, _)| *d == id) else { return };
         self.wm.anims.remove(&id);
+        if self.wm_put_away(w) && self.space.element_location(w).is_none() { return; }
         self.space.map_element(w.clone(), (at + off).to_i32_round(), true);
+    }
+
+    /// closed, or minimised: not one to be put on the screen by a drag that still holds it
+    pub fn wm_put_away(&self, w: &WindowElement) -> bool {
+        self.wm.win(win_id(w)).is_none_or(|x| x.minimized)
     }
 
     /// whether a window is a tile: in the layout, not floating (Super+R), fullscreen or on the Canvas
@@ -3854,7 +4230,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             if let (Some(loc), true) = (self.space.element_location(w), self.wm.anim_ms > 0 && !size.is_empty()) {
                 let (r, anchor) = p.drawn(size, self.wm.eased(p.start));
                 self.space.map_element(w.clone(), (loc.to_f64() + anchor.upscale(1.0 - r)).to_i32_round(), true);
-                self.wm.sizing.insert(id, SizeAnim { from: size.to_f64().upscale(r), to: size, start: Instant::now(), ahead: false });
+                self.wm.sizing.insert(id, SizeAnim { from: size.to_f64().upscale(r), to: size, start: Instant::now(), ahead: false, whole: true, v0: 0.0, drawn: None });
             }
         }
         // (the tile under the pointer: not the dragged one, which is in front there; and one of
@@ -3925,8 +4301,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
         // (dropped on a floating one: back to its own place)
         let ws = &mut self.wm.screens[s].wss[k];
-        if ws.get(other).is_some_and(|x| !x.floating && !x.minimized) {
-            ws.swap_tiles(id, other);
+        // (a maximised tile in Tiling: it fills the screen again, so its place stays. In the strip
+        // it is a column of it, and changes places)
+        let big = ws.get(id).is_some_and(|x| x.maxed.is_some());
+        if ws.get(other).is_some_and(|x| !x.floating && !x.minimized) && !(big && self.wm.mode_at(s, k) == Mode::Hypr) {
+            self.wm.screens[s].wss[k].swap_tiles(id, other);
         }
         self.relayout();
     }
@@ -3986,7 +4365,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                             if owner_at.is_some() && within(ws.shown_cam()) {
                                 // (the view had set off for the place first guessed: it stays where it is)
                                 ws.cam = ws.shown_cam();
-                            } else if !inside {
+                            } else if !inside && ws.focus.is_none_or(|f| f == id) {
+                                // (only after the one with the keys: a slow app that said its size late
+                                // took the view away from the window opened since)
                                 ws.view = Some(ws.shown_cam());
                                 ws.cam = Point::from((rf.loc.x + rf.size.w / 2.0 - v.size.w / 2.0, rf.loc.y + rf.size.h / 2.0 - v.size.h / 2.0));
                             }
@@ -4573,6 +4954,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     fn focus_reveal(&mut self, id: u64) {
         let Some((s, k, _)) = self.wm.find(id) else { return };
         if self.wm.screens[s].active != k {
+            // (this one straight away: the one used there last had the keys for a moment first, and
+            // an X11 app took them back once it got to it)
+            self.wm.screens[s].wss[k].focus = Some(id);
             self.switch_workspace(s, k);
         }
         self.wm_focus(Some(id));
@@ -4760,17 +5144,23 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
     }
 
+    /// nobody sees this window: on no screen, or the screens are off or another session is in front (nothing
+    /// is drawn then, so nothing told a game or a video that its picture was shown)
+    fn unseen(&self, w: &WindowElement) -> bool {
+        self.wm.screens_off || BackendData::away(self) || self.space.element_location(w).is_none()
+    }
+
     /// Windows on no screen now (another workspace, minimised) go on, slowly: one that waits for its
     /// picture to be shown before it draws the next (fifo, commit-timing: Vulkan with vsync) waited till
     /// you were back on it, a game's connection or a video's sound with it. Only while there is one
     pub fn hidden_tick(&mut self) {
         use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-        if self.wm.hidden_tick || !self.wm.windows.values().any(|w| self.space.element_location(w).is_none()) {
+        if self.wm.hidden_tick || !self.wm.windows.values().any(|w| self.unseen(w)) {
             return;
         }
         self.wm.hidden_tick = true;
         let _ = self.handle.insert_source(Timer::from_duration(std::time::Duration::from_millis(100)), |_, _, d| {
-            let hidden: Vec<WindowElement> = d.wm.windows.values().filter(|w| d.space.element_location(w).is_none()).cloned().collect();
+            let hidden: Vec<WindowElement> = d.wm.windows.values().filter(|w| d.unseen(w)).cloned().collect();
             let mut waits = false;
             for w in &hidden {
                 waits |= d.let_go_on(w);
@@ -4858,6 +5248,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         }
         self.wm.newcomers.retain(|x| x.0 != id);
+        if self.wm.newcomers.is_empty() && self.wm.room_for.take().is_some() && !took {
+            self.relayout();
+        }
         // (a dialog that floats: its own size, now that it has one)
         if !self.wm.desk.on {
             let whole = Size::from((SpaceElement::geometry(w).size.w, SpaceElement::geometry(w).size.h + crate::desk::bar_h(w)));
@@ -4917,6 +5310,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         x.float_rect = None;
         x.desk_wait = true;
         t.with_pending_state(|st| st.size = None);
+        // (the strip as it was before it: it had moved over for a new column, and a maximised
+        // window's dialog left half of that window off the screen)
+        if let (Some((_, at)), Some((s, k, _))) = (self.wm.strip_was.take_if(|x| x.0 == id), self.wm.find(id)) {
+            self.wm.screens[s].wss[k].scroll = at;
+        }
         self.relayout();
     }
 
@@ -5030,8 +5428,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
     }
 
-    /// a window just given a new size by a key (fullscreen, maximise): its change shown from now,
-    /// its old picture stretched until the app draws the new size (SizeAnim::ahead)
+    /// a window just given a new size (by a key, or to make room): its change shown from now, as its
+    /// place is, its old picture till the app has drawn the new size (SizeAnim::ahead)
     fn size_ahead(&mut self, id: u64) {
         if self.wm.anim_ms == 0 || self.wm.growing { return; }
         let Some(w) = self.wm.windows.get(&id).cloned() else { return };
@@ -5039,8 +5437,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let size = SpaceElement::geometry(&w).size;
         let Some(to) = self.wm.places.values().flatten().find(|p| p.id == id && p.sized).map(|p| p.rect.size) else { return };
         if to == size || size.is_empty() || to.is_empty() { return; }
-        let from = match self.wm.sizing.get(&id) { Some(a) => self.wm.size_now(a), None => size.to_f64() };
-        self.wm.sizing.insert(id, SizeAnim { from, to, start: Instant::now(), ahead: true });
+        if self.wm.sizing.get(&id).is_some_and(|a| a.to == to) || matches!(self.wm.opening.get(&id), Some(None)) || self.wm.arriving.contains_key(&id) { return; }
+        let (from, v0) = match self.wm.sizing.get(&id) { Some(a) => { let now = self.wm.size_now(a); (now, self.wm.size_v0(a, now, to)) } None => (size.to_f64(), 0.0) };
+        self.wm.sizing.insert(id, SizeAnim { from, to, start: Instant::now(), ahead: true, whole: false, v0, drawn: None });
     }
 
     /// the cursor's look as a client set it: nothing for the layout (kept for symmetry)
@@ -5175,7 +5574,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         "workspace": format!("ws-{}-{}", sc.name, k + 1), "output": sc.name,
                         "active": self.wm.focused == Some(w.id), "focused": ws.focus == Some(w.id) && s == self.wm.screen && sc.active == k,
                         "floating": self.wm.mode_at(s, k) == Mode::Drift || w.floating,
-                        "fullscreen": w.fullscreen, "minimized": w.minimized, "urgent": self.wm.attention.contains(&w.id), "visible": visible,
+                        "fullscreen": w.fullscreen, "maximized": w.maxed.is_some(), "minimized": w.minimized, "urgent": self.wm.attention.contains(&w.id), "visible": visible,
                         "x": r.loc.x, "y": r.loc.y, "w": r.size.w, "h": r.size.h,
                         "xwayland": e.is_x11(),
                         // (its name in the list screen sharing picks from: the picker knows it again)
@@ -5361,9 +5760,81 @@ fn maxed_over(ws: &layout::Ws, stack: &[u64]) -> Vec<u64> {
     front.filter(|w| w.maxed.is_some()).map(|w| w.id).into_iter().collect()
 }
 
+/// the maximised windows that give way: in Tiling a tile that isn't the one gone to last, and in
+/// both layouts of tiles a floating one once a tile is gone to. `new`: windows that haven't shown yet
+/// (they make nothing give way)
+fn maxed_behind(ws: &layout::Ws, stack: &[u64], mode: Mode, new: &[u64]) -> Vec<u64> {
+    let rank = |id: u64| stack.iter().position(|x| *x == id);
+    let shown = |w: &&Win| !w.minimized && !w.fullscreen && !new.contains(&w.id);
+    // (the one with the keys, though it may not be raised: the pointer going over it doesn't)
+    let gone_to = ws.wins.iter().filter(shown).find(|w| Some(w.id) == ws.focus && !w.floating).map(|w| w.id);
+    let front = gone_to.or_else(|| ws.wins.iter().filter(shown).filter(|w| !w.floating).max_by_key(|w| rank(w.id)).map(|w| w.id));
+    ws.wins.iter().filter(shown).filter(|w| w.maxed.is_some())
+        .filter(|w| if w.floating { gone_to.is_some() } else { mode == Mode::Hypr && front != Some(w.id) })
+        .map(|w| w.id).collect()
+}
+
+/// a window no longer maximised: back to the size it had (`part`: one that never had its own)
+fn unmax(w: &mut Win, part: Size<i32, Logical>) {
+    let Some(was) = w.maxed.take() else { return };
+    // (opened maximised by an app rule, its own size never known: part of the screen. It went back
+    // to nothing wide)
+    let was = if was.is_empty() { part } else { was };
+    w.want_size = true;
+    if was.is_empty() { return; }
+    if let Some(c) = &mut w.canvas { c.size = was; }
+    // (a tile's was its tile's: the size it floats at stays its own)
+    if let Some(c) = w.float_rect.as_mut().filter(|_| w.floating) { c.size = was; }
+}
+
 #[cfg(test)]
 mod status_tests {
     use super::*;
+
+    /// Tiling: a maximised window goes back to its tile when another tile comes in front, not for
+    /// a floating one, nor while it's put away
+    #[test]
+    fn a_maximised_tile_gives_way() {
+        let mut ws = layout::Ws::default();
+        for i in 1..=3 { ws.wins.push(Win::new(i)); }
+        ws.wins[2].floating = true;
+        ws.wins[0].maxed = Some((800, 600).into());
+        let behind = |ws: &layout::Ws, stack: &[u64]| maxed_behind(ws, stack, Mode::Hypr, &[]);
+        assert!(behind(&ws, &[2, 1]).is_empty());
+        assert!(behind(&ws, &[2, 1, 3]).is_empty(), "a floating one opened over it");
+        assert_eq!(behind(&ws, &[1, 3, 2]), [1]);
+        // (a new tile that hasn't shown: it may be a dialog of it)
+        ws.focus = Some(2);
+        assert!(maxed_behind(&ws, &[1, 3, 2], Mode::Hypr, &[2]).is_empty());
+        // (maximised with the keys only from the pointer over it: not raised yet)
+        ws.focus = Some(1);
+        assert!(behind(&ws, &[1, 3, 2]).is_empty());
+        ws.focus = None;
+        ws.wins[0].minimized = true;
+        assert!(behind(&ws, &[1, 2]).is_empty());
+        // (a floating one: over every tile till one is gone to, in the strip too)
+        ws.wins[2].maxed = Some((500, 400).into());
+        for m in [Mode::Hypr, Mode::Tiling] {
+            ws.focus = Some(3);
+            assert!(maxed_behind(&ws, &[2, 3], m, &[]).is_empty());
+            ws.focus = Some(2);
+            assert_eq!(maxed_behind(&ws, &[3, 2], m, &[]), [3]);
+        }
+    }
+
+    /// back from maximised: a floating one to the size it had, a tile leaves its floating size be
+    #[test]
+    fn unmaximised_to_its_own_size() {
+        let mut w = Win::new(1);
+        w.float_rect = Some(Rectangle::new((5, 6).into(), (300, 200).into()));
+        w.maxed = Some((900, 700).into());
+        unmax(&mut w, (640, 480).into());
+        assert_eq!((w.maxed, w.float_rect.unwrap().size), (None, (300, 200).into()));
+        w.floating = true;
+        w.maxed = Some(Size::default());
+        unmax(&mut w, (640, 480).into());
+        assert_eq!(w.float_rect.unwrap().size, (640, 480).into(), "one a rule opened maximised");
+    }
 
     /// maximised, a window is over the floating ones as well, till another tile is focused
     #[test]

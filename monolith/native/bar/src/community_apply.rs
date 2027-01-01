@@ -17,6 +17,29 @@ fn windows(look: Value) {
     let t = std::thread::spawn(move || crate::winlook::write(&crate::settings::raw(), &look));
     if let Ok(mut b) = BUSY.lock() { *b = Some(t); }
 }
+/// what a theme brings that isn't made here yet: its wallpaper and pictures, each with its file
+pub enum Unmade { Wall(Value, std::path::PathBuf), Picture(String, std::path::PathBuf) }
+fn made_at(data: &str) -> std::path::PathBuf { dir().join("wallpapers").join(format!("{:x}.png", md5::compute(data.as_bytes()))) }
+/// None: everything is here (or it's no theme)
+pub fn unmade(name: &str) -> Option<Vec<Unmade>> {
+    if !name.starts_with("Community - ") || !crate::settings::may_switch() { return None; }
+    let v: Value = serde_json::from_slice(&std::fs::read(list().into_iter().find(|(n, _)| n == name)?.1).ok()?).ok()?;
+    let mut l = Vec::new();
+    if let Some(img) = v.get("wallpaperWebp") { let p = made_at(img.as_str().unwrap_or("")); if !p.is_file() { l.push(Unmade::Wall(img.clone(), p)); } }
+    for pic in v["content"]["pictures"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) { let p = made_at(pic); if !p.is_file() { l.push(Unmade::Picture(pic.to_string(), p)); } }
+    // (tried once: one that can't be made isn't tried on and on, applying says what's wrong)
+    static TRIED: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+    let mut t = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+    l.retain(|u| { let (Unmade::Wall(_, p) | Unmade::Picture(_, p)) = u; let new = !t.contains(p); if new { t.push(p.clone()); } new });
+    (!l.is_empty()).then_some(l)
+}
+/// (on a thread: a big one takes a second or two)
+pub fn make(l: Vec<Unmade>) {
+    for u in l {
+        let (png, p) = match u { Unmade::Wall(v, p) => (wallpaper_png(&v), p), Unmade::Picture(s, p) => (content::made(&s), p) };
+        if let Some(png) = png { crate::secure::write_private(&p, &png); }
+    }
+}
 fn look_in(fields: &Value) -> Value { Value::Object(fields.as_object().into_iter().flatten().filter(|(k, _)| k.starts_with("look.")).map(|(k, v)| (k.clone(), v.clone())).collect()) }
 
 /// a profile being saved: how windows look now and the screens it was made on, which next.json

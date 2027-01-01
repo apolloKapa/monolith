@@ -817,8 +817,9 @@ impl App {
             taken.insert(c);
             to.push((it.key.clone(), c));
         }
-        for (key, c) in to { if let Some(it) = self.icons.items.iter_mut().find(|i| i.key == key) { it.cell = c; } }
-        deskicons::save_cells(&self.icons.items);
+        for (key, c) in &to { if let Some(it) = self.icons.items.iter_mut().find(|i| i.key == *key) { it.cell = *c; } }
+        // (the ones moved, no others: on a smaller screen for a moment, all the places were lost)
+        deskicons::save_moved(&self.icons.items, &to, None);
         self.icons_layout();
     }
 
@@ -996,9 +997,7 @@ impl App {
                     let want = self.icons.cell_at(x, y);
                     let taken: HashSet<(u32, u32)> = self.icons.items.iter().map(|i| i.cell).collect();
                     if let Some(c) = deskicons::free_near(&taken, want, self.icons.grid.0, self.icons.grid.1) {
-                        let mut all = self.icons.items.clone();
-                        all.push(Item { key: name.clone(), path: deskicons::folder().join(&name), label: name.clone(), kind: Kind::Folder, icon: String::new(), cell: c });
-                        deskicons::save_cells(&all);
+                        deskicons::save_moved(&self.icons.items, &[(name.clone(), c)], None);
                     }
                 }
                 self.sync_icons();
@@ -1053,7 +1052,7 @@ impl App {
         if new == it.key { return; }
         // (it stays in its cell under its new name)
         if let Some(i) = self.icons.items.iter_mut().find(|i| i.key == r.key) { i.key = new.clone(); }
-        deskicons::save_cells(&self.icons.items);
+        deskicons::save_moved(&self.icons.items, &[(new.clone(), it.cell)], Some(&r.key));
         self.icons.surfs.retain(|s| s.key != r.key);
         self.sync_icons();
         self.icons.sel = HashSet::from([new]);

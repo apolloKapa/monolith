@@ -308,6 +308,8 @@ pub fn run(asks: Receiver<Ask>, tx: Sender<Told>) {
             }
             // the keys, the control center's slider: every screen there is to set
             if !wish.iter().any(|a| matches!(a, Ask::Up | Ask::Down | Ask::Set(_))) { continue; }
+            // (a key goes on from where the screen is now: changed by something else since, it jumped)
+            if back.is_some() && !wish.iter().any(|a| matches!(a, Ask::Set(_))) { back = backlight().or(back); }
             if let Some(v) = back {
                 let want = wish.iter().fold(v, |v, a| step(v, a).max(1));
                 // (shown at once; put right if it wasn't taken)

@@ -8,19 +8,36 @@ use crate::draw::Painter;
 use crate::prefs::{Hit, Lit, Prefs};
 
 pub const DESIGNS: &[(Lit, &str)] = &[(Lit::S("plain"), "Plain"), (Lit::S("orbit"), "Orbit"), (Lit::S("split"), "Split"), (Lit::S("poster"), "Poster"), (Lit::S("card"), "Card"), (Lit::S("terminal"), "Terminal"),
-    (Lit::S("everyone"), "Everyone"), (Lit::S("whereto"), "Where to?"), (Lit::S("monolith"), "Monolith"), (Lit::S("panels"), "Three panels"), (Lit::S("ticket"), "Ticket"), (Lit::S("plan"), "Plan")];
+    (Lit::S("everyone"), "Everyone"), (Lit::S("whereto"), "Where to?"), (Lit::S("monolith"), "Monolith"), (Lit::S("panels"), "Three panels"), (Lit::S("ticket"), "Ticket"), (Lit::S("plan"), "Plan"), (Lit::S("slab"), "Slab"), (Lit::S("dunes"), "Dunes")];
 
 /// a design's own parts, each with a switch in Settings: (the theme's name for it, its design)
-pub const PARTS: &[(&str, &str)] = &[("Others", "everyone"), ("Hint", "everyone"), ("Title", "whereto"), ("Pictures", "whereto"), ("Says", "whereto"), ("SameKeys", "whereto"), ("Scene", "monolith"), ("Slab", "monolith"), ("Line", "monolith"), ("Ground", "panels"), ("Labels", "panels"), ("Stub", "ticket"), ("Barcode", "ticket"), ("Band", "ticket"), ("Fields", "ticket"), ("Sheet", "plan"), ("Grid", "plan"), ("Frame", "plan"), ("Measures", "plan"),
+pub const PARTS: &[(&str, &str)] = &[("Others", "everyone"), ("Hint", "everyone"), ("Title", "whereto"), ("Pictures", "whereto"), ("Says", "whereto"), ("SameKeys", "whereto"), ("Scene", "monolith"), ("Slab", "monolith"), ("Line", "monolith"), ("Ground", "panels"), ("Labels", "panels"), ("Stub", "ticket"), ("Barcode", "ticket"), ("Band", "ticket"), ("Fields", "ticket"), ("Sheet", "plan"), ("Grid", "plan"), ("Frame", "plan"), ("Measures", "plan"), ("Tiles", "slab"), ("Dust", "slab"), ("Sunset", "slab"), ("Grains", "dunes"), ("Wind", "dunes"), ("Stars", "dunes"), ("Logo", "dunes"), ("Sunset", "dunes"),
     // (the older designs' own)
     ("Rings", "orbit"), ("Seconds", "orbit"), ("Brand", "split"), ("Edge", "split"), ("TwoTone", "poster"), ("TopBar", "card"), ("Lines", "terminal"), ("Header", "terminal")];
 
 /// the designs that draw everything themselves: their own clock, their own password box
-fn own(design: &str) -> bool { matches!(design, "everyone" | "whereto" | "monolith" | "panels" | "ticket" | "plan") }
+fn own(design: &str) -> bool { matches!(design, "everyone" | "whereto" | "monolith" | "panels" | "ticket" | "plan" | "slab" | "dunes") }
 fn user() -> String { std::env::var("USER").unwrap_or_else(|_| "you".into()) }
 fn first(s: &str) -> String { s.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default() }
 /// a password box's corners, as picked
 fn corner(shape: &str, h: f32, k: f32) -> f32 { match shape { "square" => 6.0 * k, "rounded" => (18.0 * k).min(h / 2.0), _ => h / 2.0 } }
+/// the slab: nine layers with light between them, the time and the date cut into it, what's typed near its foot
+#[allow(clippy::too_many_arguments)]
+fn slab_face(pm: &mut PixmapMut, p: &mut Painter, [sx, sy, sw, sh]: [f32; 4], (k, s): (f32, f32), hot: Color, clock: &str, date: &str, dk: &str) {
+    Painter::pill(pm, sx, sy, sw, sh, 1.0, ink(8, 7, 14, 255));
+    let edge = (2.2 * k).max(0.7 * s);
+    for i in 0..=9 { Painter::pill(pm, sx, sy + sh * i as f32 / 9.0 - edge / 2.0, sw, edge, 0.0, fade(hot, 0.62)); }
+    for x in [sx, sx + sw - edge] { Painter::pill(pm, x, sy, edge, sh, 0.0, fade(hot, 0.8)); }
+    let lit = crate::draw::lerp(hot, ink(255, 255, 255, 255), 0.72);
+    if clock != "off" {
+        let px = sh * if clock == "small" { 0.19 } else { 0.27 };
+        for (i, t) in ["12", "00"].into_iter().enumerate() { let w = p.width_k(t, px, 0); p.text_k(pm, t, sx + (sw - w) / 2.0, sy + sh * (0.24 + 0.27 * i as f32), px, lit, 0); }
+    }
+    if !date.is_empty() { let px = (15.0 * k).max(6.0 * s).min(sh * 0.07); let t = p.fit(date, px, 0, sw * 0.9); let w = p.width_k(&t, px, 0); p.text_k(pm, &t, sx + (sw - w) / 2.0, sy + sh * 0.72, px, lit, 0); }
+    // what's typed: strokes, on its last layer but one
+    let (dw, dh, step) = ((3.0 * k).max(0.8 * s), sh * 0.045, (13.0 * k).max(2.6 * s));
+    for i in 0..5 { let x = sx + sw / 2.0 + (i as f32 - 2.0) * step; if dk == "dots" { Painter::pill(pm, x - dw / 2.0, sy + sh * 0.835 - dh / 2.0, dw, dh, dw / 2.0, lit); } else { let d = step * 0.6; typed(pm, dk, x - d / 2.0, sy + sh * 0.835 - d / 2.0, d, lit); } }
+}
 /// what a typed character shows as: a dot, a star (a small cross at this size), a square, or nothing
 fn typed(pm: &mut PixmapMut, kind: &str, x: f32, y: f32, dot: f32, col: Color) {
     match kind {
@@ -254,6 +271,102 @@ pub fn sketch(p: &mut Painter, pm: &mut PixmapMut, x0: f32, y0: f32, fw: f32, fh
             if part("Line") { Painter::pill(pm, lx, by + 13.0 * k, lw, (1.5 * k).max(1.0), 0.0, white); }
             if session { let w = sw * 0.26; Painter::pill(pm, sx + (sw - w) / 2.0, sy + sh * 0.84, w, (7.0 * k).max(1.5), 3.5 * k, fade(white, 0.5)); }
         }
+        "slab" => {
+            // the night: an odd sunset, or your accent, or greys; the sea's line, the light behind, the slab
+            let grey = lv["background"].as_str() == Some("mono");
+            let own = !grey && !part("Sunset");
+            // (`acc` has red and blue swapped already, as all here)
+            let tint = |r: u8, g: u8, b: u8, l: f32| if grey { let v = (l * 255.0) as u8; ink(v, v, v, 255) } else if own { let n = 1.0 / acc.red().max(acc.green()).max(acc.blue()).max(0.05); Color::from_rgba((acc.red() * l * n).min(1.0), (acc.green() * l * n).min(1.0), (acc.blue() * l * n).min(1.0), 1.0).unwrap_or(acc) } else { ink(r, g, b, 255) };
+            let (top, low, sea, hot) = (tint(13, 10, 44, 0.07), tint(122, 38, 150, 0.45), tint(30, 14, 70, 0.14), tint(255, 120, 190, 0.95));
+            let mix = |a: Color, b: Color, t: f32| Color::from_rgba(a.red() + (b.red() - a.red()) * t, a.green() + (b.green() - a.green()) * t, a.blue() + (b.blue() - a.blue()) * t, 1.0).unwrap_or(a);
+            let line = y0 + fh * 0.66;
+            Painter::pill(pm, x0, y0, fw, fh, 9.0 * s, top);
+            let n = ((fh - 18.0 * s).max(4.0) / 2.0).ceil() as i32;
+            for i in 0..n {
+                let (y, h) = (y0 + 9.0 * s + i as f32 * 2.0, 2.0f32);
+                if y + h > y0 + fh - 9.0 * s { break; }
+                let c = if y < line { mix(top, low, ((y - y0) / (line - y0)).powi(3)) } else { mix(low, sea, ((y - line) / (y0 + fh - line)).powf(0.45)) };
+                Painter::pill(pm, x0, y, fw, h, 0.0, c);
+            }
+            Painter::pill(pm, x0, y0 + fh - 18.0 * s, fw, 18.0 * s, 9.0 * s, sea);
+            for i in 0..46 {
+                let f = |q: f32| { let v = (q.sin() * 43758.5).abs(); v - v.floor() };
+                let d = (2.4 * k).max(0.7 * s);
+                Painter::pill(pm, x0 + fw * f(i as f32 * 12.9), y0 + fh * 0.5 * f(i as f32 * 78.2), d, d, d / 2.0, fade(white, 0.25 + 0.6 * f(i as f32 * 3.7)));
+            }
+            // (Size: as far as the theme lets it grow)
+            let z = (lv["size"].as_f64().unwrap_or(100.0).clamp(60.0, 115.0) / 100.0) as f32;
+            let (sw, sh) = ((fw * 0.17).min(fh * 0.302) * z, fh * 0.75 * z);
+            let (sx, sy) = (x0 + along(sw), y0 + fh * (0.465 - 0.375 * z));
+            for i in 0..5 { let r = fw * (0.035 + 0.013 * i as f32); Painter::pill(pm, sx - r * 0.55, sy + sh * 0.22 - r, 2.0 * r, 2.0 * r, r, fade(mix(hot, white, 0.5), 0.17)); }
+            // (its light on the water)
+            for i in 0..5 { let w = sw * (1.9 - 0.3 * i as f32); let h = (5.0 * k).max(1.0); Painter::pill(pm, sx + (sw - w) / 2.0, sy + sh + (4.0 - i as f32) * 15.0 * k, w, h, h / 2.0, fade(hot, 0.34)); }
+            slab_face(pm, p, [sx, sy, sw, sh], (k, s), hot, clock, if date { today } else { "" }, dk);
+            // you and the desktop, bottom left
+            let (cs, m) = ((44.0 * k).max(6.0 * s), 40.0 * k);
+            let (cy, pad) = (y0 + fh - m - cs, ink(15, 12, 44, 200));
+            let mut cx = x0 + m;
+            if face { Painter::pill(pm, cx, cy, cs, cs, cs / 2.0, mix(hot, ink(255, 255, 255, 255), 0.4)); cx += cs * 1.25; }
+            let (user, npx) = (user(), small(16.0));
+            let name = p.fit(&user, npx, 5, fw * 0.11);
+            p.text_k(pm, &name, cx, cy + cs / 2.0, npx, white, 5);
+            cx += p.width_k(&name, npx, 5) + cs * 0.35;
+            if session { Painter::pill(pm, cx, cy, cs * if lv["sessionName"].as_bool() == Some(false) { 1.5 } else { 2.5 }, cs, corner(shape, cs, k), if grey { ink(20, 20, 20, 200) } else { pad }); }
+        }
+        "dunes" => {
+            // the desert as the lock screen has it without a graphics card, the time in it, its date in the sand
+            let grey = lv["background"].as_str() == Some("mono");
+            let un = |v: f32| (v * 255.0) as u8;
+            // (`acc` has red and blue swapped already, as all here)
+            let c = if grey { crate::slab::colours(false, (200, 200, 200)) } else { crate::slab::colours(part("Sunset"), (un(acc.blue()), un(acc.green()), un(acc.red()))) };
+            // (Size: as far as the theme lets it grow; on a narrow screen it's seen from further off)
+            let z = (lv["size"].as_f64().unwrap_or(100.0).clamp(60.0, 115.0) / 100.0) as f32 * fh / 810.0 / (1.42 * fh / fw).max(1.0);
+            let (mono, big) = (lv["dunes"].as_str() == Some("monolith"), (lv["size"].as_f64().unwrap_or(100.0).clamp(60.0, 115.0) / 100.0) as f32);
+            let wide = if mono { fh * 0.31 * big } else { 760.0 * z };
+            let cx = x0 + along(wide) + wide / 2.0;
+            let (bw, bh) = (fw.round().max(1.0) as u32, fh.round().max(1.0) as u32);
+            // (made once for as long as nothing of it changes: it's a lot of points)
+            thread_local!(static MADE: std::cell::RefCell<(String, Option<tiny_skia::Pixmap>)> = const { std::cell::RefCell::new((String::new(), None)) });
+            let key = format!("{bw}x{bh} {c:?} {} {} {}", part("Stars"), part("Logo") && !mono, ((cx - x0) / fw * 1000.0) as i32);
+            MADE.with_borrow_mut(|m| {
+                if m.0 != key {
+                    m.1 = tiny_skia::Pixmap::new(bw, bh).map(|mut b| {
+                        crate::lockdesign::desert(b.data_mut(), bw as usize, bh as usize, c, part("Stars"), (part("Logo") && !mono).then_some((cx - x0) / fw));
+                        // (round corners, as the other sketches have)
+                        let mut round = tiny_skia::Mask::new(bw, bh).unwrap();
+                        crate::draw::pill_mask(&mut round, 0.0, 0.0, bw as f32, bh as f32, 9.0 * s);
+                        b.apply_mask(&round); b
+                    });
+                    m.0 = key;
+                }
+                if let Some(b) = &m.1 { pm.draw_pixmap(x0.round() as i32, y0.round() as i32, b.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+            });
+            let hot = { let k = c[0].map(|v| v.powf(1.0 / 2.2)); Color::from_rgba(k[2].min(1.0), k[1].min(1.0), k[0].min(1.0), 1.0).unwrap_or(acc) };
+            let lit = crate::draw::lerp(hot, ink(255, 255, 255, 255), 0.72);
+            let mid = y0 + fh / 2.0 + 32.0 * z;
+            if mono {
+                let (sh, sw) = (fh * 0.69 * big, (fh * 0.69 * big) / 2.25);
+                slab_face(pm, p, [cx - sw / 2.0, y0 + fh * 0.82 - sh, sw, sh], (k, s), hot, clock, if date { today } else { "" }, dk);
+            } else if clock != "off" {
+                crate::lockdesign::tall_time(pm, p, ['1', '2', '0', '0'], (cx, mid, z), clock == "small", lit);
+                let d = (28.0 * z).max(1.0);
+                for y in [-44.0, 52.0] { Painter::pill(pm, cx - d / 2.0, mid + y * z - d / 2.0, d, d, d / 2.0, lit); }
+            }
+            if date && !mono { let px = small(21.0).min(fh * 0.06); let t = p.fit(today, px, 5, wide); let w = p.width_k(&t, px, 5); p.text_k(pm, &t, cx - w / 2.0, mid + 173.0 * z, px, lit, 5); }
+            // what's typed: where the stars struck
+            let (d, step) = ((11.0 * z).max(1.6 * s), (25.0 * z).max(3.6 * s));
+            for i in 0..if mono { 0 } else { 5 } { typed(pm, dk, cx + (i as f32 - 2.0) * step - d / 2.0, mid + 215.0 * z - d / 2.0, d, ink(255, 255, 255, 255)); }
+            // you and the desktop, bottom left
+            let (cs, m) = ((44.0 * k).max(6.0 * s), 40.0 * k);
+            let cy = y0 + fh - m - cs;
+            let mut at = x0 + m;
+            if face { Painter::pill(pm, at, cy, cs, cs, cs / 2.0, crate::draw::lerp(hot, ink(255, 255, 255, 255), 0.4)); at += cs * 1.25; }
+            let (user, npx) = (user(), small(16.0));
+            let name = p.fit(&user, npx, 5, fw * 0.11);
+            p.text_k(pm, &name, at, cy + cs / 2.0, npx, white, 5);
+            at += p.width_k(&name, npx, 5) + cs * 0.35;
+            if session { Painter::pill(pm, at, cy, cs * if lv["sessionName"].as_bool() == Some(false) { 1.5 } else { 2.5 }, cs, corner(shape, cs, k), if grey { ink(20, 20, 20, 200) } else { ink(15, 12, 44, 200) }); }
+        }
         "panels" => {
             let (pad, gap) = (fw * 0.014, fw * 0.008);
             let pw = (fw - 2.0 * pad - 2.0 * gap) / 3.0;
@@ -416,7 +529,7 @@ pub fn sketch(p: &mut Painter, pm: &mut PixmapMut, x0: f32, y0: f32, fw: f32, fh
     let cs = (44.0 * k).max(6.0 * s);
     let m = 28.0 * k;
     // (where the design shows the desktop, or the power buttons, in a place of its own: not here too)
-    if session && !matches!(design, "whereto" | "monolith" | "panels" | "ticket" | "plan") { Painter::pill(pm, x0 + m, y0 + fh - m - cs, cs * if lv["sessionName"].as_bool() == Some(false) { 1.7 } else { 3.2 }, cs, cs / 2.0, fade(ink(50, 50, 56, 255), 0.6)); }
+    if session && !matches!(design, "whereto" | "monolith" | "panels" | "ticket" | "plan" | "slab" | "dunes") { Painter::pill(pm, x0 + m, y0 + fh - m - cs, cs * if lv["sessionName"].as_bool() == Some(false) { 1.7 } else { 3.2 }, cs, cs / 2.0, fade(ink(50, 50, 56, 255), 0.6)); }
     if power && !matches!(design, "panels" | "plan") { // (at the right, or in the middle along the bottom (#109))
         let right = if lv["powerPlace"].as_str() == Some("center") { fw / 2.0 + (pn as f32 * cs + pn.saturating_sub(1) as f32 * 6.0 * k) / 2.0 } else { fw - m };
         for i in 0..pn { let ic = cs * 0.42; Painter::pill(pm, x0 + right - cs / 2.0 - ic / 2.0 - i as f32 * (cs + 6.0 * k), y0 + fh - m - cs / 2.0 - ic / 2.0, ic, ic, ic / 2.0, soft); } }
@@ -438,7 +551,7 @@ pub fn gallery(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, 
     let mut picked = None;
     for (i, (k, label)) in DESIGNS.iter().enumerate() {
         let Lit::S(k) = *k else { continue };
-        let (cx, cy) = (x + (i % cols) as f32 * (tw + gap), y + (i / cols) as f32 * (th + gap));
+        let (cx, cy) = (x + crate::pick::across(i, DESIGNS.len(), cols) * (tw + gap), y + (i / cols) as f32 * (th + gap));
         let hit = Hit::Set("login.design", k);
         if now == k { picked = Some((cx, cy, tw, ph)); }
         if let Some(pm) = pm.as_deref_mut() {
@@ -493,6 +606,6 @@ mod tests {
     #[test]
     fn every_design_is_sketched() {
         // (one the sketch doesn't know would be drawn as Plain: the six of 8.2.5 each have their own)
-        for k in ["everyone", "whereto", "monolith", "panels", "ticket", "plan"] { assert!(own(k)); assert!(DESIGNS.iter().any(|d| matches!(d.0, Lit::S(n) if n == k))); }
+        for k in ["everyone", "whereto", "monolith", "panels", "ticket", "plan", "slab", "dunes"] { assert!(own(k)); assert!(DESIGNS.iter().any(|d| matches!(d.0, Lit::S(n) if n == k))); }
     }
 }

@@ -25,6 +25,8 @@ pub struct Build {
     clip: Option<Value>,
     /// made just now: left with nothing on it, it goes again
     new: bool,
+    /// saved without a name: the one it got, until it's given its own
+    named: Option<String>,
 }
 
 /// the list of pieces' width, and the room the panels at the sides leave
@@ -39,7 +41,7 @@ impl Edit {
         self.step(false);
         self.presets_open = false;
         self.selected = Some(i); self.drag = None; self.drop = None; self.field = None; self.cpick = None; self.opt_scroll = 0.0;
-        self.build = Some(Build { i, sel: None, undo: Vec::new(), redo: Vec::new(), mark: None, guides: Vec::new(), scroll: 0.0, room: 0.0, clip: self.clip.clone(), new: false });
+        self.build = Some(Build { i, sel: None, undo: Vec::new(), redo: Vec::new(), mark: None, guides: Vec::new(), scroll: 0.0, room: 0.0, clip: self.clip.clone(), new: false, named: None });
     }
     /// a new one, straight onto the workbench
     pub fn build_new(&mut self) { let s = self.focused.clone(); self.add(wcustom::KIND, "empty", &s, None); if let Some(i) = self.selected { self.build_open(i); } if let Some(b) = &mut self.build { b.new = true; } }
@@ -120,6 +122,8 @@ impl Edit {
             self.with_piece(j, |o| if let Some(m) = o.as_object_mut() { if v.as_str() == Some("") { m.remove(key); } else { m.insert(key.into(), v.clone()); } });
             return true;
         }
+        // (saved a moment ago under a name made up for it: this is its name, there too)
+        if key == "name" { if let Some(was) = self.build.as_mut().and_then(|b| b.named.take()) { let new = v.as_str().unwrap_or("").trim().to_string(); if !new.is_empty() && new != was { self.items[i]["opts"]["name"] = json!(new); if crate::ownlib::save(&mut self.items[i]).is_ok() { crate::ownlib::remove_named(&was); } self.touch(i); return true; } } }
         if !matches!(key, "@w" | "@h") { return false; }
         let screen = self.screen_of(i);
         let sh = self.size_of(&screen).1;
@@ -168,11 +172,39 @@ impl Edit {
         if let Some(b) = &mut self.build { b.sel = b.sel.map(|s| if s == j { to } else if s == to { j } else { s }); }
     }
 
+    /// saved, to add again from the wall. Without a name it gets one, to be typed over
+    fn own_save(&mut self) {
+        if self.field.is_some() { self.field_accept(); }
+        let Some(i) = self.build.as_ref().map(|b| b.i) else { return };
+        if self.pieces().is_empty() { return; }
+        let mut it = self.items[i].clone();
+        if !it["opts"].is_object() { it["opts"] = json!({}); }
+        let bare = it["opts"]["name"].as_str().unwrap_or("").trim().is_empty();
+        if bare { it["opts"]["name"] = json!(crate::ownlib::new_name()); }
+        if let Err(e) = crate::ownlib::save(&mut it) { crate::wengine::notify(crate::i18n::tr("Couldn't save the widget"), &e); return; }
+        let name = it["opts"]["name"].as_str().unwrap_or("").to_string();
+        self.items[i] = it;
+        self.touch(i);
+        if !bare { return; }
+        self.choose(None);
+        self.opt_scroll = 0.0;
+        if let Some(k) = self.options(i).iter().position(|o| o.key == "name") { crate::typed::select_all(&name); self.field = Some(Field { k, kind: FieldKind::Text, buf: name.clone() }); }
+        if let Some(b) = &mut self.build { b.named = Some(name); }
+    }
+    /// is the widget on the bench saved as it is now?
+    pub fn own_saved(&self) -> bool { self.build.as_ref().and_then(|b| self.items.get(b.i)).is_some_and(crate::ownlib::saved) }
+
     /// what the bench does with a press; false: not its own
     pub(super) fn build_press(&mut self, hit: Option<Hit>, zone: Option<Zone>, screen: &str, x: f32, y: f32, double: bool) -> bool {
         match hit {
             Some(Hit::Go(k)) => { if let Some(i) = self.selected { if self.options(i).get(k).is_some_and(|o| o.key == "flat") { self.flatten(i); } else { self.build_open(i); } } return true; }
-            Some(Hit::Build(i)) => { self.build_open(i); return true; }
+            Some(Hit::Import) => { if self.field.is_some() { self.field_accept(); } self.ask = Some(crate::ownlib::Ask::In); return true; }
+            Some(Hit::Export(_) | Hit::Give) => {
+                if self.field.is_some() { self.field_accept(); }
+                let i = if let Some(Hit::Export(i)) = hit { i } else { self.build.as_ref().map_or(usize::MAX, |b| b.i) };
+                self.ask = self.items.get(i).filter(|it| !wcustom::pieces(&it["opts"], it["face"].as_str().unwrap_or("")).is_empty()).cloned().map(crate::ownlib::Ask::Out);
+                return true;
+            }
             _ => {}
         }
         if self.build.is_none() { return false; }
@@ -196,6 +228,7 @@ impl Edit {
             Some(Hit::Redo) => self.undo(false),
             Some(Hit::Start) => if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Start, at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); },
             Some(Hit::BuildDone) => self.build_close(),
+            Some(Hit::Save) => self.own_save(),
             Some(Hit::Bench | Hit::Scrim) | None => self.choose(None),
             Some(Hit::Pieces) => {}
             _ => return false,

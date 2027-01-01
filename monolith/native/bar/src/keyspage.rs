@@ -36,6 +36,21 @@ pub(crate) fn list() -> Option<Value> {
 
 /// one was just changed here: the next list is waited for (else the row shows the old keys a moment)
 pub fn touched() { MADE.fetch_add(1, Ordering::SeqCst); TOUCHED.store(true, Ordering::SeqCst); }
+/// what's still to be changed, in order; the first is being changed now
+pub fn line() -> std::sync::MutexGuard<'static, std::collections::VecDeque<(String, Value)>> {
+    static LINE: Mutex<std::collections::VecDeque<(String, Value)>> = Mutex::new(std::collections::VecDeque::new());
+    lock(&LINE)
+}
+/// keys.py told to change something (on a thread), and the list read again after it: it's there for
+/// the row when the answer is
+pub fn run(args: &[String]) -> std::io::Result<std::process::Output> {
+    let d = crate::makepal::shell_dir().ok_or_else(|| std::io::Error::other("no shell"))?;
+    let ran = std::process::Command::new("python3").arg(d.join("scripts/keys.py")).args(args).stdin(std::process::Stdio::null()).output();
+    MADE.fetch_add(1, Ordering::SeqCst);
+    ask();
+    TOUCHED.store(false, Ordering::SeqCst);
+    ran
+}
 static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static TOUCHED: AtomicBool = AtomicBool::new(true);
 /// one reading at a time; and whether another was wanted meanwhile
@@ -157,18 +172,23 @@ pub(crate) fn fits(q: &str, title: &str, sec: &str, keys: &[(String, String)]) -
     q.replace('+', " ").split_whitespace().all(|w| hay.contains(w))
 }
 
+/// a shortcut's name in your language (a profile's own name stays as it is)
+fn called(title: &str) -> String {
+    match title.strip_prefix("Profile: ") { Some(p) => crate::i18n::trf("Profile: {}", &[&p]), None => crate::i18n::tr(title).to_string() }
+}
+
 /// what the two menus under Add a shortcut have: Monolith's own (its menus, the apps it opens,
 /// screenshots, sound, zoom, power), or (`win`) what's done with windows, workspaces and screens
 fn menu(groups: &[Value], win: bool) -> Vec<(String, String)> {
     const OWN: [&str; 6] = ["Apps", "Monolith", "Screenshots", "Media, volume and brightness", "Zoom", "Session"];
     // (the ones looked for most first; the rest as the list has them)
     const FIRST: [&str; 6] = ["Close the window", "Minimise the window", "Fullscreen", "Maximise", "Maximise (floating windows too)", "Float or tile the window"];
-    let mut l: Vec<&Value> = groups.iter().filter(|g| g["raw"].as_str().is_some_and(|r| !r.is_empty()) && OWN.contains(&g["section"].as_str().unwrap_or("")) != win).collect();
+    let mut l: Vec<&Value> = groups.iter().filter(|g| g["raw"].as_str().is_some_and(|r| !r.is_empty()) && OWN.contains(&g["menu"].as_str().or(g["section"].as_str()).unwrap_or("")) != win).collect();
     if win { l.sort_by_key(|g| FIRST.iter().position(|f| g["title"].as_str() == Some(f)).unwrap_or(FIRST.len())); }
     l.into_iter().filter_map(|g| {
-        let title = crate::i18n::tr(g["title"].as_str()?);
+        let title = called(g["title"].as_str()?);
         let keys = has(g);
-        Some((g["act"].as_str()?.to_string(), if keys.is_empty() { title.to_string() } else { format!("{title}  ·  {keys}") }))
+        Some((g["act"].as_str()?.to_string(), if keys.is_empty() { title } else { format!("{title}  ·  {keys}") }))
     }).collect()
 }
 /// a shortcut's keys now, in words
@@ -219,8 +239,8 @@ pub fn rows() -> Vec<&'static Row> {
         let all = ALL_APPS.load(Ordering::Relaxed);
         out.push(row("bind-cmd", "add", "Add a shortcut", "Pick what it does, then press its keys, or a button at your mouse's side", Ctl::FieldBtn { placeholder: "An app, an action or a command", label: if all { "Fewer" } else { "All apps" }, icon: "apps" }));
         out.push(row("", "", "", "", Ctl::Custom("bind:apps")));
-        out.push(row("bind-mono", "dashboard", "Or one of Monolith's", "Its menus, screenshots, sound, zoom, power…", Ctl::Choice(menu_opts(&r.groups, false))));
-        out.push(row("bind-win", "select_window", "Or a window action", "Close, fullscreen, float, workspaces, screens…", Ctl::Choice(menu_opts(&r.groups, true))));
+        out.push(row("bind-mono", "dashboard", "Monolith actions", "Its menus, switches, screenshots, sound, power…", Ctl::Choice(menu_opts(&r.groups, false))));
+        out.push(row("bind-win", "select_window", "Window actions", "Close, fullscreen, float, workspaces, screens…", Ctl::Choice(menu_opts(&r.groups, true))));
         let new = lock(&NEW).clone();
         if !new.0.is_empty() {
             let keys = new.0.strip_prefix(ACT).and_then(|a| r.groups.iter().find(|g| g["act"].as_str() == Some(a))).map(has).unwrap_or_default();
@@ -240,7 +260,7 @@ pub fn rows() -> Vec<&'static Row> {
         if sec != last && (want.is_empty() || want == "-") { out.push(row("", "", sec, "", Ctl::Head)); last = sec; }
         // (set somewhere else: where, in place of its words)
         let fixed = g["keys"].as_array().and_then(|k| k.iter().find_map(|k| k["fixed"].as_str().filter(|f| !f.is_empty()))).unwrap_or("");
-        out.push(row(&format!("bind@{act}"), known.map_or("keyboard", |s| s.2), title, fixed, Ctl::Keys));
+        out.push(row(&format!("bind@{act}"), known.map_or("keyboard", |s| s.2), if title.starts_with("Profile: ") { intern(&called(title)) } else { title }, fixed, Ctl::Keys));
     }
     // (switching the keyboard's language: a keyboard option, not a shortcut, set here too)
     let lang = "switch change keyboard keyboards language languages lang layout layouts input xkb toggle greek english";

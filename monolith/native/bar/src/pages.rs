@@ -106,6 +106,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             if said.is_empty() { place } else { format!("{place}   ·   {said}") }
         }
         ("Terminal", "No blur here") => (if crate::umbriel::bedrock() { "Bedrock can blur behind it once you've logged out and in again" } else if crate::hypr::here() { "Hyprland blurs behind see-through windows by itself" } else { "This desktop can't blur what's behind a window" }).into(),
+        ("Fastfetch", "Deleted presets") => crate::i18n::trf("Monolith's own that you deleted: {}", &[&ff(|f| f.gone.join(", "))]),
         ("Fastfetch", "Pokes") => match pokes_tool() {
             None => "The Pokes preset: a Pokémon beside your system info. Looking for a sprite tool…".into(),
             Some(t) if t.is_empty() => "The Pokes preset: a Pokémon beside your system info. It needs a sprite tool (pokemon-colorscripts, krabby or pokeget): till then it shows your distro's logo".into(),
@@ -233,6 +234,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             "monolith" => "This design always fills the screen: only its corner buttons change size".into(),
             "everyone" | "panels" | "plan" => "This design fills the screen: it can get smaller, not bigger".into(),
             "whereto" => crate::i18n::trf("This design has room up to {} %", &[&110]),
+            "slab" => crate::i18n::trf("This design has room up to {} %", &[&115]),
             "ticket" => crate::i18n::trf("This design has room up to {} %", &[&120]),
             _ => "Everything on the login screen, bigger or smaller".into(),
         },
@@ -249,6 +251,10 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             _ => "Counting now: lock, dim, turn the screens off and sleep after the times below (playing media and Stay awake hold it off)".into(),
         } } else { "Off: nothing happens when you're away (no lock, the screens stay on, no sleep)".into() },
         ("LockScreen", "Each screen its own lock screen") => if on(v, "lock.perScreen", false) { "Every screen has its own widgets and its own place for the password box (e.g. the clock on one, the password and news on the other)".into() } else { "Off: every screen shows the same lock screen".into() },
+        ("LockScreen", "Locking animation") if word(v, "lock.design", "free") == "slab" => "The Slab has its own way in: your desktop breaks up and builds it. Instant skips it".into(),
+        ("LockScreen", "Locking animation") if word(v, "lock.design", "free") == "dunes" => "Dunes has its own way in: your desktop turns to sand and blows away. Instant skips it".into(),
+        ("LockScreen", "Unlocking animation") if word(v, "lock.design", "free") == "dunes" => "Dunes has its own way out: it all blows away onto your desktop. Instant skips it".into(),
+        ("LockScreen", "Unlocking animation") if word(v, "lock.design", "free") == "slab" => "The Slab has its own way out: it splits open onto your desktop. Instant skips it".into(),
         ("LockScreen", "Password box on") => { let s = word(v, "lock.passwordScreen", ""); if s.is_empty() { "Every screen".into() } else { crate::i18n::trf("Only {}. You can type on any screen: the others show the dots and point you to it", &[&(s)]) } }
         ("Idle", "Run a command when you're away") => if on(v, "idle.enabled", false) { "After the time you set; the second command runs when you're back (optional)".into() } else { "These run only while When you're away is on".into() },
         ("Night", "Schedule") => match word(v, "nightlight.schedule", "always").as_str() {
@@ -462,7 +468,9 @@ pub fn upcoming_found(newer: bool) {
 /// install follows (install/source.env, as updates.sh reads it)
 fn fetch_upcoming() -> Option<String> {
     let dir = crate::helper::shell_dir()?;
-    let git = std::process::Command::new("git").arg("-C").arg(&dir).args(["rev-parse", "--show-prefix"]).output().ok().filter(|o| o.status.success());
+    let git = std::process::Command::new("git").arg("-C").arg(&dir).args(["rev-parse", "--show-prefix"]).output().ok().filter(|o| o.status.success())
+        // (Monolith's own checkout, not a home folder kept in git: updates.sh)
+        .filter(|_| std::process::Command::new("git").arg("-C").arg(&dir).args(["ls-files", "--error-unmatch", "scripts/updates.sh"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()));
     if let Some(g) = git {
         // (the shell folder's place in the checkout: the changelog is beside it, native/bar)
         let prefix = String::from_utf8_lossy(&g.stdout).trim().trim_end_matches('/').to_string();
@@ -1053,6 +1061,7 @@ pub fn colour_slot(key: &str) -> Option<(&'static str, bool, bool)> {
         "border:inactive:solid" => Some(("border:inactive:a", false, true)),
         "border:active:angle" => Some(("border:active:b", true, true)),
         "border:inactive:angle" => Some(("border:inactive:b", true, true)),
+        "dock.badgeColour" => Some(("colour:dock.badgeColour", false, false)),
         "dock.iconTint" => Some(("colour:dock.iconTint", false, false)),
         "icons.colour" => Some(("colour:icons.colour", false, false)),
         "dock.colour" => Some(("colour:dock.colour", false, false)),
@@ -1162,7 +1171,11 @@ pub struct Ff { asked: bool, pub loaded: bool, pub list: Vec<FfPreset>, pub pict
     /// the preset whose ASCII list is open (its card shows the kept arts)
     pub arting: Option<String>,
     /// the ASCII arts kept: every file picked, until it's deleted
-    pub arts: std::sync::Arc<Vec<FfArt>> }
+    pub arts: std::sync::Arc<Vec<FfArt>>,
+    /// Monolith's own presets that were deleted: they can be brought back
+    pub gone: Vec<String> }
+/// one of Monolith's own presets was deleted: its row to bring it back shows
+pub fn ff_gone(_: &Value) -> bool { ff(|f| !f.gone.is_empty()) }
 /// an ASCII art kept in the list: its title, its first lines, the presets showing it
 #[derive(Clone, Default)]
 pub struct FfArt { pub title: String, pub lines: Vec<String>, pub uses: Vec<String> }
@@ -1228,8 +1241,10 @@ pub fn ff_load() {
             .filter_map(|a| Some(FfArt { title: a["title"].as_str()?.to_string(),
                 lines: a["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect(),
                 uses: a["uses"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect() })).collect();
+        let gone: Vec<String> = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("missing").stderr(std::process::Stdio::null()).output().ok()
+            .and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
         if FF_ASK.load(std::sync::atomic::Ordering::SeqCst) != n { return; }
-        ff(|f| { f.list = list; f.loaded = true; f.pictures = pics; f.arts = std::sync::Arc::new(arts); });
+        ff(|f| { f.gone = gone; f.list = list; f.loaded = true; f.pictures = pics; f.arts = std::sync::Arc::new(arts); });
         redraw_listed();
     });
 }
@@ -2538,7 +2553,7 @@ pub fn anim_rows() -> Vec<&'static crate::prefs::Row> {
 }
 /// a row that only shows for how things are in niri's config (a spring's numbers, a timed one's)
 pub fn keep(key: &str, niri: &serde_json::Map<String, Value>) -> bool {
-    let Some((name, part)) = anim_key(key) else { return true };
+    let Some((name, part)) = anim_key(key) else { return crate::winmove::keep(key) };
     let a = anim_of(name, niri);
     match part { "mode" => true, "stiffness" | "damping" => anim_springy(name, &a), _ => a.mode != "off" && !anim_springy(name, &a) }
 }
@@ -2569,6 +2584,7 @@ pub fn place(key: &str, niri: &serde_json::Map<String, Value>, pw: f32) -> Optio
         let (top, w, x) = match what { "place" => (g.place, 210.0, pw - 14.0 - 36.0 - 8.0 - 210.0), "show" => (g.show, 250.0, pw - 14.0 - 250.0), "scale" => (g.size, 250.0, pw - 14.0 - 250.0), "offEdge" => (g.edge, 250.0, pw - 14.0 - 250.0), "offSide" => (g.side, 250.0, pw - 14.0 - 250.0), "clear" => (g.clear, 52.0, pw - 14.0 - 52.0), _ => return None };
         return Some(Place { head: false, x, w, h: 40.0, top: 0.0, advance: 0.0, card: 0.0, label: "", dim: false, dy: top - g.h - 8.0 });
     }
+    if key.starts_with("animations.moves.") { return crate::winmove::place(key, pw); }
     let (name, part) = anim_key(key)?;
     let a = anim_of(name, niri);
     let sub = a.mode != "off";
@@ -4061,61 +4077,31 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             if let Some(pm) = pm { let sub = tones(p).4; for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, x * s, (y + 9.0 + i as f32 * 18.0) * s, 13.0 * s, sub, 0); } }
             return Some(lines.len() as f32 * 18.0);
         }
-        // a menu opening and closing at your speeds, while the pointer's on it
-        "menu:stage" => {
-            use std::cell::Cell;
-            thread_local! { static SINCE: Cell<Option<std::time::Instant>> = const { Cell::new(None) }; }
-            if !on(&st.v, "theme.animations", true) || crate::settings::is_still(&st.v) { return Some(0.0); }
-            let hit = Hit::Set("noop", "menustage");
-            let hov = st.hover.as_ref() == Some(&hit);
-            let (tin, tout) = crate::draw::menu_timing();
-            let (mut pk, mut opening) = (0.0f32, true);
-            if hov {
-                let t0 = SINCE.with(|c| { if c.get().is_none() { c.set(Some(std::time::Instant::now())); } c.get().unwrap() });
-                let t = t0.elapsed().as_secs_f32() * 1000.0 % (tin + 700.0 + tout + 500.0);
-                if t < tin { pk = crate::draw::curve(crate::draw::ENTER, t / tin.max(1.0)); }
-                else if t < tin + 700.0 { pk = 1.0; }
-                else if t < tin + 700.0 + tout { pk = 1.0 - crate::draw::curve(crate::draw::EXIT, (t - tin - 700.0) / tout.max(1.0)); opening = false; }
-                else { pk = 0.0; opening = false; }
-                st.motion.moving = true;
-            } else { SINCE.with(|c| c.set(None)); }
-            if let Some(pm) = pm {
-                let (_, high, highest, text, sub, accent) = tones(p);
-                let bottom = bar_edge(&st.v) == "bottom";
-                crate::prefs::boxed(pm, x, y, w, 170.0, 20.0, stage_fill(p, &st.v), 1.0, fade(text, 0.06), s);
-                let by = if bottom { y + 170.0 - 12.0 - 10.0 } else { y + 10.0 };
-                Painter::pill(pm, (x + (w - 150.0) / 2.0) * s, by * s, 150.0 * s, 12.0 * s, 6.0 * s, highest);
-                let op = (pk * 1.6).min(1.0);
-                if op > 0.004 {
-                    let sc = 0.9 + 0.1 * pk;
-                    let (cw, ch) = (230.0 * sc, 108.0 * sc);
-                    let cx = x + (w - cw) / 2.0;
-                    let cy = if bottom { by - 8.0 - ch } else { by + 12.0 + 8.0 };
-                    let (ow, oc) = crate::draw::outline(text, accent);
-                    crate::prefs::boxed(pm, cx, cy, cw, ch, 14.0 * sc, fade(high, op), ow, fade(oc, op), s);
-                    let (ix, iw) = (cx + 14.0 * sc, cw - 28.0 * sc);
-                    Painter::pill(pm, ix * s, (cy + 14.0 * sc) * s, iw * 0.5 * s, 9.0 * sc * s, 4.0 * s, fade(accent, op));
-                    for (i, k) in [0.9f32, 0.7, 0.8, 0.55].iter().enumerate() { Painter::pill(pm, ix * s, (cy + (14.0 + 9.0 + 9.0 + i as f32 * 16.0) * sc) * s, iw * k * s, 7.0 * sc * s, 3.0 * s, fade(highest, op)); }
-                }
-                let label = format!("{}: {} ms", if opening { "Opening" } else { "Closing" }, (if opening { tin } else { tout }).round() as i64);
-                let lw = p.width(&label, 11.0 * s) / s;
-                p.text_k(pm, &label, (x + w - 14.0 - lw) * s, (if bottom { y + 12.0 + 7.0 } else { y + 170.0 - 12.0 - 7.0 }) * s, 11.0 * s, sub, 0);
-            }
-            hits.push((x, y, w, 170.0, hit));
-            return Some(170.0);
+        // a menu coming and going as you've set it, and turning into another (menustage.rs)
+        "menu:stage" => return Some(crate::menustage::stage(p, pm, x, y, w, s, st, hits)),
+        "moves:intro" => {
+            let t = if !crate::winmove::here() { crate::i18n::tr("These are Bedrock's and Hyprland's. What this desktop has is under Speeds & windows") } else if crate::settings::is_still(&st.v) { crate::i18n::tr("Animations is off (Speeds & windows), so nothing here moves. Your choices are kept for when it's on") } else { crate::i18n::tr("How windows and panels come, go and move: a style, a curve and a length for each. Change one and the preview plays it; point at the preview to see them all. \u{201c}Its own\u{201d} leaves it to the desktop") };
+            return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
         }
+        "moves:stage" => return Some(if crate::winmove::here() { crate::winmove::stage(p, pm, x, y, w, s, st, hits) } else { 0.0 }),
         // two workspaces switching the way you've set it, while the pointer's on it
         "ws:stage" => {
             use std::cell::Cell;
             thread_local! { static SW: Cell<Swing> = const { Cell::new(Swing { p: 0.0, v: 0.0, target: 0.0, last: None, turned: None }) }; }
             let hit = Hit::Set("noop", "wsstage");
             // (No animations: the first workspace, still)
-            let hov = st.hover.as_ref() == Some(&hit) && !crate::settings::is_still(&st.v);
-            let style = word(&st.v, "animations.workspaceSwitch.style", "slidevert");
+            let over = st.hover.as_ref() == Some(&hit);
+            // (a style while it's pointed at in the list)
+            let look = crate::menustage::pointed(st, "animations.workspaceSwitch.style").and_then(|k| ws_styles(&st.v).get(k).map(|x| x.0.to_string()));
+            let style = look.clone().unwrap_or_else(|| word(&st.v, "animations.workspaceSwitch.style", "slidevert"));
             let (speed, feel) = (word(&st.v, "animations.workspaceSwitch.speed", "normal"), word(&st.v, "animations.workspaceSwitch.feel", "smooth"));
+            // (what you change is played by itself: there and back)
+            thread_local! { static AUTO: std::cell::RefCell<(String, u8)> = const { std::cell::RefCell::new((String::new(), 0)) }; }
+            let left = AUTO.with(|c| { let mut c = c.borrow_mut(); let key = format!("{style} {speed} {feel}"); if c.0 != key { c.1 = if c.0.is_empty() { 0 } else { 2 }; c.0 = key; } c.1 });
+            let hov = (over || look.is_some() || left > 0) && !crate::settings::is_still(&st.v);
             let mut sw = SW.with(|c| c.get());
             let now = std::time::Instant::now();
-            if hov && sw.turned.is_none_or(|t| t.elapsed().as_millis() >= 1500) { sw.target = 1.0 - sw.target; sw.turned = Some(now); sw.last = Some(now); if style == "off" { sw.p = sw.target; sw.v = 0.0; } }
+            if hov && sw.turned.is_none_or(|t| t.elapsed().as_millis() >= 1500) { sw.target = 1.0 - sw.target; sw.turned = Some(now); AUTO.with(|c| { let mut c = c.borrow_mut(); c.1 = c.1.saturating_sub(1); }); sw.last = Some(now); if style == "off" { sw.p = sw.target; sw.v = 0.0; } }
             if !hov { sw.turned = None; }
             let busy = style != "off" && ((sw.p - sw.target).abs() > 0.0005 || sw.v.abs() > 0.0005);
             if busy {
@@ -4128,10 +4114,10 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             SW.with(|c| c.set(sw));
             if hov || busy { st.motion.moving = true; }
             if let Some(pm) = pm {
-                let (_, _, _, text, sub, accent) = tones(p);
+                let (text, sub) = (crate::dusk::ink(), crate::dusk::ink());
                 let (sw_, sh_) = ((w * s).round() as u32, (150.0 * s).round() as u32);
                 if let Some(mut tmp) = tiny_skia::Pixmap::new(sw_.max(1), sh_.max(1)) {
-                    tmp.fill(stage_fill(p, &st.v));
+                    tmp.fill(crate::draw::c(0x06, 0x0a, 0x24, 255));
                     let mut t = tmp.as_mut();
                     let vert = matches!(style.as_str(), "slidevert" | "slidefadevert" | "fx") || crate::wsfx::EFFECTS.iter().any(|e| e.0 == style);
                     // (an effect that's the switch itself: the workspaces fade under it, no slide)
@@ -4140,14 +4126,18 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     let slides = !own && style != "fade" && style != "off";
                     let jumps = style == "off";
                     let dist = (if vert { 150.0 } else { w }) * if fades { 0.2 } else { 1.0 };
-                    for (num, off, fd, tint, seen) in [("1", -sw.p * dist, 1.0 - sw.p, accent, !(jumps && sw.p > 0.5)), ("2", (1.0 - sw.p) * dist, sw.p, text, !(jumps && sw.p < 0.5))] {
+                    for (num, off, fd, tint, seen) in [("1", -sw.p * dist, 1.0 - sw.p, crate::dusk::rose(), !(jumps && sw.p > 0.5)), ("2", (1.0 - sw.p) * dist, sw.p, crate::dusk::violet(), !(jumps && sw.p < 0.5))] {
                         if !seen { continue; }
                         let (ox, oy) = (if vert || !slides { 0.0 } else { off }, if vert && slides { off } else { 0.0 });
                         let a = if fades { fd.clamp(0.0, 1.0) } else { 1.0 };
                         if a < 0.004 { continue; }
-                        crate::prefs::boxed(&mut t, ox + 14.0, oy + 14.0, w * 0.55 - 20.0, 150.0 - 28.0, 6.0, fade(tint, 0.22 * a), 1.0, fade(tint, 0.5 * a), s);
-                        for (i, c) in [(0xffu8, 0x61u8, 0x59u8), (0xff, 0xbd, 0x2e), (0x28, 0xc9, 0x41)].iter().enumerate() { Painter::pill(&mut t, (ox + 14.0 + 8.0 + i as f32 * 8.0) * s, (oy + 14.0 + 7.0) * s, 5.0 * s, 5.0 * s, 2.5 * s, fade(crate::draw::c(c.0, c.1, c.2, 255), 0.8 * a)); }
-                        crate::prefs::boxed(&mut t, ox + w * 0.55 + 2.0, oy + 14.0, w * 0.45 - 16.0, 150.0 - 28.0, 6.0, fade(tint, 0.12 * a), 1.0, fade(tint, 0.3 * a), s);
+                        // (each workspace its own hour: the sunset, and the night after it)
+                        let sky = crate::dusk::scene(sw_, sh_, if num == "1" { crate::dusk::Hour::Dusk } else { crate::dusk::Hour::Night });
+                        t.draw_pixmap((ox * s).round() as i32, (oy * s).round() as i32, sky.as_ref().as_ref(), &tiny_skia::PixmapPaint { opacity: a, ..Default::default() }, tiny_skia::Transform::identity(), None);
+                        let body = crate::dusk::body();
+                        crate::prefs::boxed(&mut t, ox + 14.0, oy + 14.0, w * 0.55 - 20.0, 150.0 - 28.0, 8.0, fade(body, a), 1.0, fade(tint, 0.65 * a), s);
+                        for (i, c) in [(0xffu8, 0x8fu8, 0xb8u8), (0x9a, 0x6b, 0xff), (0x9f, 0xf0, 0xe6)].iter().enumerate() { Painter::pill(&mut t, (ox + 14.0 + 8.0 + i as f32 * 8.0) * s, (oy + 14.0 + 7.0) * s, 5.0 * s, 5.0 * s, 2.5 * s, fade(crate::draw::c(c.0, c.1, c.2, 255), 0.8 * a)); }
+                        crate::prefs::boxed(&mut t, ox + w * 0.55 + 2.0, oy + 14.0, w * 0.45 - 16.0, 150.0 - 28.0, 8.0, fade(body, 0.85 * a), 1.0, fade(crate::dusk::edge(), a), s);
                         let nw = p.width_k(num, 54.0 * s, 5) / s;
                         p.text_k(&mut t, num, (ox + (w - nw) / 2.0) * s, (oy + 75.0) * s, 54.0 * s, fade(text, 0.85 * a), 5);
                     }

@@ -52,6 +52,7 @@ SIMPLE = {
     "move-window-to-monitor-left": "move-to-screen left", "move-window-to-monitor-right": "move-to-screen right",
     "move-window-to-monitor-up": "move-to-screen up", "move-window-to-monitor-down": "move-to-screen down",
     "move-column-to-monitor-next": "move-to-screen next", "move-window-to-monitor-next": "move-to-screen next",
+    "move-column-to-monitor-previous": "move-to-screen prev", "move-window-to-monitor-previous": "move-to-screen prev",
 }
 
 # Bedrock's own keys (config.rs default_binds) that Monolith's keymap has too: one taken away in

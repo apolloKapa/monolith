@@ -64,6 +64,8 @@ xwayland = []
 debug = []
 # (a test build's allocation tracker: src/memprof.rs)
 memprof = []
+# (a test build's CPU sampler: src/cpuprof.rs)
+cpuprof = []
 # (a test build that can pretend the graphics card failed: src/lostcard.rs)
 cardtest = []
 renderer_sync = []

@@ -307,7 +307,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, t: &
     // the answer
     let v = crate::quicktools::amount(&t.amount);
     let r = convert(t.kind, t.from, t.to, v);
-    let rt = if r.is_finite() { format!("{} {}", ((r * 10000.0).round() / 10000.0), units.get(t.to).map_or("", |u| u.0)) } else { "Not a number".to_string() };
+    let rt = if r.is_finite() { format!("{} {}", crate::quicktools::nice(r), units.get(t.to).map_or("", |u| u.0)) } else { "Not a number".to_string() };
     p.text_k(pm, &rt, (vx + 16.0) * s, (uy + 14.0) * s, 20.0 * s, accent, 5);
     hits
 }

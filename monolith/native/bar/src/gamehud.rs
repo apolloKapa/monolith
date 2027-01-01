@@ -621,7 +621,11 @@ fn cat_now(p: &Painter, d: &Pad, c: &mut Counts, now: Instant) -> Option<CatNow>
         // (on the key's upper edge: what's written on it can still be read. A wide one is hit where
         // it's nearest to the paw)
         let side = (b[0] + b[2] / 2.0 > foot[0] + 0.5) as usize;
-        let to = |i: usize| [home[i][0].clamp(b[0] + b[2].min(KEY) / 2.0, b[0] + b[2] - b[2].min(KEY) / 2.0), b[1] + 1.0];
+        // (one key wide: both ends are the same place, and rounding put the second before the first. The
+        // shell went down at the first press)
+        let lo = b[0] + b[2].min(KEY) / 2.0;
+        let hi = (b[0] + b[2] - b[2].min(KEY) / 2.0).max(lo);
+        let to = |i: usize| [home[i][0].clamp(lo, hi), b[1] + 1.0];
         c.cat.press(code, Some(side), to, home, at);
     }
     let paws = c.cat.paws(home, now);
@@ -854,6 +858,24 @@ mod tests {
         c.key(17, true, t); c.key(17, false, t + Duration::from_millis(50));
         let at = |ms| t + Duration::from_millis(ms);
         assert!(c.moving(Some(Duration::from_millis(400)), at(440)) && !c.moving(Some(Duration::from_millis(400)), at(460)));
+    }
+
+    /// one key and no numbers, or two nearly on top of each other: pressed, the cat taps it
+    #[test]
+    fn the_cat_taps_the_only_key() {
+        let p = Painter::new();
+        let t = Instant::now();
+        for (xs, numbers) in [(vec![0.0], vec![]), (vec![0.0], vec!["kps".to_string()]), (vec![0.0, 0.25], vec![]), (vec![0.0, 0.5], vec![]), (vec![0.0, 0.0], vec![])] {
+            let mut d = Pad::of(&serde_json::json!({ "gaming": { "pad": { "cat": true, "catKind": "own" } } }));
+            d.real = None;
+            if d.cat.is_none() { d.cat = Some("black".into()); }
+            let one = d.keys[0].clone();
+            d.keys = xs.iter().enumerate().map(|(i, x)| super::Key { code: 30 + i as u32, x: *x, y: 0.0, ..one.clone() }).collect();
+            d.numbers = numbers;
+            let mut c = Counts::default();
+            c.key(30, true, t);
+            assert!(cat_now(&p, &d, &mut c, t + Duration::from_millis(80)).is_some());
+        }
     }
 
     /// the cat taps the key that's pressed with the paw on its side, on any set of keys, and stays in

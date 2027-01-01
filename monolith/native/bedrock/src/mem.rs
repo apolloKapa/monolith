@@ -228,6 +228,7 @@ pub fn report() -> serde_json::Value {
     // (the pictures kept for glass and see-through windows, behind.rs: the graphics card's memory)
     let glass = crate::behind::kept();
     v["glass_kb"] = glass.iter().map(|(_, _, s)| s.w as u64 * s.h as u64 * 4 / 1024).sum::<u64>().into();
+    v["frost_kb"] = crate::behind::frosts_kb().into();
     v["glass"] = glass.iter().map(|(n, l, s)| format!("{n} {l:?} {}x{}", s.w, s.h)).collect::<Vec<_>>().into();
     v["glass_draws"] = crate::behind::draws().into();
     // (whose graphics driver: NVIDIA's counts its own memory as this program's)

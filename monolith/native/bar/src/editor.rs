@@ -121,7 +121,11 @@ impl Editor {
     /// the text being typed is kept (or dropped when it's empty)
     pub fn end_text(&mut self) {
         let Some(i) = self.editing.take() else { return };
-        if self.shapes.get(i).is_some_and(|s| s.text.trim().is_empty()) { self.shapes.remove(i); }
+        if self.shapes.get(i).is_some_and(|s| s.text.trim().is_empty()) {
+            self.shapes.remove(i);
+            // (nothing was written: nothing for Undo to take back either, or it did nothing the first time)
+            if self.past.last().is_some_and(|(s, c)| *s == self.shapes && *c == self.crop) { self.past.pop(); }
+        }
     }
 
     /// a point of the window in the picture's pixels (kept inside it)
@@ -130,9 +134,10 @@ impl Editor {
         (((x - vx) / k).clamp(0.0, self.img.width() as f32), ((y - vy) / k).clamp(0.0, self.img.height() as f32))
     }
 
-    /// `on_text`: the press was in the text being typed, its caret put there
-    pub fn press(&mut self, hit: Hit, x: f32, y: f32, on_text: bool) -> Act {
-        if on_text && self.editing.is_some() && hit == Hit::Stage { return Act::None; }
+    /// `on_text`: the text the press was in, its caret put there (another one's than the one being
+    /// typed, a press on it finishes that as anywhere else: it kept being typed, its caret gone)
+    pub fn press(&mut self, hit: Hit, x: f32, y: f32, on_text: Option<&str>) -> Act {
+        if hit == Hit::Stage && on_text.is_some_and(|t| self.editing.and_then(|i| self.shapes.get(i)).is_some_and(|s| s.text == t)) { return Act::None; }
         // (typing a text: a click anywhere else finishes it)
         if self.editing.is_some() { self.end_text(); if hit == Hit::Stage { return Act::None; } }
         match hit {
@@ -464,7 +469,7 @@ mod save_tests {
         let _ = std::fs::remove_file(&f);
         e
     }
-    fn arrow(e: &mut Editor) { e.press(Hit::Stage, 10.0, 10.0, false); e.drag(90.0, 60.0); e.release(); }
+    fn arrow(e: &mut Editor) { e.press(Hit::Stage, 10.0, 10.0, None); e.drag(90.0, 60.0); e.release(); }
 
     #[test]
     fn what_is_drawn_while_saving_is_not_lost() {
@@ -480,6 +485,28 @@ mod save_tests {
         e.saving();
         assert!(!e.saved(None), "not saved: stays");
         assert_ne!(open().id, e.id);
+    }
+
+    #[test]
+    fn a_text_ends_at_a_press_on_another_and_an_empty_one_leaves_nothing() {
+        use smithay_client_toolkit::seat::keyboard::Keysym;
+        let mut e = open();
+        e.tool = Tool::Text;
+        e.press(Hit::Stage, 10.0, 40.0, None);
+        e.key(Keysym::a, Some("a"), false, false);
+        e.press(Hit::Stage, 100.0, 80.0, None);
+        assert!(e.editing.is_none());
+        e.press(Hit::Stage, 100.0, 80.0, None);
+        e.key(Keysym::b, Some("b"), false, false);
+        e.press(Hit::Stage, 102.0, 80.0, Some("b"));
+        assert!(e.editing.is_some(), "its own letters: only the caret");
+        e.press(Hit::Stage, 12.0, 40.0, Some("a"));
+        assert!(e.editing.is_none(), "the other one's");
+        e.press(Hit::Stage, 150.0, 60.0, None);
+        e.key(Keysym::Escape, None, false, false);
+        assert_eq!(e.shapes.len(), 2);
+        e.undo();
+        assert_eq!(e.shapes.len(), 1, "Undo takes the last text back at once");
     }
 
     #[test]

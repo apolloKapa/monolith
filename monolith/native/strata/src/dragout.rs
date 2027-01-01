@@ -355,6 +355,11 @@ impl DragOut {
         let _ = self.conn.flush();
     }
 
+    /// let go over the window, its list still on the way
+    pub fn let_go(&self) -> bool {
+        self.sh.inc.lock().unwrap().dropped || self.sh.held.lock().unwrap().is_some()
+    }
+
     pub fn active(&self) -> bool {
         self.sh.active.load(Ordering::Relaxed)
     }

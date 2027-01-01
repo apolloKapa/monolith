@@ -375,6 +375,11 @@ impl TabletToolHandle {
             .motion(pos, focus, tablet, serial, time)
     }
 
+    /// (Bedrock) whether the app this surface belongs to listens to pens
+    pub fn speaks_to(&self, surface: &WlSurface) -> bool {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).instances.iter().any(|i| i.is_alive() && i.id().same_client_as(&surface.id()))
+    }
+
     /// Queue tool pressure update
     ///
     /// It will be sent alongside next motion event

@@ -177,8 +177,9 @@ pub fn convert(kind: usize, from: usize, to: usize, v: f64) -> f64 {
 pub fn nice(v: f64) -> String {
     if !v.is_finite() { return "—".into(); }
     if v != 0.0 && (v.abs() >= 1e15 || v.abs() < 1e-9) { return format!("{v:.6e}"); }
-    let r = (v * 1e10).round() / 1e10;
-    let mut t = format!("{r:.10}");
+    // (as many places as a number holds for sure: 1234567.89 came out as 1234567.8899999999)
+    let places = if v == 0.0 { 0 } else { (11 - v.abs().log10().floor() as i32).clamp(0, 10) as usize };
+    let mut t = format!("{v:.places$}");
     if t.contains('.') { while t.ends_with('0') { t.pop(); } if t.ends_with('.') { t.pop(); } }
     if t == "-0" { "0".into() } else { t }
 }
@@ -1129,6 +1130,11 @@ fn usage(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn numbers_without_noise() {
+        for (v, t) in [(1234567.89 + 0.0, "1234567.89"), (12345678.9, "12345678.9"), (19.99 * 100000.5, "1999009.995"), (0.1 + 0.2, "0.3"), (1e-6, "0.000001"), (-0.0, "0"), (1.0 / 3.0, "0.3333333333"), (123456789012.0, "123456789012"), (100.0, "100"), (9.9999999999999, "10")] { assert_eq!(super::nice(v), t); }
+    }
+
     #[test]
     fn a_notes_lines_keep_every_letter() {
         let mut fits = |t: &str| t.chars().count() <= 6;

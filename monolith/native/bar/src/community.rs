@@ -14,7 +14,7 @@ pub mod content;
 pub mod share;
 #[path = "community_apply.rs"]
 mod put;
-pub(crate) use put::{settle, stamp, tell, windows_back};
+pub(crate) use put::{make, settle, stamp, tell, unmade, windows_back};
 #[cfg(test)]
 pub(super) use put::go_back;
 pub(super) use put::switch;

@@ -1206,7 +1206,7 @@ fn tray_every(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w
             let dim = if *running { 1.0 } else { 0.55 };
             // its icon: the tray's own while it runs, else the app's, else a dot
             let (_, pic) = tray_app(id);
-            let pic = pic.or_else(|| crate::desk::icon_of(&crate::desk::App { id: id.clone(), icon: id.clone(), running: false, focused: false, asking: false }, (22.0 * s).round() as u32));
+            let pic = pic.or_else(|| crate::desk::icon_of(&crate::desk::App { id: id.clone(), icon: id.clone(), running: false, focused: false, asking: false, badge: 0 }, (22.0 * s).round() as u32));
             match &pic { Some(ic) => tray_pic(pm, Some(ic), x + 14.0, ry + (rh - 22.0) / 2.0, 22.0, s, dim), None => Painter::pill(pm, (x + 19.0) * s, (ry + rh / 2.0 - 6.0) * s, 12.0 * s, 12.0 * s, 6.0 * s, alpha(t.sub, 0.5)) }
             let room = (segs_x - (x + 48.0) - 12.0).max(40.0);
             let label = p.fit(name, 12.5 * s, 0, room * s);

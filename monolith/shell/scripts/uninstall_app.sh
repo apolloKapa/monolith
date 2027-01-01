@@ -83,8 +83,7 @@ elif command -v apk >/dev/null 2>&1; then
     [ -n "$pkg" ] && { echo "Package: $pkg (apk)"; ask "Uninstall it?" || done_wait 0; root apk del "$pkg"; done_wait $?; }
 elif command -v emerge >/dev/null 2>&1; then
     if command -v qfile >/dev/null 2>&1; then pkg=$(qfile -qC "$real" 2>/dev/null | head -n 1)
-    else pkg=$(grep -l " $real " /var/db/pkg/*/*/CONTENTS 2>/dev/null | head -n 1 | awk -F/ '{print $5"/"$6}'); fi
-    pkg=$(printf '%s' "$pkg" | sed 's/-[0-9].*$//')
+    else pkg=$(grep -l " $real " /var/db/pkg/*/*/CONTENTS 2>/dev/null | head -n 1 | awk -F/ '{print $5"/"$6}' | sed 's/-r[0-9][0-9]*$//; s/-[0-9][^-]*$//'); fi
     [ -n "$pkg" ] && {
         echo "Package: $pkg (Portage)"
         ask "Take it out of your world set and remove it?" || done_wait 0

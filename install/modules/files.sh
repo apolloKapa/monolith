@@ -52,6 +52,8 @@ yours_back() { [ ! -e "$1.before-monolith" ] || mv -f "$1.before-monolith" "$1";
 strata_put() {
     local src="$1" tmp
     mkdir -p "$BIN_DIR"
+    # (a program of your own called strata there: kept beside it; Monolith's has its menu entry)
+    grep -qsxF -e "# program: $STRATA_BIN" -e "Exec=$STRATA_BIN %U" -e "Exec=strata %U" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/strata.desktop" || yours_keep "$STRATA_BIN" || return 1
     tmp="$(mktemp "$BIN_DIR/.strata.XXXXXX")" || return 1
     cp "$src" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$STRATA_BIN" || { rm -f "$tmp"; return 1; }
 }

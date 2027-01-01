@@ -317,6 +317,33 @@ fn as_it_was(conn: &zbus::blocking::Connection, path: &str, all: &Settings, card
     Some((path.into(), all, on))
 }
 
+/// the saved profiles of a network that goes by a password, whole, to be put back when a new
+/// password doesn't work. Only ones whose password may be read: without it there's nothing to keep
+pub fn saved(ssid: &str) -> Vec<Settings> {
+    let Some(conn) = crate::bus::system() else { return Vec::new() };
+    let Some(p) = crate::bus::proxy(&conn, NM, "/org/freedesktop/NetworkManager/Settings".into(), "org.freedesktop.NetworkManager.Settings") else { return Vec::new() };
+    let all: Vec<zbus::zvariant::OwnedObjectPath> = p.call("ListConnections", &()).unwrap_or_default();
+    all.iter().filter_map(|path| {
+        let c = crate::bus::proxy(&conn, NM, path.to_string(), "org.freedesktop.NetworkManager.Settings.Connection")?;
+        let mut s: Settings = c.call("GetSettings", &()).ok()?;
+        let about = s.get("connection")?;
+        if words(about.get("type")).as_deref() != Some("802-11-wireless") || words(about.get("id")).as_deref() != Some(ssid) { return None; }
+        const SEC: &str = "802-11-wireless-security";
+        if s.contains_key(SEC) {
+            let mut secrets: Settings = c.call("GetSecrets", &SEC).ok()?;
+            let one = secrets.remove(SEC).filter(|s| !s.is_empty())?;
+            s.get_mut(SEC)?.extend(one);
+        }
+        Some(s)
+    }).collect()
+}
+pub fn put_back(l: Vec<Settings>) {
+    if l.is_empty() { return; }
+    let Some(conn) = crate::bus::system() else { return };
+    let Some(p) = crate::bus::proxy(&conn, NM, "/org/freedesktop/NetworkManager/Settings".into(), "org.freedesktop.NetworkManager.Settings") else { return };
+    for s in l { if let Err(e) = p.call_method("AddConnection", &(s,)) { eprintln!("monolith-bar: a saved Wi-Fi network wasn't put back: {e}"); } }
+}
+
 /// what's saved of that network's login read, for the form (on a thread)
 pub fn remember(ssid: &str, uuid: &str) {
     if uuid.is_empty() { return; }
@@ -633,6 +660,26 @@ mod tests {
         assert!(!l.ready("x")); l.user = "me".into(); assert!(l.ready("x") && !l.ready(""));
         l.trust = Trust::File; assert!(!l.ready("x"));
     }
+    /// a wrong password for a saved network leaves the saved one as it was (the same test VM's
+    /// "Home Net")
+    #[test]
+    #[ignore]
+    fn a_wrong_new_password_keeps_the_old_one() {
+        assert!(std::env::var("DBUS_SYSTEM_BUS_ADDRESS").is_ok_and(|a| a.contains("/campus/")), "not on the real network");
+        let psk = |s: &[Settings]| s.iter().map(|s| (words(s["connection"].get("uuid")), words(s["802-11-wireless-security"].get("psk")))).collect::<Vec<_>>();
+        assert_eq!(crate::netpage::connect("Home Net", "home-pass-1").0, 0);
+        let was = psk(&saved("Home Net"));
+        assert_eq!((was.len(), was[0].1.as_deref()), (1, Some("home-pass-1")));
+        let t = Instant::now();
+        let (code, said) = crate::netpage::connect("Home Net", "not-the-password");
+        println!("wrong: {code} {:.1} s {}", t.elapsed().as_secs_f32(), said.trim());
+        assert_ne!(code, 0);
+        assert_eq!(psk(&saved("Home Net")), was, "the saved one is as it was");
+        assert_eq!(crate::netpage::connect("Home Net", "").0, 0, "and works");
+        assert_eq!(crate::netpage::connect("Home Net", "home-pass-1").0, 0);
+        assert_eq!(psk(&saved("Home Net")).len(), 1);
+    }
+
     /// against a pretend campus in a test VM, its bus brought here (never this computer's own
     /// network): h-harness/campus. CAMPUS: the folder with its certificates
     #[test]

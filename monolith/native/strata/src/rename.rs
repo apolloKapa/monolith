@@ -413,6 +413,31 @@ pub fn apply_partly(paths: &[PathBuf], new: &[String]) -> (Vec<(PathBuf, PathBuf
     apply_names(paths, &on_disk(paths, new))
 }
 
+/// of a rename (as now, as it was), what can go back to its old name, and what was wrong with the rest
+pub fn can_go_back(pairs: &[(PathBuf, PathBuf)]) -> (Vec<PathBuf>, Vec<OsString>, Vec<String>) {
+    let said = |p: &Path, why: &str| trf("Couldn't rename “{}”: {}", &[&(p.file_name().unwrap_or_default().to_string_lossy()), &why]);
+    let mut failed = Vec::new();
+    let (mut now, mut was): (Vec<PathBuf>, Vec<OsString>) = pairs.iter().filter(|(n, _)| {
+        let there = std::fs::symlink_metadata(n).is_ok();
+        if !there {
+            failed.push(said(n, tr("it is gone")));
+        }
+        there
+    }).map(|(n, w)| (n.clone(), w.file_name().unwrap_or_default().to_owned())).unzip();
+    // (one left as it is keeps its name, which may be another's old one: looked at till all the rest can)
+    loop {
+        let bad = problems_os(&now, &was);
+        if bad.iter().all(|b| b.is_none()) {
+            return (now, was, failed);
+        }
+        failed.extend(bad.iter().zip(&now).filter_map(|(b, n)| Some(said(n, b.as_ref()?))));
+        let mut keep = bad.iter().map(|b| b.is_none());
+        now.retain(|_| keep.next() == Some(true));
+        let mut keep = bad.iter().map(|b| b.is_none());
+        was.retain(|_| keep.next() == Some(true));
+    }
+}
+
 /// …given the names themselves (Undo: whatever they were)
 pub fn apply_names(paths: &[PathBuf], new: &[OsString]) -> (Vec<(PathBuf, PathBuf)>, Option<String>) {
     if problems_os(paths, new).iter().any(|p| p.is_some()) {
@@ -474,6 +499,9 @@ pub fn apply_names(paths: &[PathBuf], new: &[OsString]) -> (Vec<(PathBuf, PathBu
         }
         passing.push((from.clone(), mid, to.clone()));
     }
+    // (those that go straight to their new name first: their old one is another's new one. "Photo 1, 2, 3"
+    // numbered from 2 stopped at the 3 that was still there)
+    passing.sort_by_key(|(from, mid, _)| mid != from);
     let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (k, (from, mid, to)) in passing.iter().enumerate() {
         #[cfg(test)]
@@ -504,12 +532,40 @@ mod tests {
         let p: Vec<PathBuf> = ["a", "b", "c", "d"].iter().map(|n| { let p = d.join(n); std::fs::write(&p, n).unwrap(); p }).collect();
         let to = |v: [&str; 4]| v.map(OsString::from).to_vec();
         let read = |n: &str| std::fs::read_to_string(d.join(n)).unwrap();
-        super::FAIL_AT.with(|f| f.set(Some(3)));
+        // (c and d go straight to theirs, first: d fails, and a and b, by a passing name by then, are given
+        // their own back)
+        super::FAIL_AT.with(|f| f.set(Some(1)));
         let (done, e) = super::apply_names(&p, &to(["b", "a", "x", "y"]));
         super::FAIL_AT.with(|f| f.set(None));
-        assert!(e.is_some() && done.len() == 3, "{done:?} {e:?}");
-        assert_eq!((read("a"), read("b"), read("x"), read("d")), ("b".into(), "a".into(), "c".into(), "d".into()));
+        assert!(e.is_some() && done.len() == 1, "{done:?} {e:?}");
+        assert_eq!((read("a"), read("b"), read("x"), read("d")), ("a".into(), "b".into(), "c".into(), "d".into()));
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 4, "nothing left hidden");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// numbers moved up by one, and back; what can't go back doesn't keep the rest from it
+    #[test]
+    fn numbers_one_up_and_back() {
+        let d = std::env::temp_dir().join(format!("strata-rup-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p: Vec<PathBuf> = (1..=4).map(|n| { let p = d.join(format!("P {n}")); std::fs::write(&p, n.to_string()).unwrap(); p }).collect();
+        let read = |n: &str| std::fs::read_to_string(d.join(n)).ok();
+        let up: Vec<OsString> = (2..=5).map(|n| format!("P {n}").into()).collect();
+        let (done, e) = super::apply_names(&p, &up);
+        assert_eq!((done.len(), e), (4, None));
+        assert_eq!((read("P 1"), read("P 2").as_deref(), read("P 5").as_deref()), (None, Some("1"), Some("4")));
+        // (one gone since, and something else has the first one's old name: that one keeps its new
+        // name, and so does the one whose old name that is)
+        std::fs::remove_file(d.join("P 5")).unwrap();
+        std::fs::write(d.join("P 1"), "other").unwrap();
+        let (now, was, failed) = super::can_go_back(&done);
+        assert_eq!((now.len(), failed.len()), (0, 4), "{failed:?}");
+        std::fs::remove_file(d.join("P 1")).unwrap();
+        let (now, was2, failed) = super::can_go_back(&done);
+        assert_eq!((now.len(), failed.len(), was.len()), (3, 1, 0), "{failed:?}");
+        let (back, e) = super::apply_names(&now, &was2);
+        assert_eq!((back.len(), e), (3, None));
+        assert_eq!((read("P 1").as_deref(), read("P 2").as_deref(), read("P 3").as_deref(), read("P 4")), (Some("1"), Some("2"), Some("3"), None));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

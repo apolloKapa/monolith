@@ -178,7 +178,12 @@ boot_begin() {   # images|menu. 2: no room for the copies
     sudo mkdir -p "$BOOT_KEEP" || return 1
     BOOT_WAS_THEME="$(boot_theme_now)"
     boot_undo_files "$1" | awk 'NF && !seen[$0]++' | boot_root sh -c '
-        u="$1"; t="$2"; umask 077; rm -rf "$u"; mkdir -p "$u" || exit 1
+        u="$1"; t="$2"; umask 077
+        # (left from a time that was cut short, or that could not put them back: they may be the only good
+        # ones, and what is there now is copied next. They were deleted here)
+        if [ -f "$u/list" ]; then k="$u-$(date +%Y%m%d-%H%M%S)"; mv "$u" "$k" || exit 1
+            echo "The last time this did not come to its end. The copies of your start-up files from before it are kept in $k until a new start-up image is made." >&2; fi
+        rm -rf "$u"; mkdir -p "$u" || exit 1
         cat > "$u/files"; mb=0
         while IFS= read -r f; do [ -f "$f" ] && mb=$((mb + $(wc -c < "$f") / 1048576 + 1)); done < "$u/files"
         free="$(df -Pm "$u" | awk "NR == 2 { print \$4 }")"; [ -z "$free" ] || [ "$free" -gt $((mb + 50)) ] || { rm -rf "$u"; exit 2; }
@@ -189,8 +194,9 @@ boot_begin() {   # images|menu. 2: no room for the copies
         touch "$u/stamp"; sync; mv "$u/new" "$u/list"' _ "$BOOT_BACK" "$BOOT_THEME" || { local r=$?; sudo rm -rf "$BOOT_BACK"; return $r; }
     BOOT_OPEN=true
 }
-boot_end() { BOOT_OPEN=false; sudo rm -rf "$BOOT_BACK"; }
-boot_cut_short() { [ -d "$BOOT_BACK" ]; }   # the last time never came to its end (the power went, say)
+# done. (copies kept from a time before that was cut short: gone too, once there's a new image)
+boot_end() { BOOT_OPEN=false; if boot_image_made; then boot_root sh -c 'rm -rf "$1"-[0-9]*' _ "$BOOT_BACK"; fi; sudo rm -rf "$BOOT_BACK"; }
+boot_cut_short() { local d; for d in "$BOOT_BACK" "$BOOT_BACK"-[0-9]*; do [ -d "$d" ] && return 0; done; return 1; }   # the last time never came to its end (the power went, say)
 # everything as it was. "boot": only what this computer starts from
 boot_back() {
     [ "${BOOT_OPEN:-false}" = true ] || return 0
@@ -216,7 +222,7 @@ boot_back() {
         fi
     fi
     # (the copies stay when one couldn't be put back)
-    if $ok; then boot_end; else BOOT_OPEN=false; return 1; fi
+    if $ok; then BOOT_OPEN=false; sudo rm -rf "$BOOT_BACK"; else BOOT_OPEN=false; return 1; fi
 }
 # what was signed is signed again: nothing without its signature, none older than its file, none left from before
 boot_signed_again() {

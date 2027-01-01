@@ -2160,8 +2160,13 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
             let pages = work.0.join("pages");
             std::fs::create_dir(&pages).map_err(|e| e.to_string())?;
             let mut c = Command::new("pdfseparate");
-            c.arg(&input).arg(pages.join(format!("{stem} - page %d.pdf")));
+            // (named after: a % in the PDF's own name was read as a number's place, and it gave up)
+            c.current_dir(&pages).arg(&input).arg("%d.pdf");
             ops::run(job, &mut c, |_| {})?;
+            for f in std::fs::read_dir(&pages).map_err(|e| e.to_string())?.flatten() {
+                let name = format!("{stem} - page {}", f.file_name().to_string_lossy()); // (not words)
+                std::fs::rename(f.path(), pages.join(name)).map_err(|e| e.to_string())?;
+            }
             return keep(&pages, dest, &trf("{} (pages)", &[&stem]));
         }
         How::Turn(right) => turn_picture(job, &input, &from, &out, *right, quality)?,
@@ -2177,14 +2182,15 @@ fn convert_one(job: &Job, base: u64, src: &Path, target: &Target, quality: u8, d
         return Err(trf("“{}” couldn't be converted", &[&name]));
     }
     if target.how.in_place() {
-        return Ok(replace_with(job, src, &out)?.0);
+        // (cleaned of what it says about you: what other apps wrote on it goes too)
+        return Ok(replace_with(job, src, &out, !matches!(target.how, How::Clean))?.0);
     }
     keep(&out, dest, &final_name)
 }
 
 /// a file changed in place: the new one takes its name (and its rights), the old one goes to the
 /// trash. (where it is, the old one in the trash, its trash record)
-fn replace_with(job: &Job, src: &Path, new: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+fn replace_with(job: &Job, src: &Path, new: &Path, marks: bool) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     use std::os::unix::fs::PermissionsExt;
     job.check_stop()?;
     // (a link: the file it points to is the one changed, and the link stays a link: it was put in
@@ -2203,6 +2209,9 @@ fn replace_with(job: &Job, src: &Path, new: &Path) -> Result<(PathBuf, PathBuf, 
         // (a copy cut short (the drive full) isn't left behind, hidden (#520))
         let _ = std::fs::remove_file(&next);
         return Err(e.to_string());
+    }
+    if marks {
+        ops::marks_to(src, &next);
     }
     if let Ok(m) = std::fs::metadata(src) {
         let _ = std::fs::set_permissions(&next, std::fs::Permissions::from_mode(m.permissions().mode() & 0o7777));
@@ -2236,7 +2245,7 @@ pub fn replace_as(job: &Job, src: &Path, new: &Path, to: &str) -> Result<PathBuf
     use std::os::unix::fs::PermissionsExt;
     let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if ext_of(&name) == to {
-        return Ok(replace_with(job, src, new)?.0);
+        return Ok(replace_with(job, src, new, true)?.0);
     }
     job.check_stop()?;
     let dir = src.parent().ok_or(tr("No folder"))?;
@@ -2245,6 +2254,7 @@ pub fn replace_as(job: &Job, src: &Path, new: &Path, to: &str) -> Result<PathBuf
     if std::fs::symlink_metadata(src).is_ok_and(|m| m.file_type().is_symlink()) {
         return keep(new, dir, &named);
     }
+    ops::marks_to(src, new);
     if let Ok(m) = std::fs::metadata(src) {
         let _ = std::fs::set_permissions(new, std::fs::Permissions::from_mode(m.permissions().mode() & 0o7777));
     }
@@ -3309,7 +3319,17 @@ mod tests {
         // left on a PNG
         let png = d.join("pic.png");
         image::RgbaImage::from_fn(40, 20, |x, _| image::Rgba([x as u8 * 6, 0, 0, 255])).save(&png).unwrap();
+        // (Dolphin's stars on it stay; cleaned, they go)
+        let tagged = ops::tests::tag_file(&png, "user.baloo.rating", b"8");
         run(vec![png.clone()], of(&edits_for(&[entry(&png)]), "", &How::Turn(false)));
+        if tagged {
+            assert_eq!(ops::tests::tag_of(&png, "user.baloo.rating").as_deref(), Some(&b"8"[..]), "turned: its stars kept");
+            let own = d.join("own.png");
+            std::fs::copy(&png, &own).unwrap();
+            assert!(ops::tests::tag_file(&own, "user.baloo.rating", b"8"));
+            run(vec![own.clone()], of(&edits_for(&[entry(&own)]), "", &How::Clean));
+            assert_eq!(ops::tests::tag_of(&own, "user.baloo.rating"), None, "cleaned: they went too");
+        }
         let img = image::open(&png).unwrap();
         assert_eq!((img.width(), img.height()), (20, 40));
         assert!(img.to_rgba8().get_pixel(0, 0)[0] > 200, "the right edge is on top after a left turn");
@@ -3432,7 +3452,9 @@ mod tests {
             let s = std::fs::read_to_string(&txt[0]).unwrap();
             assert!(s.contains("Hello") && s.contains("Strata"), "{s}");
             if t.pdftoppm && Command::new(&m).arg(&w).arg(&w).arg(d.join("scan.pdf")).status().is_ok_and(|s| s.success()) {
-                let pdf = d.join("scan.pdf");
+                // (a % in its name: pdfseparate takes one for a number's place)
+                let pdf = d.join("50% scan.pdf");
+                std::fs::rename(d.join("scan.pdf"), &pdf).unwrap();
                 let txt = run(vec![pdf.clone()], of(&targets_for(&[entry(&pdf)]), "txt", &How::Ocr)).unwrap();
                 let s = std::fs::read_to_string(&txt[0]).unwrap();
                 assert_eq!(s.matches("Strata").count(), 2, "both pages read: {s}");
@@ -3441,7 +3463,7 @@ mod tests {
                     let split = run(vec![pdf.clone()], of(&targets_for(&[entry(&pdf)]), "pdf", &How::SplitPdf)).unwrap();
                     let mut pages: Vec<PathBuf> = std::fs::read_dir(&split[0]).unwrap().flatten().map(|e| e.path()).collect();
                     pages.sort();
-                    assert_eq!(pages.len(), 2, "{pages:?}");
+                    assert_eq!(pages.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>(), ["50% scan - page 1.pdf", "50% scan - page 2.pdf"]);
                     let both = targets_for(&pages.iter().map(|p| entry(p)).collect::<Vec<_>>());
                     let one = run(pages.clone(), of(&both, "pdf", &How::MergePdf)).unwrap();
                     let info = String::from_utf8_lossy(&Command::new("pdfinfo").arg(&one[0]).output().unwrap().stdout).into_owned();

@@ -562,9 +562,15 @@ pub fn install_winetricks() -> Result<String, String> {
     let bin = join(&store::tools_dir(), "bin");
     fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
     let path = join(&bin, "winetricks");
-    fs::write(&path, data).map_err(|e| e.to_string())?;
+    // (beside it, then in its place: one that runs now goes on with the old one, and a full drive doesn't
+    // leave half of one)
+    let new = format!("{path}.new");
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    let put = fs::write(&new, data).and_then(|_| fs::set_permissions(&new, fs::Permissions::from_mode(0o755))).and_then(|_| fs::rename(&new, &path));
+    if let Err(e) = put {
+        let _ = fs::remove_file(&new);
+        return Err(e.to_string());
+    }
     Ok(path)
 }
 

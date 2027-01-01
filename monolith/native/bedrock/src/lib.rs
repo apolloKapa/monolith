@@ -25,9 +25,11 @@ pub mod focus;
 pub mod input_handler;
 pub mod render;
 pub mod redraw;
+pub mod part;
 pub mod round;
 #[cfg(feature = "xwayland")]
 pub mod sats;
+pub mod curves;
 pub mod ghost;
 pub mod nudge;
 pub mod outman;
@@ -36,12 +38,15 @@ pub mod lock;
 pub mod contain;
 pub mod lostcard;
 pub mod coderest;
+pub mod moves;
 pub mod mem;
 pub mod nvpool;
 pub mod onefont;
 pub mod procinfo;
 #[cfg(feature = "memprof")]
 pub mod memprof;
+#[cfg(feature = "cpuprof")]
+pub mod cpuprof;
 pub mod screencopy;
 pub mod vpointer;
 pub mod gamma;

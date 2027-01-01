@@ -76,14 +76,15 @@ fn sizes_file() -> std::path::PathBuf {
 /// Monolith's settings; None when they're there but can't be read now (mid-save, say): what
 /// was read last stands then. An unreadable read was taken as no settings at all, and turned
 /// Desktop mode off till the next good one (#213)
-fn settings() -> Option<serde_json::Value> {
+fn settings() -> Option<std::sync::Arc<serde_json::Value>> {
     // (set but empty counts as not set: Monolith's settings were looked for under the folder
     // Bedrock was started from, and Desktop mode stayed off (#1004))
     // (and always under ~/.config, where the shell keeps them, whatever XDG_CONFIG_HOME says)
-    match std::fs::read_to_string(crate::config::monolith_settings().unwrap_or_default()) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(serde_json::Value::Null),
-        Err(_) => None,
-        Ok(t) => serde_json::from_str(&t).ok(),
+    // (read anew only when written since: config::monolith_json)
+    match crate::config::monolith_json() {
+        crate::config::Read::Missing => Some(std::sync::Arc::new(serde_json::Value::Null)),
+        crate::config::Read::Unreadable => None,
+        crate::config::Read::Text(v) => v,
     }
 }
 
@@ -193,6 +194,7 @@ impl<B: Backend> AnvilState<B> {
             return;
         }
         self.wm.desk.polled = Some(Instant::now());
+        let _part = crate::part::span(13);
         if self.wm.desk.sizes_unsaved && self.desk_load_sizes() {
             self.desk_save_sizes();
         }

@@ -134,7 +134,7 @@ impl<B: Backend> AnvilState<B> {
         let ms = std::mem::take(&mut self.wm.close_ms);
         self.wm_remove(&w);
         self.wm.close_ms = ms;
-        w.set_border(0, self.wm.inactive_color);
+        w.set_border(0, self.wm.inactive_color, 0, Default::default());
         w.set_radius(0.0);
         w.set_opacity(1.0);
         if let Some(at) = at {

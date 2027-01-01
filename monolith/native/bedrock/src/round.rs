@@ -222,6 +222,7 @@ uniform vec4 shape;      // its corner, the continuous corner's reach and power,
 uniform vec4 how;        // how much it is glass, the frost (pixels), 1 when its edge bends, how vivid
 uniform vec4 shade;      // the tint and how much of it
 uniform vec2 keep;       // the brightness it's held under (dark: y) or over (light), 0 none; 1 when dark
+uniform vec2 soft;       // the picture is frosted already, and small: half a pixel of it (0: as it is)
 uniform vec4 ear;        // the curves joining it to the screen's edge: size, their row from its top, 1 hanging from it (else -1); or (w) which of its corners is cut out round: 1 top left, 2 top right, 3 bottom left, 4 bottom right
 
 float box(vec2 p, vec2 hh, float r, float e, float n) {
@@ -264,7 +265,7 @@ float lin(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 
 float unlin(float c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }
 
 // the picture there, at the screen's edge no further than it goes (it came round from the other side)
-vec3 seen(vec2 at) { return texture2D(tex, clamp(at, 0.5 / tex_size, 1.0 - 0.5 / tex_size)).rgb; }
+vec3 seen(vec2 at) { vec2 e = max(0.5 / tex_size, soft); return texture2D(tex, clamp(at, e, 1.0 - e)).rgb; }
 
 void main() {
     float s = max(shape.w, 0.01);
@@ -319,7 +320,11 @@ void main() {
     vec2 sp = split * k * px;
     float far = how.y * k;
     vec3 col;
-    if (far < 0.6) {
+    if (soft.x > 0.0) {
+        // (a grain too faint to see, so a slow change of shade doesn't show as steps)
+        col = vec3(seen(base + sp).r, seen(base).g, seen(base - sp).b);
+        col += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+    } else if (far < 0.6) {
         col = vec3(seen(base + sp).r, seen(base).g, seen(base - sp).b);
     } else {
         float taps = clamp(floor(10.0 + far * 2.5), 12.0, 48.0);
@@ -364,8 +369,65 @@ void main() {
 }
 "#;
 
+/// The frost of a picture (behind.rs), made once on a small copy of it and kept: a glass taking 48
+/// pixels of the whole picture for each of its own, again for every frame of whatever moved near it,
+/// was five times the work of the rest of the screen, and a laptop's graphics chip lost its frames.
+/// `way` 0,0: the picture shrunk, every pixel of it counted; else a blur along `way`
+const FROST: &str = r#"
+#version 100
+//_DEFINES_
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+precision highp float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+uniform float alpha;
+varying vec2 v_coords;
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+uniform vec2 px;     // a pixel of what's read
+uniform vec2 way;
+uniform float much;  // shrunk: pairs of pixels a side; blurred: how far (sigma, in pixels)
+vec3 at(vec2 p) { return texture2D(tex, clamp(p, 0.5 * px, 1.0 - 0.5 * px)).rgb; }
+void main() {
+    vec3 c = vec3(0.0);
+    if (way.x + way.y < 0.5) {
+        for (int y = 0; y < 8; y++) {
+            if (float(y) >= much) break;
+            for (int x = 0; x < 8; x++) {
+                if (float(x) >= much) break;
+                c += at(v_coords + (vec2(float(x), float(y)) * 2.0 - much + 1.0) * px);
+            }
+        }
+        c /= much * much;
+    } else {
+        // (two pixels with each look, between them)
+        float k = -0.5 / (much * much);
+        c = at(v_coords);
+        float sum = 1.0;
+        for (int i = 0; i < 16; i++) {
+            float a = float(i) * 2.0 + 1.0;
+            if (a > much * 3.0 + 1.0) break;
+            float wa = exp(a * a * k);
+            float wb = exp((a + 1.0) * (a + 1.0) * k);
+            float w = wa + wb;
+            vec2 o = way * (a + wb / w) * px;
+            c += (at(v_coords + o) + at(v_coords - o)) * w;
+            sum += 2.0 * w;
+        }
+        c /= sum;
+    }
+    gl_FragColor = vec4(c, 1.0) * alpha;
+}
+"#;
+
 /// the compiled shaders, kept with their GL context
-struct RoundProgram(Option<GlesTexProgram>, Option<GlesPixelProgram>, Option<GlesPixelProgram>, Option<GlesTexProgram>, Option<GlesTexProgram>);
+struct RoundProgram(Option<GlesTexProgram>, Option<GlesPixelProgram>, Option<GlesPixelProgram>, Option<GlesTexProgram>, Option<GlesTexProgram>, Option<GlesTexProgram>);
 
 fn prepare_gles(r: &mut GlesRenderer) {
     if r.egl_context().user_data().get::<RoundProgram>().is_some() {
@@ -433,6 +495,7 @@ fn prepare_gles(r: &mut GlesRenderer) {
         UniformName::new("how", UniformType::_4f),
         UniformName::new("shade", UniformType::_4f),
         UniformName::new("keep", UniformType::_2f),
+        UniformName::new("soft", UniformType::_2f),
         UniformName::new("ear", UniformType::_4f),
     ];
     let l = match r.compile_custom_texture_shader(LENS, &names) {
@@ -443,7 +506,10 @@ fn prepare_gles(r: &mut GlesRenderer) {
             None
         }
     };
-    r.egl_context().user_data().insert_if_missing(|| RoundProgram(p, b, f, g, l));
+    let names = [UniformName::new("px", UniformType::_2f), UniformName::new("way", UniformType::_2f), UniformName::new("much", UniformType::_1f)];
+    // (not there: the glass frosts for itself, as it did)
+    let s = r.compile_custom_texture_shader(FROST, &names).map_err(|e| tracing::warn!("frost: the shader didn't compile: {e}")).ok();
+    r.egl_context().user_data().insert_if_missing(|| RoundProgram(p, b, f, g, l, s));
 }
 
 fn border_gles(f: &mut GlesFrame<'_, '_>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: &[Uniform<'_>]) -> Result<(), GlesError> {
@@ -486,6 +552,24 @@ fn own_gles(r: &mut GlesRenderer, size: Size<i32, BufferCoords>) -> Option<GlesT
     prepare_gles(r);
     r.egl_context().user_data().get::<RoundProgram>().and_then(|p| p.4.as_ref())?;
     Offscreen::<GlesTexture>::create_buffer(r, smithay::backend::allocator::Fourcc::Abgr8888, size).map_err(|e| tracing::warn!("glass: no picture to draw in: {e:?}")).ok()
+}
+
+/// one step of a frost: `from` drawn through its shader all over `to` (`size` big), in `parts` of it alone. `reads`: the box
+/// of `from` that is
+#[allow(clippy::too_many_arguments)]
+fn frost_gles(r: &mut GlesRenderer, from: &GlesTexture, reads: Rectangle<f64, BufferCoords>, to: &GlesTexture, size: Size<i32, Physical>, parts: &[Rectangle<i32, Physical>], way: (f32, f32), much: f32) -> bool {
+    use smithay::backend::renderer::{Bind, Frame, Texture};
+    let Some(p) = r.egl_context().user_data().get::<RoundProgram>().and_then(|p| p.5.clone()) else { return false };
+    let px = (1.0 / from.width().max(1) as f32, 1.0 / from.height().max(1) as f32);
+    let u = [Uniform::new("px", px), Uniform::new("way", way), Uniform::new("much", much)];
+    let mut to = to.clone();
+    let done = (|| -> Result<(), GlesError> {
+        let mut fb = r.bind(&mut to)?;
+        let mut f = r.render(&mut fb, size, smithay::utils::Transform::Normal)?;
+        f.render_texture_from_to(from, reads, Rectangle::from_size(size), parts, &[], smithay::utils::Transform::Normal, 1.0, Some(&p), &u)?;
+        f.finish().map(|_| ())
+    })();
+    done.map_err(|e| tracing::warn!("frost: {e:?}")).is_ok()
 }
 
 /// a row of a texture read back (RGBA bytes, the texture's alpha or none): started, then read
@@ -531,6 +615,9 @@ pub trait RoundRenderer: Renderer {
     /// a picture to draw what's under the panels into (None: this renderer can't, or the glass's
     /// shader isn't there)
     fn own_texture(&mut self, size: Size<i32, BufferCoords>) -> Option<GlesTexture>;
+    /// a step of a picture's frost (behind.rs); false: it can't
+    #[allow(clippy::too_many_arguments)]
+    fn frost(&mut self, from: &GlesTexture, reads: Rectangle<f64, BufferCoords>, to: &GlesTexture, size: Size<i32, Physical>, parts: &[Rectangle<i32, Physical>], way: (f32, f32), much: f32) -> bool;
     /// whether pictures of Bedrock's own can be drawn by this one at all (not for a screen another graphics card shows)
     fn can_own(&self) -> bool;
     /// a part of a texture read back to memory: started now, read with sample_read later
@@ -566,6 +653,9 @@ impl RoundRenderer for GlesRenderer {
     }
     fn own_texture(&mut self, size: Size<i32, BufferCoords>) -> Option<GlesTexture> {
         own_gles(self, size)
+    }
+    fn frost(&mut self, from: &GlesTexture, reads: Rectangle<f64, BufferCoords>, to: &GlesTexture, size: Size<i32, Physical>, parts: &[Rectangle<i32, Physical>], way: (f32, f32), much: f32) -> bool {
+        frost_gles(self, from, reads, to, size, parts, way, much)
     }
     fn can_own(&self) -> bool {
         true
@@ -611,6 +701,9 @@ impl<'render, 'target> RoundRenderer for MultiRenderer<'render, 'target, Gbm, Gb
             return None;
         }
         own_gles(self.as_mut(), size)
+    }
+    fn frost(&mut self, from: &GlesTexture, reads: Rectangle<f64, BufferCoords>, to: &GlesTexture, size: Size<i32, Physical>, parts: &[Rectangle<i32, Physical>], way: (f32, f32), much: f32) -> bool {
+        self.is_single() && frost_gles(self.as_mut(), from, reads, to, size, parts, way, much)
     }
     fn can_own(&self) -> bool {
         self.is_single()
@@ -750,6 +843,11 @@ impl<R: RoundRenderer> RenderElement<R> for RoundBorder {
         ];
         R::round_border(frame, dst, damage, self.alpha, &u)
     }
+}
+
+/// the box of what isn't cut to its window's (its menus, its tooltips)
+pub fn uncut() -> Rectangle<i32, Physical> {
+    Rectangle::new((-(1 << 24), -(1 << 24)).into(), (1 << 25, 1 << 25).into())
 }
 
 /// a window's surface (or one of its subsurfaces), cut to the window's rounded box

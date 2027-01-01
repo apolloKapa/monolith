@@ -74,6 +74,29 @@ ks_put_back() {
     rm -rf "$old"
 }
 
+# the files elsewhere that links in config folder $1 stand for, copied into $2: a copy of the folder has
+# only the links, and what's changed through them stayed changed when the folder was put back
+ks_links_copy() {
+    local dir="$1" to="$2" real f n=0
+    real="$(cd "$dir" 2>/dev/null && pwd -P)" && mkdir -p "$to" && : > "$to/list" || return 1
+    while IFS= read -r -d '' f; do
+        case "$f" in "$real"/*) continue ;; esac
+        n=$((n + 1))
+        cp -p "$f" "$to/$n" && printf '%s\0' "$f" >> "$to/list" || return 1
+    done < <(ks_files "$dir" -size -4096)
+}
+# and back into those files
+ks_links_back() {
+    local from="$1" f n=0 ok=0
+    [ -f "$from/list" ] || return 0
+    while IFS= read -r -d '' f; do
+        n=$((n + 1))
+        cmp -s "$from/$n" "$f" && continue
+        cp -p "$from/$n" "$f.monolith-new" && mv -f "$f.monolith-new" "$f" || { rm -f "$f.monolith-new"; ok=1; }
+    done < "$from/list"
+    return $ok
+}
+
 # COMMAND ($2…) changes folder $1; when it doesn't work out (it says why), the folder goes back to how
 # it was a moment ago
 ks_try() {
@@ -84,13 +107,13 @@ ks_try() {
         [ "$rc" -eq 0 ] || rm -rf "$dir"
         return "$rc"
     fi
-    snap="$(mktemp -d "$dir.a-moment-ago-XXXXXX")" && ks_copy "$dir" "$snap/config" || {
+    snap="$(mktemp -d "$dir.a-moment-ago-XXXXXX")" && ks_copy "$dir" "$snap/config" && ks_links_copy "$dir" "$snap/linked" || {
         [ -n "$snap" ] && rm -rf "$snap"
         ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$dir")"
         return 1
     }
     "$@"; rc=$?
-    if [ "$rc" -ne 0 ] && ! ks_put_back "$snap/config" "$dir"; then
+    if [ "$rc" -ne 0 ] && ! { ks_put_back "$snap/config" "$dir" && ks_links_back "$snap/linked"; }; then
         ks_warn "{} couldn't be put back as it was. A copy of it is in {}." "$(ks_short "$dir")" "$(ks_short "$snap")"
         return "$rc"
     fi

@@ -67,9 +67,20 @@ pub struct Extras<B: Backend + 'static> {
     pub idle: IdleNotifierState<AnvilState<B>>,
     pub idle_inhibit: IdleInhibitManagerState,
     pub inhibitors: Vec<WlSurface>,
+    /// whether one of them counts now (awake_tick)
+    pub awake: bool,
+    /// the pen is down on this app: its stroke stays that app's, over its edge and back
+    pub pen_down: Option<(crate::focus::PointerFocusTarget, smithay::utils::Point<f64, smithay::utils::Logical>)>,
+    /// the pen pressed where nothing listens to pens (a title bar, the bar and menus, an app that knows
+    /// only mice): it's the left button, held
+    pub pen_clicks: bool,
     /// the pointer moved by hand since Bedrock started: screens coming on no longer put it on the
     /// main one
     pub pointer_moved: bool,
+    /// where a device that says places (a tablet, a virtual machine's mouse) was last
+    pub absolute: Option<smithay::utils::Point<f64, smithay::utils::Logical>>,
+    /// two fingers scroll in an app, sideways and down: it's waiting to hear that they were lifted
+    pub finger_scrolls: [bool; 2],
     /// the pointer pushed at the edge of a game that hides it (nudge.rs)
     pub edge: crate::nudge::Edge,
     /// when the pointer was last used, whether it's hidden for having stood still (look.toml's
@@ -117,7 +128,12 @@ impl<B: Backend + 'static> Extras<B> {
             idle: IdleNotifierState::new(dh, handle),
             idle_inhibit: IdleInhibitManagerState::new::<AnvilState<B>>(dh),
             inhibitors: Vec::new(),
+            awake: false,
+            pen_down: None,
+            pen_clicks: false,
             pointer_moved: false,
+            absolute: None,
+            finger_scrolls: [false; 2],
             edge: Default::default(),
             pointer_used: std::time::Instant::now(),
             pointer_away: false,
@@ -159,9 +175,12 @@ impl<B: Backend + 'static> AnvilState<B> {
         if pointer.is_grabbed() {
             pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
         }
-        if let Some(t) = self.seat.get_touch().filter(|t| t.is_grabbed()) {
-            t.unset_grab(self);
+        // (told it's over, not only let go: a finger held down on an app went on being that app's, behind
+        // the lock screen)
+        if let Some(t) = self.seat.get_touch() {
+            t.cancel(self);
         }
+        self.extras.pen_down = None;
         if let Some(k) = self.seat.get_keyboard().filter(|k| k.is_grabbed()) {
             k.unset_grab(self);
         }
@@ -224,13 +243,39 @@ impl<B: Backend + 'static> AnvilState<B> {
         // (dead lock surfaces dropped; the keys kept on a living one)
         self.extras.lock_surfaces.retain(|_, s| s.alive());
         if locked {
+            // (a screen turned or scaled meanwhile: its lock screen told the new size. It was told once,
+            // when it was made: off the middle, or part of the screen black)
+            for o in self.space.outputs() {
+                let (Some(g), Some(s)) = (self.space.output_geometry(o), self.extras.lock_surfaces.get(&o.name())) else { continue };
+                let size = Some((g.size.w.max(1) as u32, g.size.h.max(1) as u32).into());
+                if s.with_pending_state(|p| std::mem::replace(&mut p.size, size) != size) {
+                    s.send_configure();
+                }
+            }
             self.focus_lock();
         }
-        // (what keeps the screen awake: only living surfaces)
-        let before = self.extras.inhibitors.len();
+        self.awake_tick();
+    }
+
+    /// what keeps the screens on: apps that ask for it (a video) and can be seen. One minimised, on
+    /// another workspace or behind the lock screen kept them on for good. What isn't a window (the
+    /// shell's Stay awake) counts all the time
+    fn awake_tick(&mut self) {
         self.extras.inhibitors.retain(|s| s.is_alive());
-        if before != self.extras.inhibitors.len() {
-            let on = !self.extras.inhibitors.is_empty();
+        let locked = self.is_locked();
+        let on = self.extras.inhibitors.iter().any(|s| {
+            let mut root = s.clone();
+            while let Some(p) = smithay::wayland::compositor::get_parent(&root) {
+                root = p;
+            }
+            let of = |w: &crate::shell::WindowElement| w.wl_surface().is_some_and(|x| *x == root);
+            match self.wm.windows.values().any(of) {
+                true => !locked && self.space.elements().any(|w| of(w) && !self.space.outputs_for_element(w).is_empty()),
+                false => true,
+            }
+        });
+        if on != self.extras.awake {
+            self.extras.awake = on;
             self.extras.idle.set_is_inhibited(on);
         }
     }
@@ -277,6 +322,10 @@ impl<B: Backend + 'static> SessionLockHandler for AnvilState<B> {
         self.lock_tick();
     }
 
+    fn holds_lock(&mut self, lock: &ExtSessionLockV1) -> bool {
+        self.extras.lock_obj.as_ref() == Some(lock)
+    }
+
     fn unlock(&mut self) {
         tracing::info!("lock: unlocked");
         self.extras.lock = LockState::Open;
@@ -288,6 +337,14 @@ impl<B: Backend + 'static> SessionLockHandler for AnvilState<B> {
         keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
         let f = self.wm.focused.take();
         self.wm_focus(f);
+        // (and the pointer to what's under it: it was on the lock screen that's gone till it moved, the
+        // wheel did nothing)
+        let pointer = self.pointer.clone();
+        let at = pointer.current_location();
+        let under = self.surface_under(at);
+        let time = self.clock.now().as_millis() as u32;
+        pointer.motion(self, under, &smithay::input::pointer::MotionEvent { location: at, serial: SERIAL_COUNTER.next_serial(), time });
+        pointer.frame(self);
     }
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
@@ -310,16 +367,16 @@ delegate_idle_notify!(@<B: Backend + 'static> AnvilState<B>);
 
 impl<B: Backend + 'static> IdleInhibitHandler for AnvilState<B> {
     fn inhibit(&mut self, surface: WlSurface) {
-        if !self.extras.inhibitors.contains(&surface) {
-            self.extras.inhibitors.push(surface);
-        }
-        self.extras.idle.set_is_inhibited(true);
+        // (each one kept, two on one surface too: the first taken away ended both)
+        self.extras.inhibitors.push(surface);
+        self.awake_tick();
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
-        self.extras.inhibitors.retain(|s| s != &surface && s.is_alive());
-        let on = !self.extras.inhibitors.is_empty();
-        self.extras.idle.set_is_inhibited(on);
+        if let Some(i) = self.extras.inhibitors.iter().position(|s| *s == surface) {
+            self.extras.inhibitors.remove(i);
+        }
+        self.awake_tick();
     }
 }
 delegate_idle_inhibit!(@<B: Backend + 'static> AnvilState<B>);

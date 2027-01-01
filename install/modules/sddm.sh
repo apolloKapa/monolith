@@ -332,8 +332,8 @@ sddm_refresh_theme() {
         return 1
     fi
     # (its designs too: a new one, or a change to one)
-    # (and the pictures a design brings: Monolith's desert and slab)
-    files="Main.qml metadata.desktop theme.conf pointer.conf Xsetup Wsetup grain.png $(cd "$src" && echo designs/*.qml designs/*.png)"
+    # (and the pictures a design brings: Monolith's desert and slab, the shaders of Slab and Dunes)
+    files="Main.qml metadata.desktop theme.conf pointer.conf Xsetup Wsetup grain.png $(cd "$src" && echo designs/*.qml designs/*.png designs/*.qsb)"
     for f in $files; do
         [ -f "$src/$f" ] || continue
         cmp -s "$src/$f" "$dest/$f" && { [[ "$f" != [XW]setup ]] || [ -x "$dest/$f" ]; } || n=$((n + 1))

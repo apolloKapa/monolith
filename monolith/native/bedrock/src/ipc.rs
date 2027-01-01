@@ -379,7 +379,11 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                                 // (the keys to tell of, in place of the ones before)
                                 if req["cmd"] == "watch-typing" {
                                     state.wm.ipc.typing.retain(|x| x.conn != conn);
-                                    let _ = reply(stream, b"{\"ok\":\"typing\"}\n");
+                                    // (one that doesn't read what it's told held everything up, a second a line)
+                                    if !reply(stream, b"{\"ok\":\"typing\"}\n") {
+                                        gone(state);
+                                        return Ok(PostAction::Remove);
+                                    }
                                     if let Ok(c) = stream.try_clone() {
                                         subscribed = true;
                                         state.wm.ipc.typing.push(Sub::new(c, Vec::new(), conn));
@@ -396,10 +400,16 @@ pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, 
                                         state.wm.ipc.takes.push(conn);
                                     }
                                     if codes.len() > MAX_KEYS {
-                                        let _ = reply(stream, format!("{}\n", json!({ "err": format!("{MAX_KEYS} keys at most") })).as_bytes());
+                                        if !reply(stream, format!("{}\n", json!({ "err": format!("{MAX_KEYS} keys at most") })).as_bytes()) {
+                                            gone(state);
+                                            return Ok(PostAction::Remove);
+                                        }
                                         continue;
                                     }
-                                    let _ = reply(stream, format!("{}\n", json!({ "ok": codes })).as_bytes());
+                                    if !reply(stream, format!("{}\n", json!({ "ok": codes })).as_bytes()) {
+                                        gone(state);
+                                        return Ok(PostAction::Remove);
+                                    }
                                     if let (false, Ok(c)) = (codes.is_empty(), stream.try_clone()) {
                                         subscribed = true;
                                         state.wm.ipc.keys.push((Sub::new(c, Vec::new(), conn), codes));

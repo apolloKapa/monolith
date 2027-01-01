@@ -102,6 +102,8 @@ pub fn shell_style(id: &str) -> serde_json::Value {
         let Ok(t) = std::fs::read_to_string(d.join("core/styles.js")) else { continue };
         let Some(start) = t.find("var list") else { continue };
         let (Some(i), Some(j)) = (t[start..].find('[').map(|i| i + start), t.rfind(']')) else { continue };
+        // (cut off in the middle)
+        if j < i { continue; }
         let list: Vec<serde_json::Value> = serde_json::from_str(&t[i..=j]).unwrap_or_default();
         if let Some(s) = list.into_iter().find(|s| s["id"].as_str() == Some(id)) {
             return s;

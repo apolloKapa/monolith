@@ -248,7 +248,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let word = match layout {
             Some(t) if t.ends_with(" on") => "On".to_string(),
             Some(t) if t.ends_with(" off") => "Off".to_string(),
-            Some(t) => t.chars().take(2).collect::<String>().to_uppercase(),
+            Some(t) => short(t),
             None => format!("{}", (l.volume * 100.0).round()),
         };
         let tw = p.width_k(&word, 12.0 * s, 5) / s;
@@ -257,7 +257,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     Painter::pill(&mut pm, 10.0 * s, (mid - 20.0) * s, 40.0 * s, 40.0 * s, 14.0 * s, accent);
     crate::cc::glyph_f(p, &mut pm, ic, 30.0, mid, 22.0, p.colors.m("on_primary", (0, 0, 0), 1.0), s, true);
     if let Some(name) = layout {
-        p.text_k(&mut pm, name, 64.0 * s, mid * s, 13.0 * s, p.colors.text, 5);
+        let name = p.fit(name, 13.0 * s, 5, (wf - 80.0) * s);
+        p.text_k(&mut pm, &name, 64.0 * s, mid * s, 13.0 * s, p.colors.text, 5);
     } else {
         let pct = format!("{}%", (l.volume * 100.0).round());
         let tw = p.width_k(&pct, 11.0 * s, 0) / s;
@@ -495,5 +496,22 @@ mod glide_test {
         b.step(1.0, 0.1);
         assert_eq!(a, b);
         assert!(a.at < 1.0);
+    }
+}
+
+/// a keyboard's name (or "Capture in 3 s") in a few letters, for the upright one: what tells it from
+/// the others of its language ("English (US)": US), or the number
+fn short(t: &str) -> String {
+    let n: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
+    if t.ends_with(" s") && !n.is_empty() { return n; }
+    let of = t.split_once('(').and_then(|(_, r)| r.split_once(')')).map(|(v, _)| v.trim()).filter(|v| (2..=3).contains(&v.chars().count()));
+    of.map_or_else(|| t.chars().take(2).collect(), str::to_string).to_uppercase()
+}
+
+#[cfg(test)]
+mod short_names {
+    #[test]
+    fn a_keyboard_in_a_few_letters() {
+        for (t, w) in [("English (US)", "US"), ("English (UK)", "UK"), ("Greek", "GR"), ("German (no dead keys)", "GE"), ("Capture in 3 s", "3"), ("Ελληνικά", "ΕΛ")] { assert_eq!(super::short(t), w); }
     }
 }

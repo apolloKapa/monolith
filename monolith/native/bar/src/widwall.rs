@@ -705,7 +705,7 @@ impl Wall {
             let (come, swing) = if sp <= 0.0 { (1.0, 0.0) } else { let t = t * sp; ((t / 0.18).min(1.0), if t < 1.6 { (1.0 - spring(t, 1.5, 0.22)) * 15.0 * crate::draw::intensity().min(1.2) * if j % 2 == 0 { 1.0 } else { -1.0 } } else { 0.0 }) };
             if sp > 0.0 && t * sp < 1.6 { self.moving = true; }
             let hit = Hit::Pin(from + j);
-            let hov = m.follow(mid("pin", from + j), (e.hover == Some(hit) && e.drag.is_none()) as u8 as f32, 200.0, OUT_CUBIC);
+            let hov = m.follow(mid("pin", from + j), (matches!(e.hover, Some(Hit::Pin(n) | Hit::PinOut(n) | Hit::PinDel(n)) if n == from + j) && e.drag.is_none()) as u8 as f32, 200.0, OUT_CUBIC);
             let gone = m.to(mid("pinned", from + j), (held == Some(*face)) as u8 as f32, 160.0, OUT_CUBIC);
             let a = lean(face) * 1.7 * (1.0 - hov) + swing;
             let k = 1.0 + 0.05 * hov;
@@ -713,6 +713,24 @@ impl Wall {
             let (r, down) = (a.to_radians(), ph / 2.0 * k);
             next.push(Obj { key: PIN << 32 | (hash(&(kind, face)) & 0xffff_ffff), look: Look::Pic(px), x: x - down * r.sin(), y: y + down * r.cos() - 16.0 * (1.0 - ease(come)), a, k, o: ease(come) * far * (1.0 - 0.75 * gone), cut: None });
             if open { self.zones.push(Zone { r: [x - pw / 2.0, y - 8.0, pw, ph + 8.0], turn: None, hit }); }
+            // (one of your own: to a file, or gone, in its corners while the pointer's on it)
+            if hov < 0.02 || !crate::ownlib::is(face) { continue; }
+            let sure = e.gone_armed.as_ref().is_some_and(|g| g.0 == *face && g.1.elapsed().as_secs() < 4);
+            let sw = if sure { 24.0 + p.width_k(crate::i18n::tr("Sure?"), 12.0 * s, 5) / s } else { 30.0 };
+            let half = pw / 2.0 * k;
+            for (n, ic, w, bx, hit) in [(0u64, "ios_share", 30.0, x - half + 6.0, Hit::PinOut(from + j)), (1, "delete", sw, x + half - 6.0, Hit::PinDel(from + j))] {
+                let bx = if n == 0 { bx + w / 2.0 - 15.0 } else { bx - w / 2.0 + 15.0 };
+                let lit = e.hover == Some(hit);
+                let px = self.pic(format!("own {ic} {lit} {} {w}", sure && n == 1), p, m, pal, s, w, 30.0, |ui| {
+                    ui.panel(0.0, 0.0, w, 30.0, 15.0);
+                    let red = n == 1;
+                    if sure && red { ui.rect(0.0, 0.0, w, 30.0, 15.0, pal.danger); let ink = crate::wsegs::ink_on(pal.danger); ui.text_c("Sure?", w / 2.0, 15.0, 12.0, ink, 5); return; }
+                    if lit { ui.rect(1.0, 1.0, w - 2.0, 28.0, 14.0, if red { alpha(pal.danger, 0.25) } else { pal.control }); }
+                    ui.icon(ic, 15.0, 15.0, 17.0, if red { pal.danger } else { pal.text }, false);
+                });
+                if let Some(px) = px { next.push(Obj { key: OWN << 32 | (from + j) as u64 * 2 + n, look: Look::Pic(px), x: bx, y: y + 8.0, a: 0.0, k: 1.0, o: hov * far, cut: None }); }
+                if open { self.zones.push(Zone { r: [bx - w / 2.0 - 3.0, y - 10.0, w + 6.0, 36.0], turn: None, hit }); }
+            }
         }
     }
     fn tape(&mut self, p: &mut Painter, m: &mut Motion, pal: Pal, s: f32, t: &str) -> Option<Arc<Pixmap>> {
@@ -746,7 +764,7 @@ impl Wall {
         for (j, c) in cats.iter().enumerate() {
             let on = *c == e.cat && e.find.is_empty();
             let (id, name, _) = wspec::CATEGORIES[*c];
-            let icon = match id { "all" => "apps", "time" => "schedule", "media" => "music_note", "system" => "monitoring", "info" => "info", _ => "person" };
+            let icon = match id { "all" => "apps", "time" => "schedule", "media" => "music_note", "system" => "monitoring", "info" => "info", "own" => "dashboard_customize", _ => "person" };
             let y = top + (j + 1) as f32 * (ch + gap) + ch / 2.0;
             let k = m.to(mid("cat", *c), (e.hover == Some(Hit::Cat(*c))) as u8 as f32, 160.0, OUT_CUBIC);
             let px = self.pic(format!("cat {id} {on}"), p, m, pal, s, cw, ch, |ui| {
@@ -995,6 +1013,8 @@ fn corners_off(px: &mut Pixmap, r: f32) {
 const MINI: u64 = 3;
 const LINE: u64 = 4;
 const PIN: u64 = 5;
+/// a saved one's two buttons on its pin
+const OWN: u64 = 7;
 /// how long after the old looks begin to go the next ones begin to come (ms)
 const AFTER: f32 = 70.0;
 /// a card going up under the pointer, and the last one coming down, in ms: as good as at once

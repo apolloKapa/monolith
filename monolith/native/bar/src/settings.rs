@@ -190,18 +190,31 @@ pub struct Vals { pub idle: bool, pub lock_min: u64, pub off_min: u64, pub sleep
 /// One change to the settings file at a time, whichever kind: a write and a reset each read the
 /// whole file and wrote it back, under locks of their own, so one could undo the other (#15)
 static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// …and one program at a time: `monolith set` (a shortcut, a script) read the file while the shell
+/// was writing a note, and whichever wrote last undid the other. Not waited for longer than a moment
+/// (a program stopped halfway): then as it always was
+struct Held { _in: std::sync::MutexGuard<'static, ()>, _out: Option<std::fs::File> }
+fn hold() -> Held {
+    let own = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let out = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(crate::secure::runtime_dir().join("monolith-settings.lock")).ok();
+    let t = std::time::Instant::now();
+    while out.as_ref().is_some_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))) && t.elapsed().as_millis() < 400 { std::thread::sleep(std::time::Duration::from_millis(3)); }
+    Held { _in: own, _out: out }
+}
 
 /// the whole settings file put in place (a profile switched to, a backup brought back), under the
 /// same lock as single changes
 pub fn replace_all(v: &serde_json::Value) -> bool {
-    let _held = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _held = hold();
     let Ok(text) = serde_json::to_string_pretty(v) else { return false };
-    crate::secure::write_private(&file(), (text + "\n").as_bytes())
+    let ok = crate::secure::write_private(&file(), (text + "\n").as_bytes());
+    changed();
+    ok
 }
 
 /// one setting taken out (back to its default), as the shell's Store.unset
 pub fn unset(path: &str) -> bool {
-    let _held = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _held = hold();
     let f = file();
     let Ok(t) = std::fs::read_to_string(&f) else { return false };
     let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&t) else { return false };
@@ -212,7 +225,9 @@ pub fn unset(path: &str) -> bool {
     if o.remove(parts[parts.len() - 1]).is_none() { return true; }
     let Ok(text) = serde_json::to_string_pretty(&v) else { return false };
     // (your settings, your location among them: readable by you alone)
-    crate::secure::write_private(&f, (text + "\n").as_bytes())
+    let ok = crate::secure::write_private(&f, (text + "\n").as_bytes());
+    changed();
+    ok
 }
 
 /// one setting as JSON (`monolith-bar get idle.lockAfter`), null when it isn't set
@@ -241,7 +256,7 @@ pub fn write(path: &str, value: serde_json::Value) -> bool { write_all(&[(path, 
 pub fn settle() { if let Ok(f) = std::fs::File::open(file()) { let _ = f.sync_all(); } }
 
 /// several settings that belong together, in one go: all of them written or none
-pub fn write_all(list: &[(&str, serde_json::Value)]) -> bool { write_in(&file(), list) }
+pub fn write_all(list: &[(&str, serde_json::Value)]) -> bool { let ok = write_in(&file(), list); changed(); ok }
 fn write_in(f: &std::path::Path, list: &[(&str, serde_json::Value)]) -> bool {
     alter_in(f, |v| for (path, value) in list {
         let parts: Vec<&str> = path.split('.').collect();
@@ -277,7 +292,7 @@ pub fn put(v: &mut serde_json::Value, list: &[(Vec<String>, Option<serde_json::V
 }
 fn alter_in<T>(f: &std::path::Path, change: impl FnOnce(&mut serde_json::Value) -> T) -> Option<T> {
     // (one at a time: the update check writes from a thread of its own)
-    let _held = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _held = hold();
     // (a file that's there but can't be read as settings is left alone, not replaced by one key)
     let mut v: serde_json::Value = match std::fs::read_to_string(f) {
         Ok(t) => match serde_json::from_str::<serde_json::Value>(&t) { Ok(x) if x.is_object() => x, _ => return None },

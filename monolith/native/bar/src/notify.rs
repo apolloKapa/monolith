@@ -183,6 +183,9 @@ pub fn rests(notes: &[Note], hs: &[f32], pressed: Option<u32>) -> Vec<(i32, i32,
     out
 }
 /// the notifications whose app gave the time they stay itself
+/// the ones only for the moment (the transient hint: `notify-send -e`), by their ids
+static PASSING: std::sync::Mutex<std::collections::BTreeSet<u32>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+pub fn passing(id: u32) -> bool { PASSING.lock().is_ok_and(|p| p.contains(&id)) }
 static TIMED: std::sync::Mutex<std::collections::BTreeSet<u32>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 /// its popup's time is over: whether its app is to go on waiting for an answer, as its buttons are
 /// in the bell's list still. (It was told "closed" then: the buttons there did nothing, a theme's
@@ -308,6 +311,8 @@ fn style_motion(fx: &str, t: f32, away: f32, x: f32, y: f32, w: f32, h: f32, s: 
 pub struct Note {
     pub id: u32,
     pub app: String,
+    /// its app's desktop file, when it says it (the desktop-entry hint)
+    pub desktop: String,
     pub summary: String,
     pub body: String,
     /// (key, label); "default" is a click on the card
@@ -377,7 +382,11 @@ impl Note {
 /// presenting (Notifications → Presenting): what's on the screen may be seen by others
 pub fn presenting() -> bool { crate::settings::get("notifications.presenting").as_bool() == Some(true) }
 
-pub enum Msg { New(Note), Close(u32) }
+pub enum Msg { New(Note), Close(u32),
+    /// an app said its own number for the dock's badge (badges.rs): its desktop file, who said it on the bus, the number
+    Says(String, String, u32),
+    /// a program left the bus
+    Left(String) }
 
 /// where the numbers begin: the time, so none is given twice. From 1 again at each start, an app's old
 /// number 3 was another's new one, and replaced or closed it
@@ -516,6 +525,7 @@ impl Server {
         // (the app set the time itself: it waits no longer than that for an answer)
         if let Ok(mut t) = TIMED.lock() { if expire_timeout > 0 { t.insert(id); } else { t.remove(&id); } }
         let expires = (!critical && ms > 0).then(|| Instant::now() + Duration::from_millis(ms));
+        if let Ok(mut t) = PASSING.lock() { if hints.get("transient").is_some_and(|v| bool::try_from(v).ok() == Some(true) || u8::try_from(v).is_ok_and(|n| n != 0) || i32::try_from(v).is_ok_and(|n| n != 0)) { t.insert(id); } else { t.remove(&id); } while t.len() > 200 { t.pop_first(); } }
         // (sizes kept sensible: an app sending megabytes, or hundreds of buttons, can't swell the shell)
         let actions = actions_of(&actions);
         let (app_name, summary, body) = (crate::secure::cap(app_name, 80), crate::secure::cap(summary, 400), crate::secure::cap(body, 3000));
@@ -526,7 +536,7 @@ impl Server {
         let theirs = |t: String| if own { crate::i18n::tr(&t).to_string() } else { t };
         let actions: Vec<(String, String)> = actions.into_iter().map(|(k, l)| { let l = if own { theirs(l) } else { crate::i18n::theirs(&l) }; (k, l) }).collect();
         let icon = icon_of(vec![hint("image-path"), hint("image_path"), app_icon, hint("desktop-entry")]);
-        let _ = self.tx.send(Msg::New(Note { id, app: app_name, summary: theirs(plain(&summary)), body: theirs(plain(&body)), actions, critical, quiet, icon, expires, at: std::time::SystemTime::now(), paused: None, born: Instant::now() }));
+        let _ = self.tx.send(Msg::New(Note { id, app: app_name, summary: theirs(plain(&summary)), body: theirs(plain(&body)), actions, critical, quiet, icon, expires, at: std::time::SystemTime::now(), paused: None, desktop: crate::secure::cap(hint("desktop-entry"), 200), born: Instant::now() }));
         id
     }
 
@@ -1022,7 +1032,7 @@ mod tests {
     /// presenting: nothing a message says is on its card, nor a picture of it
     #[test]
     fn a_presented_card_says_only_the_app() {
-        let n = super::Note { id: 4, app: "Chat".into(), summary: "Sam".into(), body: "the secret".into(), actions: vec![("default".into(), "Open".into()), ("r".into(), "Reply to Sam".into())], critical: true, quiet: false, icon: "/run/user/1000/photo.png".into(), expires: None, at: std::time::SystemTime::now(), paused: None, born: std::time::Instant::now() };
+        let n = super::Note { id: 4, app: "Chat".into(), summary: "Sam".into(), body: "the secret".into(), actions: vec![("default".into(), "Open".into()), ("r".into(), "Reply to Sam".into())], critical: true, quiet: false, icon: "/run/user/1000/photo.png".into(), expires: None, at: std::time::SystemTime::now(), paused: None, desktop: String::new(), born: std::time::Instant::now() };
         let p = n.kept_private();
         assert_eq!((p.id, p.critical, p.summary.as_str(), p.icon.as_str(), p.actions.len()), (4, true, "New notification", "", 1));
         assert!(p.app == "Chat" && !format!("{} {} {:?}", p.summary, p.body, p.actions).contains("Sam") && !p.body.contains("secret"));
@@ -1053,7 +1063,7 @@ mod tests {
     }
 
     fn note(id: u32, actions: &[(&str, &str)]) -> super::Note {
-        super::Note { id, app: "App".into(), summary: "S".into(), body: "B".into(), actions: actions.iter().map(|a| (a.0.to_string(), a.1.to_string())).collect(), critical: false, quiet: false, icon: String::new(), expires: None, at: std::time::SystemTime::now(), paused: None, born: std::time::Instant::now() }
+        super::Note { id, app: "App".into(), summary: "S".into(), body: "B".into(), actions: actions.iter().map(|a| (a.0.to_string(), a.1.to_string())).collect(), critical: false, quiet: false, icon: String::new(), expires: None, at: std::time::SystemTime::now(), paused: None, desktop: String::new(), born: std::time::Instant::now() }
     }
 
     /// (#998)

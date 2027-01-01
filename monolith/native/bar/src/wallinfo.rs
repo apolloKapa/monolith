@@ -137,7 +137,10 @@ fn past<R>(f: impl FnOnce(&mut Past) -> R) -> R {
     let file = past_file();
     let mut g = PAST.lock().unwrap_or_else(|e| e.into_inner());
     if g.as_ref().is_none_or(|p| p.0 != file) {
-        let v = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
+        let had = std::fs::read(&file).ok();
+        let v = had.as_deref().and_then(|s| serde_json::from_slice::<Value>(s).ok()).unwrap_or(Value::Null);
+        // (one that can't be understood is put aside, not written over with an empty one)
+        if v.is_null() && had.is_some_and(|b| !b.is_empty()) { let _ = std::fs::rename(&file, file.with_extension("json.broken")); }
         *g = Some((file, Past::parse(&v)));
     }
     f(&mut g.as_mut().expect("just read").1)

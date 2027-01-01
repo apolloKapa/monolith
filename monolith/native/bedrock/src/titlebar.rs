@@ -378,7 +378,8 @@ fn paint(c: [f32; 4], a: f32) -> tiny_skia::Paint<'static> {
 pub fn draw(k: &Key, look: &Look) -> (Vec<u8>, i32, i32) {
     use tiny_skia::{FillRule, LineCap, PathBuilder, Pixmap, Stroke, Transform};
     let s = k.scale.max(0.5);
-    let pw = ((k.width as f64) * s).ceil().max(1.0) as u32;
+    // (no wider than a picture the graphics card takes, whatever the window says it is)
+    let pw = ((k.width as f64) * s).ceil().clamp(1.0, 16384.0) as u32;
     let ph = ((HEIGHT as f64) * s).ceil().max(1.0) as u32;
     let Some(mut pm) = Pixmap::new(pw, ph) else { return (vec![0; 4], 1, 1) };
     let (w, h) = (pw as f32, ph as f32);

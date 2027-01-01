@@ -39,7 +39,7 @@ CONF = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~")
 HYPR = os.path.join(CONF, "hypr")
 FOLDER = os.path.join(HYPR, "monolith")
 ENTRY = os.path.join(FOLDER, "entry")
-ORDER = ["start", "monitors", "input", "keybinds", "workspaces", "borders", "cursor", "animations", "still", "my-keys"]
+ORDER = ["start", "monitors", "input", "keybinds", "workspaces", "borders", "cursor", "animations", "moves", "still", "my-keys"]
 HEADERS = {
     "start": "Monolith starting at login, and its environment. Rewritten on every update.",
     "keybinds": "Monolith's keys, in sections. Rewritten on every update: put keys of your own in my-keys.",
@@ -154,7 +154,7 @@ def loaded():
 def atomic(p, text):
     p = os.path.realpath(p)     # (a link: the file it stands for, the link stays)
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    tmp = p + ".part"
+    tmp = "%s.part-%d" % (p, os.getpid())
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
     os.replace(tmp, p)

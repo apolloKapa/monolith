@@ -69,6 +69,9 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
                 return;
             }
             tracing::error!("Xwayland ended: its windows are closed");
+            // (what an X11 app had copied went with it: still offered, it pasted nothing)
+            data.cleared_selection(xwm, SelectionTarget::Clipboard);
+            data.cleared_selection(xwm, SelectionTarget::Primary);
             data.xwm = None;
             data.xdisplay = None;
             data.xclient = None;
@@ -185,6 +188,30 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
                 x.take_input_focus();
             }
         }
+    }
+
+    /// X's own focus went to a window that isn't the one with the keys: put back there. An app
+    /// told it has the keys takes them itself, a moment later, and by then you may have gone on to
+    /// another one: that one was the active window, and what you typed went to the first. An app
+    /// moving it between its own windows is left to it (Steam, Wine)
+    fn focus_moved(&mut self, _xwm: XwmId, window: X11Surface) {
+        let Some(KeyboardFocusTarget::Window(w)) = self.seat.get_keyboard().and_then(|k| k.current_focus()) else { return };
+        let Some(x) = w.x11_surface().filter(|x| **x != window && x.alive()) else { return };
+        // (the same class alone doesn't make it the same app: two terminals)
+        if self.x_grab.is_some() || crate::sats::kin(x, &window).is_some_and(|k| k != 2) || crate::sats::kin(&window, x).is_some_and(|k| k != 2) {
+            return;
+        }
+        if !self.wm.windows.values().any(|e| e.0.x11_surface() == Some(&window)) {
+            return;
+        }
+        // (one that takes it back every time: a few tries, not a fight for ever)
+        let now = std::time::Instant::now();
+        let tries = self.wm.x_back.filter(|(t, _)| now.duration_since(*t).as_secs() < 2).unwrap_or((now, 0));
+        if tries.1 >= 8 {
+            return;
+        }
+        self.wm.x_back = Some((tries.0, tries.1 + 1));
+        x.take_input_focus();
     }
 
     fn destroyed_window(&mut self, _xwm: XwmId, _window: X11Surface) {}

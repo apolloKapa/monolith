@@ -19,6 +19,12 @@ pub fn begin(instant: bool, layout: &str) {
 /// another picture is wanted
 pub fn moving() -> bool { M.with(|m| m.borrow().moving) }
 
+/// which column card `i` of `n` stands in: a last row that isn't full is in the middle
+pub fn across(i: usize, n: usize, cols: usize) -> f32 {
+    let (cols, full) = (cols.max(1), n - n % cols.max(1));
+    (i % cols) as f32 + if i >= full { (cols - (n - full)) as f32 / 2.0 } else { 0.0 }
+}
+
 /// one picture of a group: how much it's the one picked (0..1) and how much the pointer is on it
 #[derive(Clone, Copy)]
 pub struct Tile { pub k: f32, pub hov: f32, sink: f32 }

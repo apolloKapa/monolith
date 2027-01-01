@@ -26,7 +26,9 @@ pub use build::{Build, SIDE_W};
 pub enum Hit {
     // your own widget's workbench (widbuild.rs): onto it, the widget there and round it, a piece, its
     // sides, one to add, its row in the list, the chosen one copied or taken away
-    Go(usize), Build(usize), Scrim, Bench, Piece(usize), PieceEdge(usize, u8), Pieces, AddPiece(usize), Row(usize), RowEye(usize), RowUp(usize), RowDown(usize), Dup, DelPiece, Undo, Redo, Start, BuildDone,
+    Go(usize), Scrim, Bench, Piece(usize), PieceEdge(usize, u8), Pieces, AddPiece(usize), Row(usize), RowEye(usize), RowUp(usize), RowDown(usize), Dup, DelPiece, Undo, Redo, Start, BuildDone,
+    // ...saved to add again, from a file, to one (this one; an item); a saved one's look on the wall: to a file, removed
+    Save, Import, Give, Export(usize), PinOut(usize), PinDel(usize),
     Item(usize),
     /// an edge or corner of a widget: which sides move (1 left, 2 top, 4 right, 8 bottom)
     Edge(usize, u8),
@@ -115,7 +117,8 @@ pub struct Measure { pub h: bool, pub from: f32, pub to: f32, pub cross: f32 }
 /// what the shell is to do after a press or a key
 #[derive(Clone, PartialEq, Debug)]
 pub enum Act { None, Close, /// a picture to choose for this item's option
-    Pick(String, String) }
+    Pick(String, String), /// a widget of your own from a file, or to one
+    Own(crate::ownlib::Ask) }
 
 /// the lock screen's password box (its size; lock.password is its middle, as shares of the screen)
 pub const PW: (f32, f32) = (420.0, 122.0);
@@ -128,6 +131,9 @@ pub struct Edit {
     pub items: Vec<Value>,
     pub profile: Value,
     /// the workbench, while your own widget is on it; a piece copied there
+    /// asked of the shell after this press; the saved widget to be removed, pressed once
+    pub ask: Option<crate::ownlib::Ask>,
+    pub gone_armed: Option<(&'static str, Instant)>,
     pub build: Option<Build>,
     /// this key is still held from before
     pub again: bool,
@@ -253,14 +259,22 @@ pub struct Edit {
     /// how it all was before each change, to go back to (Ctrl+Z, the toolbar's Undo), and what was
     /// undone; how it was before what's being done now; that waits for a part to be put there
     pub undo: Vec<Step>, pub redo: Vec<Step>,
+    /// the shared settings changed since it opened, for Undo
+    stored: std::collections::BTreeSet<String>,
     mark: Option<Step>,
     mark_late: bool,
     /// the widget (its id) whose corners are pulled, each by itself, instead of sizing it
     pub shape: Option<String>,
+    /// the lock screen with "Each screen its own" off: every widget is on every screen there, so it
+    /// is here too (it showed on the one it was put on only: a clock on the lock screen that the
+    /// editor didn't have)
+    pub mirror: bool,
 }
 /// all that arranging changes, as it was at one moment (the workbench has its own, piece by piece: widbuild.rs)
 #[derive(Clone, PartialEq, Debug)]
-pub struct Step { items: Vec<Value>, places: Places, pw: Option<(String, f32, f32)>, pw_at: Option<Vec<(String, f32, f32)>>, words: Value }
+pub struct Step { items: Vec<Value>, places: Places, pw: Option<(String, f32, f32)>, pw_at: Option<Vec<(String, f32, f32)>>, words: Value,
+    /// the settings that are every widget's ("store:…": the visualiser's, the goal) changed since the editor opened
+    store: std::collections::BTreeMap<String, Value> }
 /// the widgets put on a design are marked with it while they're arranged
 const ON: &str = "_on";
 
@@ -352,11 +366,11 @@ impl Edit {
     fn part_options(&self, g: &Group) -> Vec<Opt> {
         let name = |w: &str| match w {
             "time" => "The time", "date" => "The date", "weather" => "The weather", "events" => "Today's events", "power" => "Sleep, restart and power off", "status" => "Battery and network", "face" => "Your picture",
-            "name" => "Your name", "arrow" => "The arrow button", "lyrics" => "The lyrics", "buttons" => "The song's buttons", "song" => "The song", "came" => "What came while you were away", "finger" => "The fingerprint line", _ => "The seconds",
+            "name" => "Your name", "arrow" => "The arrow button", "lyrics" => "The lyrics", "buttons" => "The song's buttons", "song" => "The song", "came" => "What came while you were away", "finger" => "The fingerprint line", "tiles" => "Your desktop breaks up", "dust" => "Specks of light", "sunset" => "Sunset colours", "grains" => "Your desktop turns to sand", "wind" => "Sand in the wind", "stars" => "Falling stars", "logo" => "The Monolith logo", _ => "The seconds",
         };
         let mut v: Vec<Opt> = Vec::new();
         if !g.fixed { v.push(Opt { key: "size".into(), label: "Size".into(), ctl: Ctl::Slider { def: 100.0, from: SIZES.0 as f64 * 100.0, to: SIZES.1 as f64 * 100.0, step: 5.0 } }); }
-        v.extend(g.needs.iter().chain(g.more).map(|w| Opt { key: format!("store:lock.part.{w}"), label: name(w).into(), ctl: Ctl::Toggle(true) }));
+        v.extend(g.needs.iter().chain(g.more).filter(|w| **w != "logo" || !crate::lockdesign::slab_in_sand()).map(|w| Opt { key: format!("store:lock.part.{w}"), label: name(w).into(), ctl: Ctl::Toggle(true) }));
         v
     }
 }
@@ -446,9 +460,9 @@ struct Best { pos: f32, diff: f32, line: f32, refs: Vec<Measure> }
 
 impl Edit {
     pub fn new(screens: Vec<(String, (f32, f32))>, focused: String, lock: bool) -> Edit {
-        let mut e = Edit { raw: None, build: None, again: false, clip: None, lock, profile: Value::Null, pw: None, pw_at: None, pw_from: String::new(), items: Vec::new(), screens, drag: None, hover: None, focused, selected: None, adding: false, cat: 0, hand: 0, deal: 0, picked: None, look_page: 0, style: "", find: String::new(), over_at: None, ptr: (0.0, 0.0), rose_at: None, land: None, put: None, wheel_left: 0.0, down_at: None, presets_open: false,
+        let mut e = Edit { raw: None, build: None, ask: None, gone_armed: None, again: false, clip: None, lock, profile: Value::Null, pw: None, pw_at: None, pw_from: String::new(), items: Vec::new(), screens, drag: None, hover: None, focused, selected: None, adding: false, cat: 0, hand: 0, deal: 0, picked: None, look_page: 0, style: "", find: String::new(), over_at: None, ptr: (0.0, 0.0), rose_at: None, land: None, put: None, wheel_left: 0.0, down_at: None, presets_open: false,
             opts_open: true, look_tab: None, opt_scroll: 0.0, opt_glide: Default::default(), drop_glide: Default::default(), opt_strip: None, opt_key: 0, opt_last: (0, 0.0), opt_room: 0.0, drop: None, drop_room: 0.0, drop_track: [0.0; 3], cpick: None, cp_screen: String::new(), cp_bounds: (0.0, 0.0, 0.0, 0.0), cp_presets: Vec::new(), cp_shown: Default::default(), opt_track: [0.0; 3], field: None, guides: Vec::new(), measures: Vec::new(), guide_screen: String::new(), reset_armed: None,
-            lifted: false, ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, apps: None, recent: None, thumbs: Default::default(), changed: false, more: false, settled: 0, quiet: false, design: None, places: crate::lockdesign::HOME, aside: Vec::new(), scales: Default::default(), wished: None, due: true, laid_for: String::new(), undo: Vec::new(), redo: Vec::new(), mark: None, mark_late: false, shape: None };
+            lifted: false, ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, apps: None, recent: None, thumbs: Default::default(), changed: false, more: false, settled: 0, quiet: false, design: None, places: crate::lockdesign::HOME, aside: Vec::new(), scales: Default::default(), wished: None, due: true, laid_for: String::new(), undo: Vec::new(), redo: Vec::new(), stored: Default::default(), mark: None, mark_late: false, shape: None, mirror: false };
         e.load(lock);
         e
     }
@@ -459,6 +473,7 @@ impl Edit {
         self.profile = v["profile"]["current"].clone();
         self.items = v[if lock { "lock" } else { "widgets" }]["items"].as_array().cloned().unwrap_or_default();
         self.design = if lock { crate::lockdesign::picked() } else { None };
+        self.mirror = lock && v["lock"]["perScreen"].as_bool() != Some(true);
         self.aside = Vec::new(); self.wished = None; self.due = true;
         if let Some(d) = self.design {
             self.places = crate::lockdesign::places(d);
@@ -487,7 +502,8 @@ impl Edit {
     fn step_now(&self) -> Step {
         // (a design's own parts are laid out from its places: those are what's kept of them)
         Step { items: self.items.iter().filter(|it| it["type"] != LOCK_PART).cloned().collect(), places: self.places, pw: self.pw.clone(), pw_at: self.pw_at.clone(),
-            words: if self.design.is_some() { crate::settings::get("lock.part") } else { Value::Null } }
+            words: if self.design.is_some() { crate::settings::get("lock.part") } else { Value::Null },
+            store: self.stored.iter().map(|k| (k.clone(), crate::settings::get(k))).collect() }
     }
     /// before anything's done: how it is now
     fn mark_all(&mut self) { if self.mark.is_none() { self.mark = Some(self.step_now()); } }
@@ -524,6 +540,11 @@ impl Edit {
             if !rows.is_empty() { crate::settings::write_all(&rows.iter().map(|(k, v)| (k.as_str(), v.clone())).collect::<Vec<_>>()); }
             self.wished = None; self.due = true;
         }
+        // (every widget's settings with it: Undo passed over them and took back what was done before)
+        for (k, v) in &to.store {
+            if crate::settings::get(k) == *v { continue; }
+            if v.is_null() { crate::settings::unset(k); } else { crate::settings::write(k, v.clone()); }
+        }
         self.cache = (0..self.items.len()).map(|_| None).collect();
         // (the one chosen stays chosen, when it's still there)
         self.selected = sel.and_then(|s| self.items.iter().position(|it| it["id"].as_str() == Some(s.as_str())));
@@ -552,7 +573,7 @@ impl Edit {
         let names: Vec<&str> = self.screens.iter().map(|s| s.0.as_str()).collect();
         let used: Vec<&str> = self.items.iter().map(|it| it["screen"].as_str().unwrap_or("")).collect();
         let stand = crate::profiles::community::fit::stand_ins(&used, &names);
-        self.items.iter().enumerate().filter(|(_, it)| self.shown(it)).filter(|(_, it)| { let s = it["screen"].as_str().unwrap_or(""); s == screen || s.is_empty() && screen == first || stand.iter().any(|x| x.0 == s && x.1 == screen) })
+        self.items.iter().enumerate().filter(|(_, it)| self.shown(it)).filter(|(_, it)| { let s = it["screen"].as_str().unwrap_or(""); s == screen || self.mirror && it["type"] != LOCK_PART || s.is_empty() && screen == first || stand.iter().any(|x| x.0 == s && x.1 == screen) })
             .map(|(i, it)| (i, geo(it, w, h))).collect()
     }
     /// the screen an item is on
@@ -600,7 +621,8 @@ impl Edit {
             None => vec![("lock.password".to_string(), json!({ "x": x, "y": y }))],
             Some(at) => at.iter().map(|(n, x, y)| (format!("lock.passwordAt.{}", n.replace('.', "_")), json!({ "x": x, "y": y }))).collect(),
         };
-        if !screen.is_empty() { out.push(("lock.passwordScreen".into(), json!(screen))); }
+        // (none: on every screen. Left out, Reset showed it on all of them and it was back on the one after)
+        if !screen.is_empty() || crate::settings::get("lock.passwordScreen").as_str().is_some_and(|s| !s.is_empty()) { out.push(("lock.passwordScreen".into(), json!(screen))); }
         out
     }
     pub fn touch(&mut self, i: usize) { if let Some(c) = self.cache.get_mut(i) { *c = None; } self.changed = true; }
@@ -813,6 +835,11 @@ impl Edit {
         if let Some(k) = key.strip_prefix("store:") {
             // (numbers kept as numbers: the goal's minutes, cava's)
             let v = match v.as_str() { Some(s) if k != "cava.source" && !k.ends_with(".user") && !k.ends_with("method") && !k.ends_with("channels") && !k.ends_with("monoOption") => number(s).unwrap_or(v), _ => v };
+            // (how it was, for Undo)
+            if self.stored.insert(k.to_string()) {
+                let was = crate::settings::get(k);
+                for s in self.mark.iter_mut().chain(self.undo.iter_mut()).chain(self.redo.iter_mut()) { s.store.insert(k.to_string(), was.clone()); }
+            }
             crate::settings::write(k, v);
             self.touch(i);
             return;
@@ -836,7 +863,9 @@ impl Edit {
         let kind = it["type"].as_str().unwrap_or("").to_string();
         let g = geo(it, sw, sh);
         let (w, h) = match wspec::face_of(&kind, face).and_then(|f| f.size) { Some(_) => wspec::default_size(&kind, face), None => wspec::clamp(&kind, face, g.w, g.h) };
-        it["face"] = face.into(); it["w"] = (w as u32).into(); it["h"] = (h as u32).into(); it["dh"] = sh.into();
+        let own = crate::ownlib::opts(face);
+        it["face"] = if own.is_some() { "empty" } else { face }.into(); it["w"] = (w as u32).into(); it["h"] = (h as u32).into(); it["dh"] = sh.into();
+        if let Some(o) = own { it["opts"] = o; }
         // (kept on the screen at its new size)
         let g = geo(it, sw, sh);
         it["x"] = (g.x / sw).into(); it["y"] = (g.y / sh).into();
@@ -922,7 +951,9 @@ impl Edit {
     }
     /// the look a card shows and puts down: the style's own, or the kind's first
     pub fn card_face(&self, kind: &str) -> &'static str {
-        if matches!(self.style, "" | "all") { "" } else { wspec::face_id(kind, self.style) }
+        if !matches!(self.style, "" | "all") { return wspec::face_id(kind, self.style); }
+        // (your own: the one saved last)
+        if kind == crate::wcustom::KIND { crate::ownlib::first().unwrap_or("") } else { "" }
     }
     /// the cards and looks kept to a style: dealt again, the raised one still up if it's there
     pub fn style_to(&mut self, style: &str) {
@@ -959,6 +990,26 @@ impl Edit {
         self.adding = back; self.presets_open = false; self.drop = None; self.field = None; self.cpick = None; self.land = None;
         self.guides.clear(); self.measures.clear();
         if back { self.find.clear(); self.deal_again(); }
+    }
+    /// a look on the wall that's one you saved
+    pub fn saved_pin(&self, j: usize) -> Option<&'static str> {
+        if self.picked != Some(crate::wcustom::KIND) { return None; }
+        crate::widpaint::looks(crate::wcustom::KIND, self.style).get(j).map(|f| f.0).filter(|f| crate::ownlib::is(f))
+    }
+    /// a widget that came from a file: onto the workbench if that's where you are, else there to add
+    pub fn own_in(&mut self, id: &'static str) {
+        if self.building() {
+            self.build_close();
+            let s = self.focused.clone();
+            self.add(crate::wcustom::KIND, id, &s, None);
+            if let Some(i) = self.selected { self.build_open(i); }
+            return;
+        }
+        self.step(true);
+        if !matches!(self.style, "" | "all") { self.style_to(""); }
+        self.cat = wspec::CATEGORIES.iter().position(|c| c.0 == "own").unwrap_or(0);
+        self.find.clear();
+        self.deal_again();
     }
     /// a card raised by its place in the hand
     pub fn raise(&mut self, j: usize) {
@@ -997,8 +1048,12 @@ impl Edit {
         let (sw, sh) = self.size_of(screen);
         let face = wspec::face_id(kind, face);
         let (w, h) = wspec::default_size(kind, face);
+        let own = crate::ownlib::opts(face);
+        let face = if own.is_some() { "empty" } else { face };
         let (x, y) = at.unwrap_or_else(|| self.free_place(screen, w, h));
         self.items.push(json!({ "id": new_id(kind, self.items.len()), "type": kind, "face": face, "x": (x.clamp(0.0, (sw - w).max(0.0)) / sw), "y": (y.clamp(0.0, (sh - h).max(0.0)) / sh), "w": w as u32, "h": h as u32, "screen": screen, "dh": sh }));
+        // (a saved one of your own: a copy, all of it)
+        if let (Some(o), Some(it)) = (own, self.items.last_mut()) { it["opts"] = o; }
         if self.design.is_some() { if let Some(it) = self.items.last_mut() { it[ON] = json!(true); } }
         self.cache.push(None);
         self.selected = Some(self.items.len() - 1);
@@ -1029,7 +1084,7 @@ impl Edit {
         let mut v = vec![(M_TWIN, "Duplicate")];
         // (only where there's one under it in the order)
         let screen = self.screen_of(i);
-        if (0..i).any(|j| self.part(j).is_none() && self.shown(&self.items[j]) && self.screen_of(j) == screen) { v.push((M_BACK, "Put behind the others")); }
+        if (0..i).any(|j| self.part(j).is_none() && self.shown(&self.items[j]) && (self.mirror || self.screen_of(j) == screen)) { v.push((M_BACK, "Put behind the others")); }
         v.push((M_GONE, "Remove this widget"));
         v
     }
@@ -1039,6 +1094,7 @@ impl Edit {
         if self.field.is_some() { self.field_accept(); }
         self.cpick = None; self.drop = None;
         let Some(Hit::Item(i) | Hit::Edge(i, _) | Hit::Twist(i)) = zone.map(|z| z.hit) else { return };
+        self.taken_on(i, screen);
         if self.menu_rows(i).is_empty() { return; }
         if self.selected != Some(i) { self.opt_scroll = 0.0; }
         self.selected = Some(i);
@@ -1073,10 +1129,15 @@ impl Edit {
         self.selected = Some(self.items.len() - 1);
         self.drop = None; self.field = None; self.changed = true;
     }
+    /// one that's on every screen, taken hold of on this one: what's done with it is done here
+    /// (its bar of buttons and its settings too)
+    fn taken_on(&mut self, i: usize, screen: &str) {
+        if self.mirror && self.part(i).is_none() { if let Some(it) = self.items.get_mut(i) { if it["screen"].as_str() != Some(screen) { it["screen"] = screen.into(); } } }
+    }
     // (A disconnected output's widgets are shown on the first screen.)
     fn clear_screen(&mut self, screen: &str) {
         self.items = self.items.iter().enumerate()
-            .filter(|(i, _)| self.screen_of(*i) != screen)
+            .filter(|(i, it)| self.screen_of(*i) != screen && !(self.mirror && it["type"] != LOCK_PART))
             .map(|(_, it)| it.clone()).collect();
     }
     /// a ready-made arrangement in place of this screen's widgets
@@ -1095,7 +1156,7 @@ impl Edit {
         if let Some(d) = self.design {
             self.places = crate::lockdesign::HOME;
             for g in crate::lockdesign::groups(d) { self.words(g.needs, true); self.words(g.more, true); }
-            self.items = self.items.iter().enumerate().filter(|(i, it)| it[ON].is_null() || self.screen_of(*i) != screen).map(|(_, it)| it.clone()).collect();
+            self.items = self.items.iter().enumerate().filter(|(i, it)| it[ON].is_null() || self.screen_of(*i) != screen && !self.mirror).map(|(_, it)| it.clone()).collect();
             self.cache = (0..self.items.len()).map(|_| None).collect();
             self.selected = None; self.changed = true; self.due = true;
             return;
@@ -1118,7 +1179,15 @@ impl Edit {
 
     // ── the pointer ──
 
-    pub fn press(&mut self, screen: &str, zone: Option<Zone>, x: f32, y: f32) -> Act { self.mark_all(); self.mark(); self.press_on(screen, zone, x, y) }
+    pub fn press(&mut self, screen: &str, zone: Option<Zone>, x: f32, y: f32) -> Act {
+        // (what was being typed is a change of its own, taken before the press does anything: it was one
+        // with whatever came next, and the Undo arrow took back the one before it as well)
+        if self.field.is_some() && !matches!(zone.as_ref().map(|z| z.hit), Some(Hit::Field(_) | Hit::Cp(4))) { self.field_accept(); self.mark_all_done(); }
+        if let Some(Hit::Item(i) | Hit::Edge(i, _) | Hit::Twist(i)) = zone.as_ref().map(|z| z.hit) { self.taken_on(i, screen); }
+        self.mark_all(); self.mark();
+        let a = self.press_on(screen, zone, x, y);
+        self.ask.take().map_or(a, Act::Own)
+    }
     fn press_on(&mut self, screen: &str, zone: Option<Zone>, x: f32, y: f32) -> Act {
         let hit = zone.map(|z| z.hit);
         if told() { eprintln!("wedit press {hit:?} at {x:.0} {y:.0}, hover {:?}", self.hover); }
@@ -1153,6 +1222,7 @@ impl Edit {
             return Act::None;
         }
         if !matches!(hit, Some(Hit::Reset)) { self.reset_armed = None; }
+        if !matches!(hit, Some(Hit::PinDel(_))) { self.gone_armed = None; }
         if hit == Some(Hit::OptBar) { self.bar_press(false, y); return Act::None; }
         // (your own widget twice: onto the workbench)
         if let (true, Some(Hit::Item(i))) = (double, hit) { if self.items[i]["type"] == crate::wcustom::KIND { self.build_open(i); return Act::None; } }
@@ -1206,7 +1276,7 @@ impl Edit {
             Some(Hit::Choice(k, j)) => { if let Some(i) = self.selected { if let Some(Opt { key, ctl: Ctl::Choice(_, l), .. }) = self.options(i).get(k).cloned() { if let Some((v, _)) = l.get(j) { self.set_opt(i, &key, json!(v)); } } } }
             Some(Hit::Colour(k, j)) => { if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k).cloned() { if let Some((v, _)) = wspec::COLOURS.get(j) { self.set_opt(i, &o.key, json!(v)); } } } }
             // (the workbench's own: above)
-            Some(Hit::Go(_) | Hit::Build(_) | Hit::Scrim | Hit::Bench | Hit::Piece(_) | Hit::PieceEdge(..) | Hit::Pieces | Hit::AddPiece(_) | Hit::Row(_) | Hit::RowEye(_) | Hit::RowUp(_) | Hit::RowDown(_) | Hit::Dup | Hit::DelPiece | Hit::Start | Hit::BuildDone) => {}
+            Some(Hit::Go(_) | Hit::Scrim | Hit::Bench | Hit::Piece(_) | Hit::PieceEdge(..) | Hit::Pieces | Hit::AddPiece(_) | Hit::Row(_) | Hit::RowEye(_) | Hit::RowUp(_) | Hit::RowDown(_) | Hit::Dup | Hit::DelPiece | Hit::Start | Hit::BuildDone | Hit::Save | Hit::Import | Hit::Give | Hit::Export(_)) => {}
             // (the picker's card, after it was shut by this press: nothing more)
             Some(Hit::Cp(_)) => {}
             Some(Hit::CpOpen(k)) => {
@@ -1260,6 +1330,11 @@ impl Edit {
             Some(Hit::Cat(c)) => { self.cat = c; self.find.clear(); self.deal_again(); }
             Some(Hit::Card(j)) => { self.raise(j); if let Some(k) = self.cards().get(j) { self.drag = Some(Drag::Card { kind: k.id, face: self.card_face(k.id), pin: false, sx: x, sy: y, out: false, x, y }); } }
             Some(Hit::Pin(j)) => { if let Some(kind) = self.picked { if let Some((face, _)) = crate::widpaint::looks(kind, self.style).get(j).copied() { self.drag = Some(Drag::Card { kind, face, pin: true, sx: x, sy: y, out: false, x, y }); } } }
+            Some(Hit::PinOut(j)) => self.ask = self.saved_pin(j).and_then(crate::ownlib::item).map(crate::ownlib::Ask::Out),
+            // (asked once: there's no getting it back)
+            Some(Hit::PinDel(j)) => if let Some(id) = self.saved_pin(j) {
+                if self.gone_armed.as_ref().is_some_and(|a| a.0 == id && a.1.elapsed().as_secs() < 4) { crate::ownlib::remove(id); self.gone_armed = None; self.hover = None; } else { self.gone_armed = Some((id, Instant::now())); }
+            },
             Some(Hit::Mini(i)) => {
                 if i >= self.items.len() { return Act::None; }
                 let g = geo(&self.items[i], sw, sh);
@@ -1650,6 +1725,8 @@ impl Edit {
                 }
             }
             match sym {
+                Key::Undo => self.step_back(true),
+                Key::Redo => self.step_back(false),
                 Key::Esc => { if self.find.is_empty() { self.step(false); } else { self.find.clear(); self.deal_again(); } }
                 Key::Left | Key::Right => {
                     let cards = self.cards();
@@ -1688,7 +1765,7 @@ impl Edit {
                     let g = geo(&self.items[i], sw, sh);
                     let d = if self.shift { 10.0 } else { 1.0 };
                     // (what stands on the grid of dots: by a dot)
-                    let d = if self.fixed(i) { d * crate::lockdesign::step(sw, sh, self.scales.get(&screen).copied().unwrap_or(1).max(1) as f32) } else { d };
+                    let d = if self.fixed(i) { d * crate::lockdesign::step(self.design, sw, sh, self.scales.get(&screen).copied().unwrap_or(1).max(1) as f32) } else { d };
                     let (dx, dy) = match sym { Key::Left => (-d, 0.0), Key::Right => (d, 0.0), Key::Up => (0.0, -d), _ => (0.0, d) };
                     let it = &mut self.items[i];
                     it["x"] = ((g.x + dx).clamp(0.0, (sw - g.bw).max(0.0)) / sw).into();
@@ -1719,8 +1796,16 @@ impl Edit {
         self.mark_all_done();
     }
 
+    /// a screen that went while its widgets were arranged: the bar of buttons goes to another
+    pub fn screen_gone(&mut self, name: &str) {
+        self.screens.retain(|s| s.0 != name);
+        if self.focused == name { self.focused = self.first(); self.drag = None; self.hover = None; }
+    }
+
     /// kept: the items as they are now
     pub fn save(&mut self) -> bool {
+        // (what's still being typed too: shut with its key, the words were gone)
+        self.field_accept();
         if !self.changed { return true; }
         let mut more = self.pw_kept();
         let saved = if let Some(d) = self.design {
@@ -1749,6 +1834,48 @@ pub enum Key { Esc, Enter, Back, Delete, Left, Right, Up, Down, Undo, Redo, Dup,
 #[cfg(test)]
 mod edit_test {
     use super::*;
+
+    /// the lock screen's widgets are on every screen unless each has its own: in the editor too, and
+    /// the one pressed is then that screen's to change
+    #[test]
+    fn what_is_on_every_screen_is_in_the_editor_on_every_screen() {
+        let mut e = Edit::new(vec![("A".into(), (1920.0, 1080.0)), ("B".into(), (1280.0, 800.0))], "A".into(), false);
+        e.lock = true;
+        e.items = vec![json!({ "id": "c", "type": "clock", "face": "lumen", "x": 0.3, "y": 0.2, "w": 200, "h": 200, "screen": "B" })];
+        e.cache = vec![None];
+        assert_eq!((e.on("A").len(), e.on("B").len()), (0, 1));
+        e.mirror = true;
+        assert_eq!((e.on("A").len(), e.on("B").len()), (1, 1));
+        e.taken_on(0, "A");
+        assert_eq!(e.screen_of(0), "A");
+        e.clear_screen("B");
+        assert!(e.items.is_empty());
+    }
+
+    /// a screen that goes takes only itself: the buttons and the keys are another's
+    #[test]
+    fn a_screen_that_goes() {
+        let mut e = Edit::new(vec![("A".into(), (1920.0, 1080.0)), ("B".into(), (1280.0, 800.0))], "B".into(), false);
+        e.screen_gone("B");
+        assert!(e.focused == "A" && e.screens.len() == 1);
+        e.screen_gone("A");
+        assert!(e.screens.is_empty() && e.focused.is_empty());
+    }
+
+    /// what's typed is one change, what's pressed after it another
+    #[test]
+    fn a_word_typed_is_its_own_change() {
+        let mut e = edit(vec![json!({ "id": "n", "type": "note", "face": "", "x": 0.1, "y": 0.1, "w": 300, "h": 160, "screen": "A", "opts": { "text": "a" } })]);
+        e.selected = Some(0);
+        e.mark_all();
+        e.set_opt(0, "one", json!("1"));
+        e.mark_all_done();
+        assert_eq!(e.undo.len(), 1);
+        e.press("A", None, 900.0, 900.0);
+        e.release("A");
+        e.step_back(true);
+        assert!(e.items[0]["opts"]["one"].is_null() && e.items[0]["opts"]["text"] == "a", "{}", e.items[0]);
+    }
 
     #[test]
     fn a_right_click_offers_a_copy() {
@@ -1830,7 +1957,7 @@ mod edit_test {
         let mut p = crate::draw::Painter::new();
         let media = crate::widgets::Media::default();
         let sm = Sample { media: &media, art: None, lyrics: &[], line: None, weather: None, avatar: None };
-        for d in [Design::Tuner, Design::Outline, Design::Record, Design::Rail, Design::Dots, Design::Porthole, Design::Away] {
+        for d in [Design::Tuner, Design::Outline, Design::Record, Design::Rail, Design::Dots, Design::Porthole, Design::Away, Design::Slab, Design::Dunes] {
             let mut e = Edit::new(vec![("A".into(), (1920.0, 1080.0)), ("B".into(), (1080.0, 1920.0))], "A".into(), true);
             e.design = Some(d); e.places = HOME; e.pw = None; e.pw_at = None;
             e.items = vec![json!({ "id": "w1", "type": "clock", "face": "digital", "screen": "A", "x": 0.1, "y": 0.1, "w": 300, "h": 100, "dh": 1080.0 })];
@@ -1899,6 +2026,7 @@ mod edit_test {
     fn the_style_has_room() {
         for (w, h) in [(1280.0f32, 720.0f32), (1366.0, 768.0), (1536.0, 864.0), (1892.0, 1052.0), (1920.0, 1080.0), (2560.0, 1440.0), (3440.0, 1440.0), (1080.0, 1920.0)] {
             crate::widpaint::style_clear(w, h);
+            crate::widpaint::bench_bar_fits(w, h);
         }
     }
     #[test]

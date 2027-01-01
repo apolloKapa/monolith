@@ -395,7 +395,8 @@ impl Backend for UdevData {
         let mode_changed = mode_changed || old.mirror_of() != new.mirror_of();
         if on_now && want_on && !mode_changed {
             // (one showing another has no place of its own to move to)
-            if new.mirror_of().is_some() {
+            // (but for one whose other screen is unplugged: it's a desktop of its own for now)
+            if state.backend_data.mirrors.iter().any(|(o, _)| o.name() == name) {
                 return Ok(());
             }
             return crate::outman::place_live(state, name, new);
@@ -662,6 +663,7 @@ pub fn run_udev() {
                         lease_global.suspend();
                     }
                 }
+                data.hidden_tick();
             }
             SessionEvent::ActivateSession => {
                 info!("resuming session");
@@ -694,6 +696,12 @@ pub fn run_udev() {
                     // up then: now. It stayed dark till it was unplugged again)
                     data.handle.insert_idle(move |data| data.device_changed(node));
                 }
+                // (you're back: the screens on, if they went off for idleness meanwhile. They stayed dark
+                // till a key was pressed)
+                data.handle.insert_idle(|data| {
+                    data.screens_power(true);
+                    data.extras.idle.notify_activity(&data.seat);
+                });
                 // (the night light's colours: another desktop may have set its own)
                 data.handle.insert_idle(|data| data.gamma_again());
             }
@@ -908,13 +916,19 @@ pub fn run_udev() {
             state.pretend_udev();
             let own = Instant::now();
             let turn = crate::slow::span("the windows' own turn");
+            let part = crate::part::span(7);
             let moving = state.wm_tick();
+            drop(part);
+            let part = crate::part::span(8);
             state.space.refresh();
             state.popups.cleanup();
+            drop(part);
+            let part = crate::part::span(9);
             // (resting screens drawn again when something said it changed, something moves, or
             // the windows, panels, focus or pointer aren't where they were: a change made some
             // way that said nothing (an X11 window mapped, a timer in the WM))
             let now = state.scene_sig();
+            drop(part);
             crate::redraw::loop_stats(own.elapsed());
             let said = crate::redraw::take();
             let busy = said || moving || now != scene;
@@ -925,10 +939,13 @@ pub fn run_udev() {
             drop(turn);
             let _slow = crate::slow::span("the apps written to");
             // (an app that can't be written to is the library's to close: never a reason to stop)
+            let part = crate::part::span(10);
             if let Err(e) = display_handle.flush_clients() {
                 tracing::warn!("the apps couldn't all be written to: {e}");
             }
+            drop(part);
             crate::redraw::trace_loop(own.elapsed());
+            let _part = crate::part::span(11);
             // (memory kept small: mem.rs)
             crate::mem::tick(busy);
             // (what captures were drawn on, let go once no one captures)
@@ -2939,6 +2956,7 @@ fn render_surface<'a>(
     if let Some(p) = part.filter(|_| !renderer.is_single()) {
         return render_scaled(surface, renderer, elements, clear_color, output, dnd_icon, cursor_status, space, p);
     }
+    let _part = crate::part::span(4);
     let (rendered, mut states) = surface
         .drm_output
         .render_frame(renderer, &elements, clear_color, frame_mode)
@@ -2961,12 +2979,16 @@ fn render_surface<'a>(
             ) => SwapBuffersError::from(err),
             _ => unreachable!(),
         })?;
+    drop(_part);
     if let Some(s) = scene_states {
         states.states.extend(s.states);
     }
 
+    let _part = crate::part::span(12);
     update_primary_scanout_output(space, output, dnd_icon, cursor_status, &states);
+    drop(_part);
 
+    let _part = crate::part::span(5);
     if rendered {
         let output_presentation_feedback = take_presentation_feedback(output, space, &states);
         surface

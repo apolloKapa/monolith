@@ -13,10 +13,33 @@ static DIRTY: AtomicBool = AtomicBool::new(false);
 pub const IDLE_POLL: Duration = Duration::from_millis(200);
 
 /// something may look different now: a client's request, input, an IPC command
+#[track_caller]
 pub fn dirty() {
     DIRTY.store(true, Ordering::Relaxed);
     CHANGES.fetch_add(1, Ordering::Relaxed);
+    if crate::part::on() {
+        SAID_ALL.fetch_add(1, Ordering::Relaxed);
+        let at = std::panic::Location::caller();
+        let mut w = WHO.lock().unwrap_or_else(|e| e.into_inner());
+        match w.iter_mut().find(|x| x.0 == at.file() && x.1 == at.line()) {
+            Some(x) => x.2 += 1,
+            None => w.push((at.file(), at.line(), 1)),
+        }
+    }
 }
+
+/// (for BEDROCK_REDRAW_LOG: who said so, by the line it was said at)
+static WHO: std::sync::Mutex<Vec<(&'static str, u32, u64)>> = std::sync::Mutex::new(Vec::new());
+
+fn who_said() -> String {
+    let mut w = std::mem::take(&mut *WHO.lock().unwrap_or_else(|e| e.into_inner()));
+    w.sort_by_key(|x| std::cmp::Reverse(x.2));
+    w.iter().take(6).map(|(f, l, n)| format!(" {}:{l} {n}", f.rsplit('/').next().unwrap_or(f))).collect()
+}
+
+/// (for BEDROCK_REDRAW_LOG: how often something said the picture may have changed)
+static SAID_ALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 
 static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -178,7 +201,7 @@ pub fn loop_stats(took: Duration) {
     let t = g.get_or_insert_with(std::time::Instant::now);
     if t.elapsed() >= Duration::from_secs(5) {
         let (n, ns) = (N.swap(0, Ordering::Relaxed), NS.swap(0, Ordering::Relaxed));
-        tracing::info!("loop: {n} passes in 5 s, their own work {:.1} ms in all ({:.1} µs each)", ns as f64 / 1e6, if n > 0 { ns as f64 / n as f64 / 1e3 } else { 0.0 });
+        tracing::info!("loop: {n} passes in 5 s, their own work {:.1} ms in all ({:.1} µs each); a change said {} times (by{}){}", ns as f64 / 1e6, if n > 0 { ns as f64 / n as f64 / 1e3 } else { 0.0 }, SAID_ALL.swap(0, Ordering::Relaxed), who_said(), crate::part::say());
         *t = std::time::Instant::now();
     }
 }

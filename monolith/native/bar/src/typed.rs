@@ -220,9 +220,26 @@ pub fn latin(sym: smithay_client_toolkit::seat::keyboard::Keysym) -> smithay_cli
         K::Greek_psi | K::Greek_PSI | K::Cyrillic_es | K::Cyrillic_ES => K::c,
         K::Greek_chi | K::Greek_CHI | K::Cyrillic_che | K::Cyrillic_CHE => K::x,
         K::Greek_omega | K::Greek_OMEGA | K::Cyrillic_em | K::Cyrillic_EM => K::v,
-        K::Greek_finalsmallsigma | K::Greek_SIGMA | K::Cyrillic_ya | K::Cyrillic_YA => K::z,
+        // (Greek's Z is ζ; ς is on the W: Ctrl+Z did nothing, and Ctrl+W undid)
+        K::Greek_zeta | K::Greek_ZETA | K::Cyrillic_ya | K::Cyrillic_YA => K::z,
         _ => sym,
     }
+}
+
+/// a key as it comes in, for Ctrl's shortcuts, wherever they are: a letter of another alphabet
+/// (Greek, Russian, Hebrew, …) is the Latin one on that key, and Shift alone says which case it's
+/// in (with Caps Lock on, Ctrl+Z did again what it should have undone). Only five letters were
+/// known before, in some places: Ctrl+Y, D, S and F did nothing with those keyboards on
+pub fn for_ctrl(sym: smithay_client_toolkit::seat::keyboard::Keysym, code: u32, shift: bool) -> smithay_client_toolkit::seat::keyboard::Keysym {
+    use smithay_client_toolkit::seat::keyboard::Keysym as K;
+    const ROWS: [(u32, &str); 3] = [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")];
+    let l = match sym.key_char() {
+        Some(c) if c.is_ascii_alphabetic() => c,
+        // (past the Latin letters: é, ß and ı are letters of keyboards that have the Latin ones too)
+        Some(c) if c.is_alphabetic() && c as u32 >= 0x370 => match ROWS.iter().find_map(|(from, r)| r.chars().nth(code.checked_sub(*from)? as usize)) { Some(l) => l, None => return latin(sym) },
+        _ => return sym,
+    };
+    K::from_char(if shift { l.to_ascii_uppercase() } else { l.to_ascii_lowercase() })
 }
 
 /// the keys every text field has, the same everywhere: Ctrl+A selects all of it, Ctrl+C copies
@@ -457,22 +474,27 @@ impl Painter {
         let new: Vec<char> = s.chars().collect();
         if f.chars.len() != new.len() || kept(&f.chars, &new) != new.len() {
             let pre = kept(&f.chars, &new);
+            // (typed or taken out in the middle: what comes after it stays as it is. All of it
+            // went and came in again letter by letter, at every key)
+            let post = f.chars[pre..].iter().rev().zip(new[pre..].iter().rev()).take_while(|(a, b)| a.0 == **b).count();
             // (a field not drawn in a while whose text is another one altogether, a menu opened
             // again say, or a whole page of text at once: it's simply there)
             let stale = f.seen.elapsed() > Duration::from_millis(1200) && (new.is_empty() || pre == 0);
-            if stale || new.len() > pre + 48 {
+            if stale || new.len() > pre + post + 48 {
                 f = Field::at(s, width, now);
             } else {
                 let mut gx: f32 = f.chars[..pre].iter().map(|c| self.advance(c.0, px, k)).sum();
-                for i in pre..f.chars.len() {
+                for i in pre..f.chars.len() - post {
                     let ch = f.chars[i].0;
                     if f.ghosts.len() < 48 { f.ghosts.push((ch, gx, now)); }
                     gx += self.advance(ch, px, k);
                 }
+                let rest = f.chars.split_off(f.chars.len() - post);
                 f.chars.truncate(pre);
-                for (i, &ch) in new[pre..].iter().enumerate() {
+                for (i, &ch) in new[pre..new.len() - post].iter().enumerate() {
                     f.chars.push((ch, now + Duration::from_secs_f32((i as f32 * STAGGER).min(0.25) * t_in / (IN_MS / 1000.0))));
                 }
+                f.chars.extend(rest);
                 if f.empty != new.is_empty() { f.empty = new.is_empty(); f.flip = now; }
             }
         }
@@ -569,6 +591,42 @@ mod tests {
     use super::*;
 
     fn canvas(w: u32, h: u32) -> tiny_skia::Pixmap { tiny_skia::Pixmap::new(w, h).unwrap() }
+
+    /// Ctrl's letters whatever the keyboard writes: the Latin one on that key
+    #[test]
+    fn ctrl_letters_on_any_keyboard() {
+        use smithay_client_toolkit::seat::keyboard::Keysym as K;
+        let f = |c: char, code, shift| for_ctrl(K::from_char(c), code, shift);
+        for (c, code, want) in [('ζ', 44, K::z), ('ς', 17, K::w), ('σ', 31, K::s), ('Σ', 31, K::s), ('υ', 21, K::y), ('δ', 32, K::d), ('φ', 33, K::f), ('я', 44, K::z), ('н', 21, K::y), ('ы', 31, K::s), ('ז', 44, K::z)] {
+            assert_eq!(f(c, code, false), want, "{c}");
+        }
+        assert_eq!(for_ctrl(K::Greek_zeta, 44, false), K::z, "by its own name too");
+        // (Caps Lock on: undo stays undo; Shift: again)
+        assert_eq!((f('Z', 44, false), f('z', 44, true), f('Ζ', 44, true)), (K::z, K::Z, K::Z));
+        // (AZERTY's letters are where they say, and what isn't a letter is left alone)
+        assert_eq!((f('a', 16, false), f('é', 3, false), for_ctrl(K::Return, 28, false), for_ctrl(K::XF86_Paste, 0, false)), (K::a, K::from_char('é'), K::Return, K::XF86_Paste));
+    }
+
+    /// a letter typed or taken out in the middle: the ones after it don't come in anew
+    #[test]
+    fn typing_in_the_middle_leaves_the_rest() {
+        let mut p = Painter::new();
+        let mut a = canvas(400, 40);
+        let col = Color::from_rgba8(230, 230, 230, 255);
+        let id = 771_001;
+        let mut show = |t: &str| { p.typed(&mut a.as_mut(), id, t, 10.0, 20.0, 16.0, col, 0); };
+        show("abcdef");
+        let long_ago = Instant::now() - Duration::from_secs(9);
+        FIELDS.with(|m| for c in &mut m.borrow_mut().get_mut(&id).unwrap().chars { c.1 = long_ago; });
+        show("abcXdef");
+        let now = |k: &str| FIELDS.with(|m| { let m = m.borrow(); let f = &m[&id]; assert_eq!(f.chars.iter().map(|c| c.0).collect::<String>(), k); (f.chars.iter().map(|c| c.1 == long_ago).collect::<Vec<_>>(), f.ghosts.len()) });
+        assert_eq!(now("abcXdef"), (vec![true, true, true, false, true, true, true], 0));
+        show("acXdef");
+        assert_eq!(now("acXdef").1, 1, "only the b goes");
+        show("aaXdef");
+        show("aaaXdef");
+        assert_eq!(now("aaaXdef").0.len(), 7);
+    }
 
     #[test]
     fn a_settled_letter_is_drawn_exactly_as_text_is() {

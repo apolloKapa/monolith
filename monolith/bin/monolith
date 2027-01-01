@@ -30,7 +30,10 @@
 #   monolith phone [pair]                        your Android phone's screen in a window (scrcpy); pair: over Wi-Fi, once
 #   monolith widgets [lock]                      arrange the desktop's (or lock screen's) widgets
 #   monolith widgets make                         a widget of your own, put together from pieces
-#   monolith timer <minutes> | record [region]
+#   monolith widgets import FILE                  a widget somebody exported, among yours
+#   monolith timer <minutes> | timer stop | record [region]
+#   monolith toggle NAME                         a quick switch: wifi, bluetooth, airplane, dnd, nightlight, awake, game, dark, dock, power-mode, language
+#   monolith power [sleep | restart | off]       the power menu, or that at once
 #   monolith sound-check                         sound without systemd: check it as at login, fix it if broken
 #   monolith set <setting> <json> | get <setting>
 #   monolith install [--update] [--offline]       update Monolith, or change the install's choices (offline: the copy downloaded last time)
@@ -134,6 +137,14 @@ native_bin() {
 }
 native_on() { native_bin >/dev/null; }
 
+# whether KEY's shortcut is Chisel's own (KEYS.PY KEY)
+chisel_has_key() {
+    python3 "$1" list 2>/dev/null | CK="$2" python3 -c 'import json, os, sys
+n = lambda t: "".join(str(t).split()).lower()
+it = [i for i in json.load(sys.stdin).get("items", []) if n(i.get("key")) == n(os.environ["CK"]) and not i.get("off")]
+sys.exit(0 if it and all("clicker toggle" in str(i.get("action", "")).replace(chr(34), "") for i in it) else 1)' 2>/dev/null
+}
+
 # --- the apps the keys open (Mod+C terminal, Mod+B browser, Mod+E files, Mod+Escape tasks) ---
 # a .desktop id started as the launcher does (gio, else gtk-launch, else its Exec line)
 launch_desktop() {
@@ -214,10 +225,13 @@ native_ipc() {
         "desk maximize") "$(native_bin)" msg desk maximize ;;
         "desk show") "$(native_bin)" msg desk show ;;
         "appimages open") "$(native_bin)" msg appimages ;;
+        "widgets import") "$(native_bin)" msg widgets import "$3" ;;
         "widgets edit") "$(native_bin)" msg widgets "${3:-desktop}" ;;
         "status toggle") "$(native_bin)" msg autohide ;;
         "hub toggle") "$(native_bin)" msg page "${3:-search}" ;;
         "tasks record") if [ "$3" = true ]; then "$(native_bin)" msg record region; else "$(native_bin)" msg record; fi ;;
+        toggle\ *) "$(native_bin)" msg "toggle $2" ;;
+        power\ *) "$(native_bin)" msg "power $2" ;;
         "tasks timer") "$(native_bin)" msg "timer ${3:-0}" ;;
         "welcome open") "$(native_bin)" msg welcome ;;
         "dock edit") "$(native_bin)" msg "dock edit" ;;
@@ -334,7 +348,8 @@ native_msg() {
         volume|audio|sound) "$(native_bin)" msg page sound ;;
         # (Mod+V: the side panel, notifications with the time, the weather, the month and the song)
         sidebar|side|panel) "$(native_bin)" msg page sidebar ;;
-        notifications|notifs) "$(native_bin)" msg hub ;;
+        # (the list under the bar's bell; it opened the control center (#137))
+        notifications|notifs) "$(native_bin)" msg page notifications ;;
         calendar|clock) "$(native_bin)" msg calendar ;;
         network|wifi) "$(native_bin)" msg network ;;
         music|media) "$(native_bin)" msg media ;;
@@ -345,6 +360,8 @@ native_msg() {
         keyboard|osk) "$(native_bin)" msg keyboard ;;
         autohide) "$(native_bin)" msg autohide ;;
         autostart) "$(native_bin)" msg settings software ;;
+        monitor|sysmon) "$(native_bin)" msg cc monitor ;;
+        cc-overview) "$(native_bin)" msg cc overview ;;
         *) "$(native_bin)" msg page "$(page_for "$1")" ;;
     esac
 }
@@ -1346,14 +1363,13 @@ case "$1" in
                             *'"ok": true'*) ;;
                             *"already used"*)
                                 # (its own, left from a Chisel that was killed: it has it already)
-                                python3 "$k" list 2>/dev/null | CK="$4" python3 -c 'import json, os, sys
-n = lambda t: "".join(str(t).split()).lower()
-it = [i for i in json.load(sys.stdin).get("items", []) if n(i.get("key")) == n(os.environ["CK"]) and not i.get("off")]
-sys.exit(0 if it and all("clicker toggle" in str(i.get("action", "")).replace(chr(34), "") for i in it) else 1)' 2>/dev/null && { echo ok; exit 0; }
+                                chisel_has_key "$k" "$4" && { echo ok; exit 0; }
                                 echo taken; exit 0 ;;
                             *) echo no; exit 0 ;;
                         esac ;;
-                    give) python3 "$k" remove "$4" >/dev/null 2>&1 ;;
+                    # (only while it's Chisel's: given to a shortcut of yours meanwhile, in Settings,
+                    # that shortcut was deleted when Chisel closed)
+                    give) if chisel_has_key "$k" "$4"; then python3 "$k" remove "$4" >/dev/null 2>&1; else echo ok; exit 0; fi ;;
                     *) echo "monolith chisel key take KEY | give KEY" >&2; exit 1 ;;
                 esac
                 # (Bedrock: its own copy of the keys made again and read, or the key worked only
@@ -1390,8 +1406,27 @@ sys.exit(0 if it and all("clicker toggle" in str(i.get("action", "")).replace(ch
             exit "$_ok" ;;
         *) echo "monolith phone: pair, or nothing" >&2; exit 1 ;;
         esac ;;
-    widgets) ipc widgets edit "${2:-desktop}" ;;
-    timer) case "${2:-0}" in *[!0-9]*) echo "monolith timer: minutes as a whole number, like 25" >&2; exit 1 ;; esac; ipc tasks timer "${2:-0}" ;;
+    widgets)
+        if [ "${2:-}" = import ]; then
+            [ -f "${3:-}" ] || { echo "monolith widgets import: the widget's file, like \"Name.monolith-widget.json\"" >&2; exit 1; }
+            ipc widgets import "$(cd "$(dirname -- "$3")" && pwd)/$(basename -- "$3")"
+        else ipc widgets edit "${2:-desktop}"; fi ;;
+    # a quick switch flipped (for a key): what it is now is said on the screen
+    toggle)
+        case "${2:-}" in
+            dnd|do-not-disturb) t=dnd ;; wifi|wi-fi) t=wifi ;; bluetooth|airplane|power-mode|language|awake|game|dock|dark) t="$2" ;;
+            nightlight|night-light) t=nightlight ;;
+            *) echo "usage: monolith toggle wifi | bluetooth | airplane | dnd | nightlight | awake | game | dark | dock | power-mode | language" >&2; exit 1 ;;
+        esac
+        ipc toggle "$t" ;;
+    power)
+        case "${2:-}" in
+            "") ipc hub toggle power ;;
+            sleep|restart|off) ipc power "$2" ;;
+            *) echo "usage: monolith power [sleep | restart | off]   (nothing after it: the power menu)" >&2; exit 1 ;;
+        esac ;;
+    timer) [ "${2:-}" = stop ] && set -- timer 0
+           case "${2:-0}" in *[!0-9]*) echo "monolith timer: minutes as a whole number, like 25" >&2; exit 1 ;; esac; ipc tasks timer "${2:-0}" ;;
     record-menu) ipc capture start video last false ;;
     # (`wallpaper set FILE`: handed over as it is, whatever is in its name; it answers itself, so
     # Strata's "Use as wallpaper" can say how it went. #81)
@@ -1581,6 +1616,7 @@ sys.exit(0 if it and all("clicker toggle" in str(i.get("action", "")).replace(ch
         mv "$home_now" "$tmp/share" && mv "$old/share" "$home_now" || { [ -d "$home_now" ] || mv "$tmp/share" "$home_now"; rm -f "$bins"/.*.next; echo "It couldn't be swapped. Nothing was changed." >&2; exit 1; }
         # (what other parts keep in there, the shells Monolith replaced, stays where it is)
         [ -d "$tmp/share/replaced" ] && [ ! -e "$home_now/replaced" ] && mv "$tmp/share/replaced" "$home_now/replaced"
+        [ -d "$tmp/share/plugins" ] && [ ! -e "$home_now/plugins" ] && mv "$tmp/share/plugins" "$home_now/plugins"
         # (the record of what's installed: with the newer one's in it, the look for updates said "up to
         # date". One kept before the record was kept too: no commit known, so the newest is offered)
         rec="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/version"

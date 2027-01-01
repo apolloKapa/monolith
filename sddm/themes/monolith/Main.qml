@@ -38,7 +38,7 @@ Rectangle {
     // each is a file of its own in designs/: one that can't be shown (a mistake in it, a file that's
     // gone) leaves the plain one, never a login screen with nothing on it
     readonly property var designs: ({ "orbit": "Orbit", "split": "Split", "poster": "Poster", "terminal": "Terminal", "card": "Card",
-        "everyone": "Everyone", "whereto": "WhereTo", "monolith": "Monolith", "panels": "Panels", "ticket": "Ticket", "plan": "Plan" })
+        "everyone": "Everyone", "whereto": "WhereTo", "monolith": "Monolith", "panels": "Panels", "ticket": "Ticket", "plan": "Plan", "slab": "Slab", "dunes": "Dunes" })
     readonly property string design: designs[cfg("design", "")] !== undefined && deco.status !== Loader.Error ? cfg("design", "") : "plain"
     // ── a design that lays the whole screen out itself says `full: true` in its file. It draws its
     // own clock, session button and power buttons; the password box, its arrow, your picture, the
@@ -48,11 +48,14 @@ Rectangle {
     //   boxInk boxCaret boxHintInk dot dotGap    the dots, the caret, the word in the empty box
     //   goW goH goGap goRadius goFill goInk goSize goText goFont goAlways goOut goLine   the arrow
     //   faceX faceY faceSize faceFill faceInk    your picture (faceSize 0: none)
-    //   noteX noteY noteInk noteBad              "Wrong password", Caps Lock (noteX its middle)
+    //   noteX noteY noteInk noteBad noteSize     "Wrong password", Caps Lock (noteX its middle)
     //   menuX menuY menuW menuDown               the sessions' list (menuY the edge it opens from)
     //   covers                                   nothing of the background shows: it isn't drawn
     //   rests                                    left idle, it fades its own things by `ui.awake` and keeps its scene
     //   grows                                    how much bigger Size may make it (1.2: a fifth), room allowing
+    //   cant                                     true: it can't be drawn on this PC, the Monolith design instead
+    //   leave, function leaving()                the password was right: how long (ms) the window stays for its
+    //                                            ending (two seconds at most), and the word to begin it
     //   function key(key, modifiers)             a key the password box got first: true = taken
     // What it doesn't say stays as the plain design has it ──
     readonly property bool full: design !== "plain" && deco.item !== null && deco.item.full === true
@@ -252,7 +255,15 @@ Rectangle {
         target: root.live ? sddm : null
         // logged in: the greeter quits by itself (left to SDDM it didn't exit in the 5 s it
         // waits, "Process crashed" at every login, and stayed running all session, ~200 MB)
-        function onLoginSucceeded() { root.keepLength(); Qt.quit(); }
+        // (SDDM closes the window at this word; a design with an ending has it stay a moment more. The
+        // desktop is starting meanwhile and takes the screen when it's there: nothing waits for this)
+        function onLoginSucceeded() {
+            root.keepLength();
+            const ms = root.full ? Math.max(0, Math.min(2000, Number(root.opt("leave", 0)) || 0)) : 0;
+            if (ms === 0) { root.leave(); return; }
+            root.goneBy = true; gone.interval = ms; gone.start();
+            try { deco.item.leaving(); } catch (e) { gone.stop(); root.leave(); }
+        }
         function onLoginFailed() {
             // (SDDM says it twice for one try: the second one changed what the first had said)
             if (!root.busy) return;
@@ -272,6 +283,11 @@ Rectangle {
             pwd.forceActiveFocus();
         }
     }
+    property bool goneBy: false
+    // (closing the window is what ends the login screen: SDDM's doesn't listen to Qt.quit())
+    function leave() { const w = root.Window.window; if (w) w.close(); Qt.quit(); }
+    Timer { id: gone; onTriggered: root.leave() }
+    Connections { target: root.Window.window; function onClosing(e) { if (root.goneBy && gone.running) e.accepted = false; } }
     Timer { id: msgTimer; interval: 4000; onTriggered: root.message = "" }
 
     // ── no password (Settings → Lock & login → Login screen): the accounts SDDM lets in without
@@ -434,6 +450,10 @@ Rectangle {
         Component.onCompleted: { const f = root.designs[root.cfg("design", "")]; if (f !== undefined) setSource("designs/" + f + ".qml", { "ui": root }); }
     }
 
+    // (drawn on the graphics card, and it can't here: the picture of a slab instead)
+    readonly property bool cantDraw: deco.item !== null && deco.item.cant === true
+    onCantDrawChanged: if (cantDraw) Qt.callLater(() => deco.setSource("designs/Monolith.qml", { "ui": root }))
+
     // fine grain over all of it, the design too (a small picture, repeated at the screen's own pixels)
     Image {
         z: 20
@@ -516,7 +536,9 @@ Rectangle {
         height: pill.height + 40 * root.s
         x: root.full ? root.opt("boxX", root.across(width)) : root.design === "terminal" ? 80 * root.s + 150 * root.s : root.across(width)
         y: root.full ? root.opt("boxTop", root.boxY - pill.height / 2) : root.boxY - pill.height / 2 + (1 - root.part(0.25, 0.6)) * 24 * root.s
-        opacity: root.part(0.25, 0.6) * root.awake
+        opacity: root.part(0.25, 0.6) * root.awake * staying
+        property real staying: root.goneBy ? 0 : 1
+        Behavior on staying { NumberAnimation { duration: 250 } }
         transform: Translate { id: shakeX }
 
         Rectangle {
@@ -812,7 +834,7 @@ Rectangle {
                 : learning ? root.cfg("t_learn", "Press Enter this once, it's done for you from then on") : ""
             color: root.message !== "" ? root.opt("noteBad", c.error) : root.opt("noteInk", c.sub)
             font.family: root.font
-            font.pixelSize: 14 * root.s
+            font.pixelSize: root.opt("noteSize", 14 * root.s)
             font.weight: Font.Medium
             opacity: text !== "" ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 200 } }

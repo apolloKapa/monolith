@@ -17,6 +17,9 @@ const KEEP: &[&str] = &["welcome", "launches", "updates", "notes", "software", "
     // (your starred wallpapers: each switch put back those of the day the profile was saved, and
     // the ones starred since lost their star)
     "wallpaper.favourites",
+    // (as are the lyrics picked for each song, the apps you starred or hid in the launcher, the ones
+    // whose notifications are off, your limits for apps, your phone's address)
+    "lyrics.files", "search.favorites", "search.hidden", "notifications.muted", "wellbeing.limits", "phone.address",
     // (game mode's switches with it: a profile saved while "Strip the shell down" was on turned
     // it on again when it was switched to, over your own "off", and the animations stopped (#39))
     "gaming",
@@ -105,6 +108,28 @@ fn bedrock_merged(from_profile: &str, now: &str) -> String {
     for p in toml_parts(now).into_iter().filter(|p| screens(&p.0)) { if !out.ends_with("\n\n") { out.push('\n'); } out.push_str(&p.1); }
     out
 }
+/// what a file was kept as <file>.before-profile; an older copy with something else in it stays, dated
+fn keep_before(f: &std::path::Path, now: &str) -> bool {
+    let to = std::path::PathBuf::from(format!("{}.before-profile", f.display()));
+    match std::fs::read(&to) {
+        Ok(had) if had == now.as_bytes() => return true,
+        Ok(_) => {
+            let at = std::fs::metadata(&to).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            let mut aside = std::path::PathBuf::from(format!("{}-{at}", to.display()));
+            let mut n = 2;
+            while aside.exists() { aside = std::path::PathBuf::from(format!("{}-{at}-{n}", to.display())); n += 1; }
+            if std::fs::rename(&to, &aside).is_err() { return false; }
+        }
+        Err(_) => {}
+    }
+    put_back(&to, now)
+}
+/// written whole or not at all, with the rights the file had
+fn put_back(f: &std::path::Path, text: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(f).map_or(0o644, |m| m.permissions().mode() & 0o7777);
+    write_whole(f, text) && { let _ = std::fs::set_permissions(f, std::fs::Permissions::from_mode(mode)); true }
+}
 /// a full profile's files written back (each kept as <file>.before-profile first); what changed
 fn files_back(files: &Value) -> Vec<&'static str> {
     let (c, h) = (conf(), home());
@@ -124,8 +149,10 @@ fn files_back(files: &Value) -> Vec<&'static str> {
         let t = if *k == "bedrock" { bedrock_merged(&t, &now) } else { t };
         if t == now { continue; }
         if let Some(d) = std::path::Path::new(&f).parent() { let _ = std::fs::create_dir_all(d); }
-        if !now.is_empty() { let _ = std::fs::write(format!("{f}.before-profile"), &now); }
-        if std::fs::write(&f, t).is_ok() { done.push(*k); }
+        // (yours are kept before, or it isn't touched. From one profile to another the copy was written
+        // over with the first one's: one that's there already moves aside, under its own time)
+        if !now.is_empty() && !keep_before(std::path::Path::new(&f), &now) { continue; }
+        if put_back(std::path::Path::new(&f), &t) { done.push(*k); }
     }
     done
 }
@@ -447,6 +474,11 @@ pub fn import_from(path: &str) -> Result<String, String> {
     if !backup { return Err("Use Share a profile → Import for shared profiles".into()); }
     // (what you had, kept; the profile you're on stays named until this has worked, #539)
     save_as("Before the backup", true, false)?;
+    // (and your notes and the rest that's yours: a profile never holds those. Notes written since the
+    // backup was made were in neither; each time its own copy)
+    let was = crate::settings::path();
+    let copy = was.with_file_name(format!("next.json.before-backup-{}", now_text().replace(':', "-").chars().take(19).collect::<String>()));
+    if was.exists() && !std::fs::read(&was).is_ok_and(|t| crate::secure::write_private(&copy, &t)) { return Err("Couldn't keep a copy of your settings as they are".into()); }
     // (straight in: no file in your profiles for it, #538; shortcuts never come in from a file)
     let j = json!({ "wallpaper": v.get("wallpaper").and_then(|w| w.as_bool()).unwrap_or(true), "screens": v["screens"], "data": data });
     apply_data(&j, None, !backup)
@@ -606,5 +638,27 @@ mod full_tests {
         assert!(!mine);
         let (_, mine) = restorable(&json!({ "monolith": "backup", "data": { "bar": {} } })).unwrap();
         assert!(mine);
+    }
+}
+
+#[cfg(test)]
+mod kept_before {
+    /// from one profile to another and on: your own file is still there, whatever the copies are called
+    #[test]
+    fn two_profiles_in_a_row_keep_yours() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("monolith-prof-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("keys.kdl");
+        std::fs::write(&f, "mine").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for (now, new) in [("mine", "one"), ("one", "two"), ("two", "one"), ("one", "two")] {
+            assert!(super::keep_before(&f, now) && super::put_back(&f, new));
+        }
+        let all: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+        assert!(all.iter().any(|t| t == "mine"), "{all:?}");
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o644);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

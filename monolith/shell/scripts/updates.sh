@@ -37,8 +37,9 @@ try:
         for c in json.load(sys.stdin).get("commits", []): line(c["commit"]["message"])
 except Exception: pass'
 
-# a git checkout: plain git
-if git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+# a git checkout of Monolith: plain git. (Not a home folder that is a repository itself, with Monolith
+# installed somewhere in it: its owner's own commits came as Monolith's updates, and Update pulled those)
+if git -C "$dir" ls-files --error-unmatch scripts/updates.sh >/dev/null 2>&1; then
     case "$1" in
         check)
             git -C "$dir" fetch -q 2>/dev/null || { curl -sS -o /dev/null --max-time 20 https://github.com/robots.txt 2>/dev/null && exit 3; exit 2; }                # (unreachable: the last answer stands, #924)

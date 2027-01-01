@@ -502,7 +502,7 @@ mod tests {
     }
 
     use super::*;
-    fn note(id: u32, app: &str) -> Note { Note { id, app: app.into(), summary: "S".into(), body: String::new(), actions: vec![], critical: false, quiet: false, icon: String::new(), expires: None, at: std::time::SystemTime::now(), paused: None, born: Instant::now() } }
+    fn note(id: u32, app: &str) -> Note { Note { id, app: app.into(), summary: "S".into(), body: String::new(), actions: vec![], critical: false, quiet: false, icon: String::new(), expires: None, at: std::time::SystemTime::now(), paused: None, desktop: String::new(), born: Instant::now() } }
 
     #[test]
     fn an_apps_notifications_stand_together() {

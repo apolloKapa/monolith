@@ -53,4 +53,6 @@ for g in gtk-3.0 gtk-4.0; do ini_set "$cfg/$g/settings.ini" Settings gtk-icon-th
 ini_set "$cfg/kdeglobals" Icons Theme "$name"
 
 [ "$2" = "--no-restart" ] && exit 0
+# (outside of the shell that runs this: it could go down with it before the new one was started)
+command -v setsid >/dev/null 2>&1 && exec setsid -f "$here/bin/monolith" restart
 exec "$here/bin/monolith" restart

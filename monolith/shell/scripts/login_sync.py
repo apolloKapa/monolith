@@ -185,19 +185,23 @@ PARTS = ('Others', 'Hint',                              # everyone: the other ac
          'Ground', 'Labels',                            # panels: the dark ground between them, the words on the power buttons
          'Stub', 'Barcode', 'Band', 'Fields',           # ticket: its stub, the barcode, the dark band, passenger/date/leaves/keys
          'Sheet', 'Grid', 'Frame', 'Measures',          # plan: the flat sheet, its grid, its frame, the measuring lines
+         'Tiles', 'Dust', 'Sunset',                     # slab: the wallpaper breaking up, the specks, its own colours (dunes' too)
+         'Grains', 'Wind', 'Stars', 'Logo',             # dunes: the wallpaper turning to sand, the sand in the wind, the falling stars, the logo
          'Rings', 'Seconds',                            # orbit: the two rings, the sixty marks
          'Brand', 'Edge',                               # split: the word Monolith, the accent line down the panel's edge
          'TwoTone',                                     # poster: the minutes in your accent
          'TopBar',                                      # card: the line along the top
          'Lines', 'Header')                             # terminal: the screen's lines, its first line
-for name, allowed in (('design', ('plain', 'orbit', 'split', 'poster', 'card', 'terminal', 'everyone', 'whereto', 'monolith', 'panels', 'ticket', 'plan')), ('layout', ('center', 'left', 'right')), ('clock', ('big', 'small', 'off')), ('shape', ('pill', 'rounded', 'square')),
+for name, allowed in (('design', ('plain', 'orbit', 'split', 'poster', 'card', 'terminal', 'everyone', 'whereto', 'monolith', 'panels', 'ticket', 'plan', 'slab', 'dunes')), ('layout', ('center', 'left', 'right')), ('clock', ('big', 'small', 'off')), ('shape', ('pill', 'rounded', 'square')),
                       ('date', ('true', 'false')), ('showface', ('true', 'false')), ('power', ('true', 'false')), ('session', ('true', 'false')), ('sessionname', ('true', 'false')),
                       ('autoenter', ('true', 'false')),
                       # (more of its look: the date's style, what a typed character shows as, which name, each power button,
                       # coming in or there at once, the shade's colour)
                       ('datestyle', ('long', 'short', 'numbers')), ('dots', ('dots', 'stars', 'squares', 'none')), ('name', ('full', 'login')),
                       ('powersleep', ('true', 'false')), ('powerrestart', ('true', 'false')), ('poweroff', ('true', 'false')),
-                      ('intro', ('true', 'false')), ('tint', ('theme', 'accent', 'black')), ('powerplace', ('right', 'center'))) + tuple((f'part{n}', ('true', 'false')) for n in PARTS):
+                      ('intro', ('true', 'false')), ('tint', ('theme', 'accent', 'black')), ('powerplace', ('right', 'center')),
+                      # (what stands in the Dunes: the time in numbers, or the slab)
+                      ('dunes', ('clock', 'monolith'))) + tuple((f'part{n}', ('true', 'false')) for n in PARTS):
     v = colors.get(name, '')
     if v in allowed:
         lines.append(f'{name}={v}')

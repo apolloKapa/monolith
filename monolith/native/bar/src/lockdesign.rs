@@ -16,35 +16,40 @@ pub const NEXT: u8 = 42;
 pub const TAB: u8 = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Design { Tuner, Outline, Record, Rail, Dots, Porthole, Away }
+pub enum Design { Tuner, Outline, Record, Rail, Dots, Porthole, Away, Slab, Dunes }
 
 /// the choices (Settings → Lock & login → Lock screen): the setting's word and its name; "free" is
 /// the lock screen as it always was
-pub const DESIGNS: &[(&str, &str)] = &[("free", "Your own"), ("tuner", "Tuner"), ("outline", "Outline"), ("record", "Record"), ("rail", "Rail"), ("dots", "Dots"), ("porthole", "Porthole"), ("away", "While you were away")];
+pub const DESIGNS: &[(&str, &str)] = &[("free", "Your own"), ("tuner", "Tuner"), ("outline", "Outline"), ("record", "Record"), ("rail", "Rail"), ("dots", "Dots"), ("porthole", "Porthole"), ("away", "While you were away"), ("slab", "Slab"), ("dunes", "Dunes")];
 
 pub fn from_name(s: &str) -> Option<Design> {
-    Some(match s { "tuner" => Design::Tuner, "outline" => Design::Outline, "record" => Design::Record, "rail" => Design::Rail, "dots" => Design::Dots, "porthole" => Design::Porthole, "away" => Design::Away, _ => return None })
+    Some(match s { "tuner" => Design::Tuner, "outline" => Design::Outline, "record" => Design::Record, "rail" => Design::Rail, "dots" => Design::Dots, "porthole" => Design::Porthole, "away" => Design::Away, "slab" => Design::Slab, "dunes" => Design::Dunes, _ => return None })
 }
+/// drawn on the graphics card where there is one (slab.rs)
+pub fn on_card(d: Design) -> bool { matches!(d, Design::Slab | Design::Dunes) }
 /// its word in the settings
-pub fn word(d: Design) -> &'static str { match d { Design::Tuner => "tuner", Design::Outline => "outline", Design::Record => "record", Design::Rail => "rail", Design::Dots => "dots", Design::Porthole => "porthole", Design::Away => "away" } }
+pub fn word(d: Design) -> &'static str { match d { Design::Tuner => "tuner", Design::Outline => "outline", Design::Record => "record", Design::Rail => "rail", Design::Dots => "dots", Design::Porthole => "porthole", Design::Away => "away", Design::Slab => "slab", Design::Dunes => "dunes" } }
 /// the one picked (None: your own widgets, as before)
 pub fn picked() -> Option<Design> { from_name(crate::settings::get("lock.design").as_str().unwrap_or("free")) }
 /// the one to show now: the Record is a song's, so without one (or with "Media on the lock
 /// screen" off) it's your own lock screen
-pub fn shown(song: bool) -> Option<Design> {
-    match picked()? { Design::Record if !song || crate::settings::get("lock.media").as_bool() == Some(false) => None, d => Some(d) }
-}
+pub fn shown() -> Option<Design> { picked() }
 
 /// the parts that can be left out, a switch each in Settings (`lock.part.<word>`), and the designs
 /// that have it
 pub const PARTS: &[(&str, &str)] = &[
-    ("time", "tuner outline record rail dots porthole away"), ("date", "tuner outline record rail dots porthole away"), ("weather", "tuner rail dots"),
-    ("events", "tuner rail"), ("power", "tuner outline record rail dots porthole away"), ("status", "tuner porthole"), ("face", "tuner record rail porthole away"),
-    ("name", "outline record rail porthole away"), ("arrow", "tuner outline record rail away"), ("lyrics", "record"), ("buttons", "record"), ("song", "rail away"),
-    ("came", "rail"), ("finger", "rail"), ("seconds", "dots"),
+    ("time", "tuner outline record rail dots porthole away slab dunes"), ("date", "tuner outline record rail dots porthole away slab dunes"), ("weather", "tuner rail dots"),
+    ("events", "tuner rail"), ("power", "tuner outline record rail dots porthole away slab dunes"), ("status", "tuner porthole"), ("face", "tuner record rail porthole away slab dunes"),
+    ("name", "outline record rail porthole away slab dunes"), ("arrow", "tuner outline record rail away slab dunes"), ("lyrics", "record"), ("buttons", "record"), ("song", "rail away"),
+    ("came", "rail"), ("finger", "rail"), ("seconds", "dots"), ("tiles", "slab"), ("dust", "slab"), ("sunset", "slab dunes"), ("grains", "dunes"), ("wind", "dunes"), ("stars", "dunes"), ("logo", "dunes"),
 ];
 /// the parts shown now, a bit each in PARTS' order
-pub fn parts() -> u32 { let v = crate::settings::get("lock.part"); PARTS.iter().enumerate().fold(0, |m, (i, (k, _))| if v[k].as_bool() == Some(false) { m } else { m | 1 << i }) }
+pub fn parts() -> u32 { let v = crate::settings::get("lock.part"); PARTS.iter().enumerate().fold(0, |m, (i, (k, _))| if v[k].as_bool() == Some(false) { m } else { m | 1 << i }) | if slab_in_sand() { 0 } else { NUMBERS } }
+/// (among those: what stands in the Dunes is the time in numbers, not the slab)
+const NUMBERS: u32 = 1 << 31;
+/// the slab stands in the Dunes (Settings → In the sand)
+pub fn slab_in_sand() -> bool { crate::settings::get("lock.dunes").as_str() == Some("monolith") }
+fn mono(v: &View) -> bool { v.parts & NUMBERS == 0 }
 /// the design picked has this part (Settings shows its switch then)
 pub fn design_has(v: &serde_json::Value, part: &str) -> bool {
     let d = v["lock"]["design"].as_str().unwrap_or("free");
@@ -98,7 +103,9 @@ pub fn groups(d: Design) -> &'static [Group] {
         gp("power", POWERS, "power_settings_new", &[4], &["power"], &[]), gp("status", "Battery", "battery_full", &[5], &["status"], &[])];
     const AWAY: &[Group] = &[gp("clock", CLOCK, "schedule", &[1], &["time", "date"], &[]), gp("box", "Password", "lock", &[2], &[], &["face", "name", "arrow"]).stays(), gp("power", POWERS, "power_settings_new", &[3], &["power"], &[]),
         gp("came", "What came", "notifications", &[4], &[], &[]), gp("song", "The song", "music_note", &[5, 7], &["song"], &[])];
-    match d { Design::Tuner => TUNER, Design::Outline => OUTLINE, Design::Record => RECORD, Design::Rail => RAIL, Design::Dots => DOTS, Design::Porthole => PORTHOLE, Design::Away => AWAY }
+    const SLAB: &[Group] = &[gp("slab", "The slab and password", "lock", &[1], &[], &["time", "date", "tiles", "dust", "sunset"]).stays().fixed(), gp("you", "You", "person", &[2], &["face", "name"], &[]), gp("power", POWERS, "power_settings_new", &[3], &["power"], &[]), gp("arrow", "Arrow button", "arrow_forward", &[4, 5], &[], &["arrow"]).stays()];
+    const DUNES: &[Group] = &[gp("dunes", "The time and password", "lock", &[1, SLAB_MARKS], &[], &["time", "date", "grains", "wind", "stars", "logo", "sunset"]).stays().fixed(), gp("you", "You", "person", &[2], &["face", "name"], &[]), gp("power", POWERS, "power_settings_new", &[3], &["power"], &[]), gp("arrow", "Arrow button", "arrow_forward", &[4, 5], &[], &["arrow"]).stays()];
+    match d { Design::Tuner => TUNER, Design::Outline => OUTLINE, Design::Record => RECORD, Design::Rail => RAIL, Design::Dots => DOTS, Design::Porthole => PORTHOLE, Design::Away => AWAY, Design::Slab => SLAB, Design::Dunes => DUNES }
 }
 /// the part a button of the lock screen is on
 fn group_of(d: Design, hit: u8) -> &'static str {
@@ -109,6 +116,7 @@ fn group_of(d: Design, hit: u8) -> &'static str {
         (_, SLEEP | REBOOT | OFF) => "power",
         (Design::Record, PREV..=NEXT) => "buttons",
         (_, PREV..=NEXT) => "song",
+        (Design::Slab | Design::Dunes, GO) => "arrow",
         _ => "box",
     }
 }
@@ -159,12 +167,14 @@ fn put_box(b: [f32; 4], put: Put, lw: f32, lh: f32) -> ([f32; 2], f32) {
 /// the colours a backdrop is made of (it's made on a thread of its own: no painter there), and
 /// where the Porthole's window was put
 #[derive(Clone, Copy)]
-pub struct Tones { pub frame: (u8, u8, u8), pub text: (u8, u8, u8), pub fit: (f32, f32, f32), pub win: Put }
+pub struct Tones { pub frame: (u8, u8, u8), pub text: (u8, u8, u8), pub fit: (f32, f32, f32), pub win: Put, pub accent: (u8, u8, u8), pub sunset: bool, pub stars: bool, pub logo: bool }
 impl Tones {
     pub fn of(p: &Painter) -> Tones {
         // (a colour here keeps blue where tiny-skia says red: draw::c)
         let t = p.colors.text.to_color_u8();
-        Tones { frame: p.colors.frame, text: (t.blue(), t.green(), t.red()), fit: fit(), win: places(Design::Porthole)[0] }
+        let a = p.colors.accent.to_color_u8();
+        let on = |part: &str| crate::settings::get(&format!("lock.part.{part}")).as_bool() != Some(false);
+        Tones { frame: p.colors.frame, text: (t.blue(), t.green(), t.red()), fit: fit(), win: places(Design::Porthole)[0], accent: (a.blue(), a.green(), a.red()), sunset: on("sunset"), stars: on("stars"), logo: on("logo") && !slab_in_sand() }
     }
 }
 
@@ -510,6 +520,8 @@ fn run(d: Design, p: &mut Painter, v: &View, ps: &mut Pass) {
         Design::Dots => dots(p, v, ps),
         Design::Porthole => porthole(p, v, ps),
         Design::Away => away(p, v, ps),
+        Design::Slab => slab(p, v, ps, true),
+        Design::Dunes => dunes(p, v, ps),
     }
 }
 /// its pieces, the first undermost, and its buttons: each part where it was put
@@ -559,8 +571,8 @@ fn laid(d: Design, p: &mut Painter, v: &View) -> (Vec<Piece>, Vec<Hit>, Vec<Spot
 }
 /// how far apart the Dots' dots are (logical)
 fn pitch(v: &View) -> f32 { grid((v.lw * v.s).round() as u32, (v.lh * v.s).round() as u32, v.fit.0).0 as f32 / v.s }
-/// the same on a screen of that size (the editor's arrow keys)
-pub fn step(lw: f32, lh: f32, s: f32) -> f32 { grid((lw * s).round() as u32, (lh * s).round() as u32, fit().0).0 as f32 / s }
+/// the same on a screen of that size (the editor's arrow keys; a pixel, where the design has no grid)
+pub fn step(d: Option<Design>, lw: f32, lh: f32, s: f32) -> f32 { if d != Some(Design::Dots) { return 1.0; } grid((lw * s).round() as u32, (lh * s).round() as u32, fit().0).0 as f32 / s }
 /// the piece `id` drawn on its own picture (its size: the piece's, times the scale), `k` times as big
 pub fn paint(d: Design, id: u8, k: f32, p: &mut Painter, pm: &mut PixmapMut, v: &View) {
     let mut ps = Pass { s: v.s, k, want: Some(id), pm: Some(pm), pieces: Vec::new(), hits: Vec::new() };
@@ -747,12 +759,16 @@ fn outline(p: &mut Painter, v: &View, ps: &mut Pass) {
 fn clock_time(t: f64) -> String { let t = t.max(0.0) as u64; format!("{}:{:02}", t / 60, t % 60) }
 
 fn record(p: &mut Painter, v: &View, ps: &mut Pass) {
+    // (nothing playing, or not to be shown: the record stays in its sleeve and the time stands beside it)
+    let idle = v.media.title.is_empty() || crate::settings::get("lock.media").as_bool() == Some(false);
+    let none = crate::widgets::Media::default();
+    let v = &if idle { View { media: &none, art: None, lyrics: &[], line: None, ..*v } } else { View { ..*v } };
     let (u, ink) = (U::of(v), inks(p));
     let z = u.z;
     let of = crate::songline::Of::Shell;
     let anim = crate::draw::animations_on() && !v.still;
     // the record, half out of its sleeve while it plays
-    let out = if v.still { 1.0 } else { crate::songline::out(of) };
+    let out = if idle { 0.0 } else if v.still { 1.0 } else { crate::songline::out(of) };
     let (dx, dy, dd) = (u.c(300.0) - (1.0 - out) * 150.0 * z, u.m(130.0), 520.0 * z);
     let sliding = anim && crate::songline::sliding(of);
     if let Some(mut g) = ps.piece(pc(1, "disc", [dx, dy, dd, dd]).moves(sliding)) {
@@ -781,7 +797,7 @@ fn record(p: &mut Painter, v: &View, ps: &mut Pass) {
     }
     // its label: the cover again, turning with the song
     let (ld, lc) = (dd * 0.34, (dx + dd / 2.0, dy + dd / 2.0));
-    let playing = v.media.playing && anim;
+    let playing = v.media.playing && anim && !idle;
     if let Some(mut g) = ps.piece(pc(2, format!("label|{}|{}", v.media.title, v.art.is_some()), [lc.0 - ld / 2.0, lc.1 - ld / 2.0, ld, ld]).turns().live(33, playing).moves(sliding)) {
         let turn = if v.still { 20.0 } else { ((crate::songline::spun(of) * 45.0 - crate::songline::wound(of) * 360.0) % 360.0) as f32 };
         let (x, y) = (lc.0 - ld / 2.0, lc.1 - ld / 2.0);
@@ -807,9 +823,20 @@ fn record(p: &mut Painter, v: &View, ps: &mut Pass) {
     }
     let t = time(v);
     let dt = date();
+    if idle {
+        let (x, w) = (u.c(690.0), 660.0 * z);
+        let (big, px) = (p.fit(&dt, 30.0 * z * v.s, 0, w * v.s), 156.0 * z);
+        let (on, day) = (has(v, "time"), has(v, "date"));
+        // (one of them alone: in the middle beside the sleeve)
+        let (ty, dy) = (if day { 360.0 } else { 390.0 }, if on { 476.0 } else { 390.0 });
+        if (on || day) && let Some(mut g) = ps.piece(pc(4, format!("big|{t}|{big}|{on}|{day}"), [x, u.m(262.0), w, 256.0 * z]).turns()) {
+            if on { g.text(p, &t, x, u.m(ty), px, ink.text, 3); }
+            if day { g.text(p, &big, x + if on { 6.0 * z } else { 0.0 }, u.m(dy), 30.0 * z, ink.sub, 0); }
+        }
+    }
     let right = u.r(1360.0);
     let cw = tw(p, &t, 52.0 * z, 3, v.s).max(tw(p, &dt, 15.0 * z, 0, v.s)) + 8.0 * z;
-    if let Some(mut g) = ps.piece(pc(4, format!("t|{t}|{dt}"), [right - cw, u.t(50.0), cw + 4.0, 96.0 * z]).turns()) {
+    if !idle && let Some(mut g) = ps.piece(pc(4, format!("t|{t}|{dt}"), [right - cw, u.t(50.0), cw + 4.0, 96.0 * z]).turns()) {
         if has(v, "time") { g.right(p, &t, right, u.t(84.0), 52.0 * z, ink.text, 3); }
         if has(v, "date") { g.right(p, &dt, right, u.t(124.0), 15.0 * z, ink.sub, 0); }
     }
@@ -822,7 +849,7 @@ fn record(p: &mut Painter, v: &View, ps: &mut Pass) {
         (false, None) => v.lyrics.first().map(|l| (l.1.clone(), false)).into_iter().collect(),
     };
     let words_h = 65.0 * z + if near.is_empty() { 30.0 * z } else { 30.0 * z + near.iter().map(|l| if l.1 { 35.0 } else { 29.0 } * z).sum::<f32>() + 26.0 * z };
-    if let Some(mut g) = ps.piece(pc(5, format!("w|{}|{}|{near:?}", v.media.title, v.media.artist), [x, top, w, words_h]).turns()) {
+    if !idle && let Some(mut g) = ps.piece(pc(5, format!("w|{}|{}|{near:?}", v.media.title, v.media.artist), [x, top, w, words_h]).turns()) {
         let title = p.fit(&v.media.title, 34.0 * z * g.s, 3, w * g.s);
         g.text(p, &title, x, top + 21.0 * z, 34.0 * z, ink.text, 3);
         let artist = p.fit(&v.media.artist, 18.0 * z * g.s, 0, w * g.s);
@@ -838,7 +865,7 @@ fn record(p: &mut Painter, v: &View, ps: &mut Pass) {
     let ly = top + words_h;
     let frac = if v.media.len > 0.0 { (v.media.pos / v.media.len).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let waves = (playing && crate::songline::waves(of)) || (anim && crate::songline::going_back(of));
-    if let Some(mut g) = ps.piece(pc(6, format!("l|{}|{}|{}", v.media.pos as i64, v.media.len as i64, v.media.playing), [x, ly, w, 54.0 * z]).live(33, waves)) {
+    if !idle && let Some(mut g) = ps.piece(pc(6, format!("l|{}|{}|{}", v.media.pos as i64, v.media.len as i64, v.media.playing), [x, ly, w, 54.0 * z]).live(33, waves)) {
         crate::songline::line(g.pm, of, x - g.ox, ly + 12.0 * z - g.oy, w, frac, 3.5 * z, g.s, ink.accent, fade(ink.text, 0.25));
         g.plain(x + (w * frac - 2.5 * z).clamp(0.0, w - 5.0 * z), ly, 5.0 * z, 24.0 * z, 2.5 * z, ink.accent);
         g.text(p, &clock_time(v.media.pos), x, ly + 40.0 * z, 13.0 * z, ink.sub, 0);
@@ -846,7 +873,7 @@ fn record(p: &mut Painter, v: &View, ps: &mut Pass) {
     }
     if v.quiet { return; }
     let by = ly + 68.0 * z;
-    if has(v, "buttons") {
+    if has(v, "buttons") && !idle {
     let buttons = [(PREV, "skip_previous", x, by + 8.0 * z, 52.0 * z), (PLAY, if v.media.playing { "pause" } else { "play_arrow" }, x + 66.0 * z, by, 68.0 * z), (NEXT, "skip_next", x + 148.0 * z, by + 8.0 * z, 52.0 * z)];
     for b in &buttons { ps.hit(b.2, b.3, b.4, b.4, b.0); }
     if let Some(mut g) = ps.piece(pc(7, format!("c|{}|{:?}", v.media.playing, v.hover.filter(|h| (PREV..=NEXT).contains(h))), [x, by, 200.0 * z, 68.0 * z])) {
@@ -1320,6 +1347,464 @@ fn away(p: &mut Painter, v: &View, ps: &mut Pass) {
     }
 }
 
+// ── the slab: drawn here where the graphics card can't (slab.rs draws it there), and in Settings ──
+
+/// how big it's drawn: by the screen's height, on a narrow one as far as its light leaves it (the
+/// graphics card's goes as far; so does the login screen's)
+fn slab_k(v: &View) -> f32 { v.lh / 810.0 / (0.62 * v.lh / v.lw.max(1.0)).max(1.0) * v.fit.0.clamp(0.6, 1.15) }
+/// what's carved into it, on a face of `w` × `w`·9/4 with its corner at (x, y): the numbers and the date
+/// in `cut`, what's typed in `lit`, and the line that waits for it in `dim`. `tall`: the numbers as the
+/// login screen stretches them
+#[allow(clippy::too_many_arguments)]
+fn carved(g: &mut G, p: &mut Painter, v: &View, x: f32, y: f32, w: f32, cut: Color, lit: Color, dim: Color, quiet: bool) {
+    let k = w / 768.0;
+    let (cx, at) = (x + w / 2.0, |n: f32| y + n * k);
+    let h12 = crate::clockfmt::h12();
+    if has(v, "time") {
+        let h = if h12 { (v.hms.0 + 11) % 12 + 1 } else { v.hms.0 };
+        // (as wide as the slab lets them be, whatever the font)
+        let px = 440.0 * (620.0 / (tw(p, "00", 440.0 * k, 0, g.s) / k).max(1.0)).min(1.3);
+        for (mid, t) in [(420.0, format!("{h:02}")), (900.0, format!("{:02}", v.hms.1))] {
+            let (bw, bh) = ((700.0 * k * g.s).ceil() as u32, (520.0 * k * g.s).ceil() as u32);
+            let big = px * 1.16 * k * g.s;
+            let tw = p.width_k(&t, big, 0) / 1.16;
+            // (taller than wide: drawn big, laid narrower)
+            let Some(mut wide) = Pixmap::new(((tw * 1.16).ceil() as u32 + 4).max(1), bh.max(1)) else { continue };
+            p.text_k(&mut wide.as_mut(), &t, 2.0, bh as f32 / 2.0, big, Color::WHITE, 0);
+            let (ww, bx) = (wide.width(), ((cx - g.ox) * g.s - bw as f32 / 2.0).round() + (bw as f32 - tw) / 2.0);
+            stretched(g.pm, &Shape { pix: wide, at: [0, 0, ww, bh] }, [bx, ((at(mid) - g.oy) * g.s - bh as f32 / 2.0).round(), ww as f32 / 1.16, bh as f32], cut);
+        }
+        if h12 { g.mid(p, if v.hms.0 >= 12 { "PM" } else { "AM" }, cx, at(1168.0), 34.0 * k, lit, 3); }
+    }
+    if has(v, "date") {
+        // (the day over the date, where the language puts it first)
+        let d = date();
+        let (a, b) = match d.split_once(' ') { Some((a, b)) if !a.chars().any(|c| c.is_ascii_digit()) && b.chars().count() > 3 => (a.trim_end_matches(',').to_string(), b.to_string()), _ => (d, String::new()) };
+        for (t, mid, px, kind) in [(a, if b.is_empty() { 1250.0 } else { 1228.0 }, 50.0, 5), (b, 1290.0, 42.0, 0)] { if !t.is_empty() { let t = p.fit(&t, px * k * g.s, kind, 660.0 * k * g.s); g.mid(p, &t, cx, at(mid), px * k, cut, kind); } }
+    }
+    strokes(g, v, x, y, w, lit, dim, quiet);
+}
+/// what's typed, on that face
+#[allow(clippy::too_many_arguments)]
+fn strokes(g: &mut G, v: &View, x: f32, y: f32, w: f32, lit: Color, dim: Color, quiet: bool) {
+    if quiet { return; }
+    let k = w / 768.0;
+    let (cx, at) = (x + w / 2.0, |n: f32| y + n * k);
+    let n = v.typed.min(16);
+    let step = (600.0 / n.max(1) as f32).min(44.0);
+    for i in 0..n { g.plain(cx + ((i as f32 - (n as f32 - 1.0) / 2.0) * step - 5.0) * k, at(1448.0), 10.0 * k, 76.0 * k, 5.0 * k, lit); }
+    if n == 0 { g.plain(cx - 80.0 * k, at(1484.0), 160.0 * k, 5.0 * k, 2.5 * k, dim); }
+}
+/// the slab's face for the graphics card: carved is red there, what shines green
+pub fn face_for_card(d: Design, p: &mut Painter, out: &mut [u8], v: &View, keep: bool) {
+    let (w, h) = crate::slab::FACE;
+    let Some(mut pm) = PixmapMut::from_bytes(out, w, h) else { return };
+    // (only what's typed is new: the dunes' tall numbers and their date stay as they were drawn, a good
+    // fifth of a second of work for every key)
+    let sand = d == Design::Dunes && !mono(v);
+    if keep {
+        pm.data_mut()[(w * if sand { MARKS } else { STROKES } * 4) as usize..].chunks_exact_mut(4).for_each(|q| q.copy_from_slice(&[0, 0, 0, 255]));
+        let g = &mut G { pm: &mut pm, ox: 0.0, oy: 0.0, s: 1.0 };
+        crate::draw::exact(|| if sand { marks(g, v) } else { strokes(g, v, 0.0, 0.0, w as f32, crate::draw::c(0, 255, 0, 255), crate::draw::c(0, 96, 0, 255), v.quiet) });
+        return;
+    }
+    pm.fill(Color::BLACK);
+    let col = |r: u8, g: u8| crate::draw::c(r, g, 0, 255);
+    if d == Design::Dunes && !mono(v) { crate::draw::exact(|| sanded(&mut G { pm: &mut pm, ox: 0.0, oy: 0.0, s: 1.0 }, p, v)); return; }
+    crate::draw::exact(|| carved(&mut G { pm: &mut pm, ox: 0.0, oy: 0.0, s: 1.0 }, p, v, 0.0, 0.0, w as f32, col(255, 0), col(0, 255), col(0, 96), v.quiet));
+}
+/// the row of the dunes' face what's typed starts at: nothing of the date comes this far
+const MARKS: u32 = 1540;
+/// the same on the slab's
+const STROKES: u32 = 1400;
+/// all of it but what's typed
+pub fn face_rest(v: &View) -> String { format!("{}|{}|{}|{}", time(v), date(), v.parts, crate::settings::get("appearance")) }
+/// when that face has to be drawn again
+pub fn face_key(v: &View) -> String { format!("{}|{}|{}|{}|{}|{}", time(v), date(), v.typed.min(16), v.parts, v.quiet, crate::settings::get("appearance")) }
+/// where it was put, for the graphics card: its size, and how far across and down (in screens)
+pub fn slab_at(d: Design, p: &mut Painter, v: &View) -> (f32, f32, f32) {
+    let put = laid(d, p, v).2.iter().find(|s| s.g == 0).map_or(Put::HOME, |s| s.put);
+    (v.fit.0.clamp(0.6, 1.15), v.fit.1 + put.x, v.fit.2 + put.y)
+}
+/// the same with the settings as they are, on a screen `lw` × `lh` at scale `s`
+pub fn slab_now(d: Design, p: &mut Painter, lw: f32, lh: f32, s: f32) -> (f32, f32, f32) { made_up(lw, lh, s, |m| slab_at(d, p, &View { parts: parts(), fit: fit(), places: places(d), ..*m })) }
+/// its face and what stands over it with made-up contents (Settings → Preview)
+pub fn slab_sample(d: Design, p: &mut Painter, size: (u32, u32), s: f32, avatar: Option<&Pixmap>, over: &mut [u8], face: &mut [u8]) {
+    made_up(size.0 as f32 / s, size.1 as f32 / s, s, |m| {
+        let v = View { avatar, typed: 0, parts: parts(), fit: fit(), places: places(d), ..*m };
+        face_for_card(d, p, face, &v, false);
+        for pc in layout(d, p, &v).0.into_iter().filter(|q| !cards(q.id)) {
+            let Some(mut pix) = Pixmap::new(((pc.at[2] * s).ceil() as u32).max(1), ((pc.at[3] * s).ceil() as u32).max(1)) else { continue };
+            paint(d, pc.id, pc.k, p, &mut pix.as_mut(), &v);
+            crate::lock::blit(over, size.0 as usize, size.1 as usize, &pix, (pc.at[0] * s).round() as i32, (pc.at[1] * s).round() as i32);
+        }
+    });
+}
+/// the piece the graphics card draws by itself
+pub const SLAB_PIECE: u8 = 1;
+/// what the dunes have under their time, a piece apart: the big numbers aren't drawn again for every key
+const SLAB_MARKS: u8 = 60;
+/// a piece the graphics card shows itself
+pub fn cards(id: u8) -> bool { matches!(id, SLAB_PIECE | SLAB_MARKS) }
+/// light's colour, as it's shown
+fn shown_as(c: [f32; 3]) -> Color { let f = |v: f32| (v.max(0.0).powf(1.0 / 2.2) * 255.0).min(255.0) as u8; crate::draw::c(f(c[0]), f(c[1]), f(c[2]), 255) }
+
+fn slab(p: &mut Painter, v: &View, ps: &mut Pass, water: bool) {
+    let u = U::of(v);
+    let t = Tones::of(p);
+    let [c1, c2, _] = crate::slab::colours(t.sunset, t.accent).map(shown_as);
+    let white = crate::draw::c(255, 255, 255, 255);
+    let wrong = v.wrong && !v.message.is_empty();
+    let hot = if wrong { crate::draw::c(255, 84, 70, 255) } else { c1 };
+    let mixed = |a: Color, b: Color, k: f32| crate::draw::lerp(a, b, k);
+    // the slab itself and its light on the water
+    let k = slab_k(v);
+    let (w, h) = (268.0 * k, 603.0 * k);
+    let (x, y) = (u.c(720.0) - w / 2.0, u.m(405.0) - 330.0 * k);
+    let (bx, bw) = (x - w * 0.5, w * 2.0);
+    if let Some(mut g) = ps.piece(pc(SLAB_PIECE, format!("s|{}|{}|{}|{}|{}|{wrong}", time(v), date(), v.typed.min(16), v.checking, v.parts), [bx, y - 2.0, bw, h + 62.0 * k]).typing().shakes()) {
+        if water { for i in 0..5 { let n = i as f32; let lw = w * (1.9 - 0.3 * n); g.plain(x + (w - lw) / 2.0, y + h + (46.0 - 11.0 * n) * k, lw, 3.0 * k, 1.5 * k, fade(hot, 0.30)); } }
+        g.plain(x, y, w, h, 0.0, crate::draw::c(7, 6, 12, 255));
+        let e = (1.6 * k).max(1.0 / v.s);
+        for i in 0..=9 { g.plain(x, y + h * i as f32 / 9.0 - e / 2.0, w, e, 0.0, fade(hot, if v.checking { 0.9 } else { 0.6 })); }
+        for ex in [x, x + w - e] { g.plain(ex, y, e, h, 0.0, fade(hot, 0.85)); }
+        let lit = mixed(hot, white, 0.72);
+        carved(&mut g, p, v, x, y, w, lit, mixed(mixed(hot, c2, 0.5), white, 0.7), fade(lit, 0.45), v.quiet);
+    }
+    foot(p, v, ps, &u, t.sunset, c1, false);
+}
+/// along the bottom of it: you, the arrow, the power buttons, and what there is to say
+fn foot(p: &mut Painter, v: &View, ps: &mut Pass, u: &U, sunset: bool, c1: Color, under: bool) {
+    let (white, mixed) = (crate::draw::c(255, 255, 255, 255), |a: Color, b: Color, k: f32| crate::draw::lerp(a, b, k));
+    if v.quiet { return; }
+    // you at the left, the power buttons at the right, the arrow under it, what there is to say over that
+    let (ink, pad) = (crate::draw::c(240, 234, 255, 255), if sunset { crate::draw::c(15, 12, 44, 205) } else { crate::draw::c(13, 13, 15, 205) });
+    let z = ((v.lh / 810.0).min(v.lw / 900.0) * v.fit.0).max(0.05);
+    let d = 42.0 * z;
+    let (x0, top) = (32.0 * z, v.lh - 72.0 * z);
+    let name = p.fit(v.user, 15.0 * z * v.s, 5, 220.0 * z * v.s);
+    let nw = if has(v, "name") { tw(p, &name, 15.0 * z, 5, v.s) } else { 0.0 };
+    let face_w = if has(v, "face") { d + 11.0 * z } else { 0.0 };
+    if let Some(mut g) = ps.piece(pc(2, format!("y|{}|{}|{}", v.user, v.avatar.is_some(), v.parts), [x0, top, (face_w + nw + 4.0 * z).max(d), d]).turns()) {
+        if has(v, "face") {
+            match v.avatar {
+                Some(a) => g.pic(a, x0, top, d, d, d / 2.0, 0.0),
+                None => { g.plain(x0, top, d, d, d / 2.0, mixed(c1, white, 0.4)); let l: String = v.user.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default(); g.mid(p, &l, x0 + d / 2.0, top + d / 2.0, 17.0 * z, crate::draw::c(22, 15, 56, 255), 3); }
+            }
+        }
+        if has(v, "name") { g.text(p, &name, x0 + face_w, top + d / 2.0, 15.0 * z, ink, 5); }
+    }
+    let mut paper = inks(p);
+    (paper.text, paper.sub, paper.accent) = (ink, ink, mixed(c1, white, 0.35));
+    let step = (d + 8.0 * z, 0.0);
+    let px = u.w - 32.0 * z - d - 2.0 * step.0;
+    power_hits(ps, v, px, top, d, step);
+    if let Some(mut g) = ps.piece(pc(3, power_key(v), [px, top, d + 2.0 * step.0, d]).typing()) { power(&mut g, p, v, &paper, px, top, d, step, d / 2.0, pad, None, 19.0 * z); }
+    let gx = u.c(720.0) - d / 2.0;
+    if has(v, "arrow") { ps.hit(gx, top, d, d, GO); }
+    if has(v, "arrow") && let Some(mut g) = ps.piece(pc(4, format!("g|{}|{}|{}", v.checking, v.hover == Some(GO), v.typed > 0), [gx, top, d, d]).typing()) {
+        go(&mut g, p, v, &paper, gx, top, d, d / 2.0, Some(pad), ink, 20.0 * z);
+    }
+    if let Some((t, how)) = status(v) {
+        let t = p.fit(&t, 14.0 * z * v.s, 0, 520.0 * z * v.s);
+        let w = tw(p, &t, 14.0 * z, 0, v.s) + 24.0 * z;
+        let cx = u.c(720.0);
+        let (y, h) = if under { (top + d + 4.0 * z, 22.0 * z) } else { (top - 34.0 * z, 26.0 * z) };
+        if let Some(mut g) = ps.piece(pc(5, format!("n|{t}|{how}"), [cx - w / 2.0, y, w, h]).turns()) { g.pill(cx - w / 2.0, y, w, h, h / 2.0, pad); g.mid(p, &t, cx, y + h / 2.0, 14.0 * z, if how == 1 { crate::draw::c(255, 214, 207, 255) } else { ink }, 0); }
+    }
+}
+
+// ── the dunes ──
+
+/// a letter's or a number's own shape, and how high and wide it is for the rest of them
+struct Shape { pix: Pixmap, at: [u32; 4] }
+fn inked(p: &mut Painter, t: &str, px: f32, kind: u8) -> Option<Shape> {
+    let (w, h) = ((px * 0.62 * t.chars().count().max(1) as f32 + px * 0.5).ceil() as u32, (px * 1.5).ceil() as u32);
+    let mut pix = Pixmap::new(w, h)?;
+    p.text_k(&mut pix.as_mut(), t, px * 0.2, h as f32 / 2.0, px, Color::WHITE, kind);
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0u32, 0u32);
+    for (y, row) in pix.data().chunks_exact(w as usize * 4).enumerate() {
+        let (Some(a), Some(b)) = (row.chunks_exact(4).position(|q| q[3] > 90), row.chunks_exact(4).rposition(|q| q[3] > 90)) else { continue };
+        (x0, x1, y0, y1) = (x0.min(a as u32), x1.max(b as u32 + 1), y0.min(y as u32), y1.max(y as u32 + 1));
+    }
+    (x1 > x0 && y1 > y0).then_some(Shape { pix, at: [x0, y0, x1, y1] })
+}
+/// that shape in `col`, stretched so that its own box fills `to` (x, y, w, h: points of `pm`)
+/// (tiny-skia's way takes a tenth of a second for a number this big, and everything waits for it)
+fn stretched(pm: &mut PixmapMut, ink: &Shape, to: [f32; 4], col: Color) {
+    let (sw, sh) = (ink.pix.width() as i32, ink.pix.height() as i32);
+    let (kx, ky) = ((ink.at[2] - ink.at[0]) as f32 / to[2].max(0.1), (ink.at[3] - ink.at[1]) as f32 / to[3].max(0.1));
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    let c = col.premultiply().to_color_u8();
+    let c = [c.red() as u32, c.green() as u32, c.blue() as u32, c.alpha() as u32];
+    let src = ink.pix.data();
+    let (x0, x1) = (((to[0] - 1.0).floor() as i32).clamp(0, w), ((to[0] + to[2] + 1.0).ceil() as i32).clamp(0, w));
+    let (y0, y1) = (((to[1] - 1.0).floor() as i32).clamp(0, h), ((to[1] + to[3] + 1.0).ceil() as i32).clamp(0, h));
+    // (made smaller: as many points as go into one, so thin parts stay)
+    let (nx, ny) = ((kx.ceil() as i32).clamp(1, 8), (ky.ceil() as i32).clamp(1, 8));
+    // each column's points: where they are in the shape, and how much of the next one
+    let cols: Vec<(i32, u32)> = (x0..x1).flat_map(|x| (0..nx).map(move |n| { let v = (x as f32 + (n as f32 + 0.5) / nx as f32 - to[0]) * kx + ink.at[0] as f32 - 0.5; (v.floor() as i32, (v.fract().rem_euclid(1.0) * 256.0) as u32) })).collect();
+    let a = |x: i32, y: i32| if x < 0 || y < 0 || x >= sw || y >= sh { 0 } else { src[((y * sw + x) * 4 + 3) as usize] as u32 };
+    let data = pm.data_mut();
+    for y in y0..y1 {
+        for (i, x) in (x0..x1).enumerate() {
+            let mut sum = 0u32;
+            for n in 0..ny {
+                let v = (y as f32 + (n as f32 + 0.5) / ny as f32 - to[1]) * ky + ink.at[1] as f32 - 0.5;
+                let (sy, fy) = (v.floor() as i32, (v.fract().rem_euclid(1.0) * 256.0) as u32);
+                for &(sx, fx) in &cols[i * nx as usize..(i + 1) * nx as usize] {
+                    sum += ((a(sx, sy) * (256 - fx) + a(sx + 1, sy) * fx) * (256 - fy) + (a(sx, sy + 1) * (256 - fx) + a(sx + 1, sy + 1) * fx) * fy) >> 16;
+                }
+            }
+            let k = sum / (nx * ny) as u32;
+            if k == 0 { continue; }
+            let o = ((y * w + x) * 4) as usize;
+            let under = 255 - c[3] * k / 255;
+            for n in 0..4 { data[o + n] = (c[n] * k / 255 + data[o + n] as u32 * under / 255).min(255) as u8; }
+        }
+    }
+}
+/// one number as it fills its place on the face: `box_` (x, y, w, h), its own shape stretched to it, whatever the font
+fn tall_digit(g: &mut G, p: &mut Painter, t: char, box_: [f32; 4], col: Color) {
+    // (drawn about as big as it's shown: its edges stay sharp)
+    let px = (box_[3] * g.s * 1.3).clamp(24.0, 760.0);
+    // (how high and wide they are: measured small)
+    let (few, up) = (px.min(200.0), px / px.min(200.0));
+    let Some(all) = inked(p, "0", few, 3) else { return };
+    let Some(b) = inked(p, &t.to_string(), px, 3) else { return };
+    let (h0, w0) = ((all.at[3] - all.at[1]) as f32 * up, (all.at[2] - all.at[0]) as f32 * up);
+    let (sy, sx) = (box_[3] / h0, (box_[3] / h0 * 1.06).min(box_[2] / w0));
+    let (w, h) = ((b.at[2] - b.at[0]) as f32 * sx, (b.at[3] - b.at[1]) as f32 * sy);
+    let (ox, oy) = ((box_[0] + (box_[2] - w) / 2.0 - g.ox) * g.s, (box_[1] - g.oy) * g.s);
+    stretched(g.pm, &b, [ox, oy, w * g.s, h * g.s], col);
+}
+/// the time in numbers as tall as the dunes have them, a place each, for a sketch of them (loginart.rs)
+pub fn tall_time(pm: &mut PixmapMut, p: &mut Painter, t: [char; 4], (cx, mid, k): (f32, f32, f32), small: bool, col: Color) {
+    let (w, h, r) = (150.0 * k, 274.0 * k, if small { 0.74 } else { 1.0 });
+    let mut g = G { pm, ox: 0.0, oy: 0.0, s: 1.0 };
+    for (i, c) in t.into_iter().enumerate() {
+        let x = cx + ((i as f32 - 1.5) * 170.0 + if i < 2 { -39.0 } else { 39.0 }) * k;
+        tall_digit(&mut g, p, c, [x - w * r / 2.0, mid - h / 2.0 + h * (1.0 - r), w * r, h * r], col);
+    }
+}
+/// the four numbers of the time
+fn four(v: &View) -> [char; 4] {
+    let h = if crate::clockfmt::h12() { (v.hms.0 + 11) % 12 + 1 } else { v.hms.0 };
+    let d = |n: u32| char::from_digit(n, 10).unwrap_or('0');
+    [d(h as u32 / 10), d(h as u32 % 10), d(v.hms.1 as u32 / 10), d(v.hms.1 as u32 % 10)]
+}
+/// what's written in the sand: the date, and which half of the day it is where the clock has twelve hours
+fn in_sand(v: &View) -> String {
+    let mut t = if has(v, "date") { date() } else { String::new() };
+    if has(v, "time") && crate::clockfmt::h12() { if !t.is_empty() { t += "  ·  "; } t += if v.hms.0 >= 12 { "PM" } else { "AM" }; }
+    t
+}
+/// the dunes' face for the graphics card: the numbers two by two over each other, a place each, then the strip of
+/// sand before them, seen from above (the date, and what's typed), written long: it's looked at from low down
+fn sanded(g: &mut G, p: &mut Painter, v: &View) {
+    let cut = crate::draw::c(255, 0, 0, 255);
+    if has(v, "time") { for (i, t) in four(v).into_iter().enumerate() { tall_digit(g, p, t, [(i % 2) as f32 * 384.0 + 24.0, (i / 2) as f32 * 640.0 + 20.0, 336.0, 600.0], cut); } }
+    let t = in_sand(v);
+    if !t.is_empty() {
+        const LONG: f32 = 2.5;
+        let px = 42.0 * (690.0 / tw(p, &t, 42.0, 5, 1.0).max(1.0)).min(1.0);
+        let w = p.width_k(&t, px * LONG, 5);
+        if let Some(mut b) = Pixmap::new((w.ceil() as u32 + 8).max(1), 190) {
+            p.text_k(&mut b.as_mut(), &t, 4.0, 95.0, px * LONG, cut, 5);
+            g.pm.draw_pixmap(0, 0, b.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(1.0 / LONG, 0.0, 0.0, 1.0, 384.0 - (w / 2.0 + 4.0) / LONG, 1392.0 - 95.0), None);
+        }
+    }
+    marks(g, v);
+}
+/// what is typed, on that face
+fn marks(g: &mut G, v: &View) {
+    let (lit, dim) = (crate::draw::c(0, 255, 0, 255), crate::draw::c(0, 105, 0, 255));
+    if v.quiet { return; }
+    let n = v.typed.min(16);
+    let step = (600.0 / n.max(1) as f32).min(44.0);
+    for i in 0..n { g.plain(384.0 + (i as f32 - (n as f32 - 1.0) / 2.0) * step - 10.0, 1562.0, 20.0, 56.0, 10.0, lit); }
+    if n == 0 { g.plain(304.0, 1584.0, 160.0, 12.0, 6.0, dim); }
+}
+/// a face with made-up contents (the picture test)
+#[cfg(test)]
+pub fn face_sample(p: &mut Painter, out: &mut [u8], slab: bool) { made_up(1600.0, 900.0, 1.0, |v| face_for_card(Design::Dunes, p, out, &View { parts: if slab { !NUMBERS } else { u32::MAX }, ..*v }, false)); }
+/// how big the dunes' time is without the graphics card: as it's seen there
+fn dunes_k(v: &View) -> f32 { v.lh / 810.0 / (1.42 * v.lh / v.lw.max(1.0)).max(1.0) * v.fit.0.clamp(0.6, 1.15) }
+fn dunes(p: &mut Painter, v: &View, ps: &mut Pass) {
+    if mono(v) { return slab(p, v, ps, false); }
+    let u = U::of(v);
+    let t = Tones::of(p);
+    let [c1, c2, _] = crate::slab::colours(t.sunset, t.accent).map(shown_as);
+    let (white, mixed) = (crate::draw::c(255, 255, 255, 255), |a: Color, b: Color, k: f32| crate::draw::lerp(a, b, k));
+    let wrong = v.wrong && !v.message.is_empty();
+    let hot = if wrong { crate::draw::c(255, 84, 70, 255) } else { c1 };
+    let pale = mixed(hot, white, 0.72);
+    let k = dunes_k(v);
+    // (the middle of it all, and its foot in the sand)
+    let (cx, mid) = (u.c(720.0), u.m(405.0) + 32.0 * k);
+    let (dw, dh, w) = (166.0 * k, 274.0 * k, 760.0 * k);
+    let top = mid - dh / 2.0;
+    if let Some(mut g) = ps.piece(pc(SLAB_PIECE, format!("d|{}|{}|{}|{wrong}", time(v), v.checking, v.parts), [cx - w / 2.0, top - 4.0 * k, w, dh + 8.0 * k]).shakes()) {
+        if has(v, "time") {
+            let low = mixed(hot, c2, 0.35);
+            for (i, t) in four(v).into_iter().enumerate() {
+                let x = cx + ((i as f32 - 1.5) * 170.0 + if i < 2 { -39.0 } else { 39.0 }) * k - dw / 2.0;
+                let at = [x + 8.0 * k, top, dw - 16.0 * k, dh];
+                // (a rim of light, the glass in it, the sand in that)
+                for (dx, dy) in [(-1.8, 0.0), (1.8, 0.0), (0.0, -1.8), (0.0, 1.8)] { tall_digit(&mut g, p, t, [at[0] + dx * k, at[1] + dy * k, at[2], at[3]], if v.checking { pale } else { hot }); }
+                tall_digit(&mut g, p, t, at, mixed(pale, low, 0.25));
+            }
+            for y in [-44.0, 52.0] { g.plain(cx - 14.0 * k, mid + y * k - 14.0 * k, 28.0 * k, 28.0 * k, 14.0 * k, pale); }
+        }
+    }
+    if let Some(mut g) = ps.piece(pc(SLAB_MARKS, format!("m|{}|{}|{}|{}|{wrong}", in_sand(v), v.typed.min(16), v.quiet, v.parts), [cx - w / 2.0, top + dh + 4.0 * k, w, 104.0 * k]).typing().shakes()) {
+        let t = in_sand(v);
+        if !t.is_empty() { let t = p.fit(&t, 21.0 * k * g.s, 5, w * g.s); g.mid(p, &t, cx, top + dh + 36.0 * k, 21.0 * k, pale, 5); }
+        if !v.quiet {
+            let n = v.typed.min(16);
+            for i in 0..n { let e = 11.0 * k; g.plain(cx + (i as f32 - (n as f32 - 1.0) / 2.0) * 25.0 * k - e / 2.0, top + dh + 78.0 * k - e / 2.0, e, e, e / 2.0, mixed(pale, white, 0.5)); }
+            if n == 0 { g.plain(cx - 48.0 * k, top + dh + 76.0 * k, 96.0 * k, 3.0 * k, 1.5 * k, fade(pale, 0.5)); }
+        }
+    }
+    // (what is typed lies right over the arrow: what there is to say goes under it)
+    foot(p, v, ps, &u, t.sunset, c1, true);
+}
+/// the desert behind it: the night, the last of the sunset, the ringed planet, the dunes one behind another
+pub fn desert(data: &mut [u8], w: usize, h: usize, [c1, c2, c3]: [[f32; 3]; 3], stars: bool, logo: Option<f32>) {
+    let (wf, hf) = (w as f32, h as f32);
+    let mix = |a: [f32; 3], b: [f32; 3], k: f32| [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+    let times = |a: [f32; 3], k: f32| a.map(|v| v * k);
+    let soft = |a: f32, b: f32, v: f32| { let t = ((v - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
+    let shine = |v: f32| ((v * 1.5) * (2.51 * v * 1.5 + 0.03) / (v * 1.5 * (2.43 * v * 1.5 + 0.59) + 0.14)).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0;
+    // (its colours have none: then nothing else here has either)
+    let grey = c1.iter().fold(0.0f32, |a, b| a.max(*b)) - c1.iter().fold(1.0f32, |a, b| a.min(*b)) < 0.02;
+    let (warm, low, black) = if grey { (c1, c1, [0.003; 3]) } else { (mix(c1, [1.0, 0.62, 0.42], 0.34), mix(c1, [1.0, 0.55, 0.35], 0.30), [0.002, 0.003, 0.009]) };
+    let (line, asp) = (0.45f32, wf / hf);
+    let sky = |f: f32| {
+        let e = ((line - f) * 0.72).max(0.0);
+        let k = soft(0.0, 0.34, e);
+        let (a, b) = (times(mix(c3, c2, 0.25), 0.085), mix(black, times(c3, 0.05), 0.75));
+        [0, 1, 2].map(|i| a[i] * (1.0 - k) + b[i] * k + low[i] * 0.16 * (-e * 19.0).exp() + c1[i] * 0.06 * (-e * 8.0).exp() + c2[i] * 0.075 * (-e * 4.6).exp())
+    };
+    // the dunes, one behind another: how low each lies, how high it swells, how many there are of it, where it begins
+    let ridges = [(0.440f32, 0.045f32, 3.1f32, 0.4f32), (0.495, 0.060, 2.1, 2.1), (0.600, 0.100, 1.25, 4.35), (0.765, 0.125, 0.80, 1.30), (0.965, 0.13, 0.52, 3.35)];
+    // (a long climb, a short fall)
+    let edge = |i: usize, q: f32| {
+        let (y, a, n, o) = ridges[i];
+        let p = q * n + o + 0.22 * (q * n * 0.7 + o).sin();
+        let u = p - p.floor();
+        let t = if u < 0.64 { u / 0.64 } else { (1.0 - u) / 0.36 };
+        let t = t * t * (3.0 - 2.0 * t) * 0.55 + t.powf(1.4) * 0.45;
+        y + a * 0.4 - a * t * (0.70 + 0.30 * (p.floor() * 2.4 + o).sin())
+    };
+    let haze = mix(sky(line), times(warm, 0.16), 0.3);
+    // (worked out once for each ridge, each row, each brightness: it's millions of points)
+    let (from, step) = (-1.2f32, 1.0f32 / 700.0);
+    let long = ((asp + 1.4) / step) as usize + 2;
+    let lines: [Vec<f32>; 5] = std::array::from_fn(|i| (0..long).map(|k| edge(i, from + k as f32 * step)).collect());
+    let at = |i: usize, q: f32| { let p = ((q - from) / step).clamp(0.0, (long - 2) as f32); let k = p as usize; let t = p - k as f32; lines[i][k] + (lines[i][k + 1] - lines[i][k]) * t };
+    let tone: Vec<f32> = (0..2048).map(|k| shine((k as f32 / 2047.0).powi(2))).collect();
+    let tops: Vec<[f32; 5]> = (0..w).map(|x| std::array::from_fn(|i| edge(i, x as f32 / wf * asp))).collect();
+    let row = |y: usize, out: &mut [u8]| {
+        let f = y as f32 / hf;
+        let sk = sky(f);
+        for (x, o) in out.chunks_exact_mut(4).enumerate() {
+            let tp = &tops[x];
+            let c = if let Some(i) = (0..5).rev().find(|i| f > tp[*i]) {
+                let (q0, d, near) = (x as f32 / wf * asp, f - tp[i], i as f32 / 4.0);
+                // (its crest runs on down it, to the right: one side in the light, the other in the dark)
+                let q = q0 - d * (0.75 + 0.35 * (d * (11.0 - 6.0 * near) + i as f32 * 1.7).sin()) * (1.25 - 0.3 * near);
+                let lit = soft(0.07, -0.07, (at(i, q + 0.006) - at(i, q - 0.006)) / 0.012);
+                let fall = (d / (0.10 + 0.20 * near)).min(1.0);
+                let dark = [0, 1, 2].map(|n| c3[n] * 0.040 + c2[n] * (0.006 + 0.014 * fall) + warm[n] * 0.010);
+                let c = mix(dark, [0, 1, 2].map(|n| warm[n] * (0.115 + 0.03 * near) * (1.0 - 0.62 * fall) + c2[n] * 0.02), lit);
+                // (ripples on the near ones; a rim of light along the top)
+                let rip = if near > 0.3 { ((q0 * 0.5 + d * (4.2 - 2.2 * near)) * 105.0 * (1.0 - 0.5 * near) + 2.2 * (q0 * 5.0 + d * 8.0).sin()).sin() } else { 0.0 };
+                let (r, rim) = (1.0 + rip * 0.13 * near * (d * 9.0).min(1.0), if d < 0.02 { 0.17 * (-d * 300.0).exp() * (0.2 + 0.8 * lit) } else { 0.0 });
+                mix([0, 1, 2].map(|n| c[n] * r + warm[n] * rim), haze, HAZE[i])
+            } else { sk };
+            let n = grain(x, y);
+            for i in 0..3 { o[2 - i] = (tone[(c[i].clamp(0.0, 1.0).sqrt() * 2047.0) as usize] + n).clamp(0.0, 255.0) as u8; }
+            o[3] = 255;
+        }
+    };
+    const HAZE: [f32; 5] = [0.60, 0.37, 0.19, 0.06, 0.0];
+    let part = h.div_ceil(4).max(1);
+    std::thread::scope(|t| for (k, rows) in data.chunks_mut(part * w * 4).enumerate() { let row = &row; t.spawn(move || for (y, out) in rows.chunks_exact_mut(w * 4).enumerate() { row(k * part + y, out); }); });
+    // a great ringed planet
+    {
+        let (px, py, pr) = (wf * 0.79, hf * 0.19, hf * 0.088);
+        let r = pr * 2.3;
+        for y in ((py - r).max(0.0) as usize)..((py + r).max(0.0) as usize).min(h) { for x in ((px - r).max(0.0) as usize)..((px + r).max(0.0) as usize).min(w) {
+            let (dx, dy) = (x as f32 - px, y as f32 - py);
+            let (qx, qy) = (dx * 0.913 - dy * 0.407, (dx * 0.407 + dy * 0.913) * 3.9);
+            let (r, rr) = ((dx * dx + dy * dy).sqrt() / pr, (qx * qx + qy * qy).sqrt() / pr);
+            let lit = ((-dx * 0.72 + dy * 0.45) / pr * 0.6 + 0.4).clamp(0.02, 1.0);
+            let (mut c, mut a) = ([0.0; 3], 0.0f32);
+            if r < 1.0 { c = times(mix(c2, c1, 0.5 + 0.3 * (qy / pr * 2.1).sin()), 0.42 * lit); a = ((1.0 - r) * pr).min(1.0); }
+            if rr > 1.40 && rr < 2.2 && !(r < 1.0 && qy < 0.0) { let g = ((rr - 1.40) * 14.0).min(1.0) * ((2.2 - rr) * 14.0).min(1.0) * if (rr - 1.86).abs() < 0.03 { 0.25 } else { 1.0 } * 0.6; c = mix(c, times(mix(c2, c1, 0.6), 0.26), if a > 0.0 { g } else { 1.0 }); a = a.max(g); }
+            if a > 0.0 { let o = &mut data[(y * w + x) * 4..][..4]; for i in 0..3 { o[2 - i] = (o[2 - i] as f32 + (shine(c[i]) - o[2 - i] as f32) * a).clamp(0.0, 255.0) as u8; } }
+        } }
+    }
+    let any = |q: f32| { let v = (q.sin() * 43758.547).abs(); v - v.floor() };
+    let Some(mut pm) = PixmapMut::from_bytes(data, w as u32, h as u32) else { return };
+    let light = |a: f32| crate::draw::c(240, 232, 255, a as u8);
+    for i in 0..170 { let q = i as f32 + 0.5; let d = hf * (0.0011 + 0.0017 * any(q * 5.3)); Painter::pill_plain(&mut pm, wf * any(q * 12.9898), hf * 0.40 * any(q * 78.233), d, d, d / 2.0, light(50.0 + 170.0 * any(q * 3.71))); }
+    // (and some that fall)
+    if stars { for (x, y, l) in [(0.17, 0.10, 0.17), (0.36, 0.05, 0.11), (0.57, 0.14, 0.14), (0.93, 0.04, 0.09), (0.08, 0.27, 0.08)] {
+        let mut b = tiny_skia::PathBuilder::new();
+        let (x0, y0, d) = (wf * x, hf * y, hf * l);
+        b.move_to(x0 - 0.83 * d, y0 + 0.56 * d); b.line_to(x0 + hf * 0.0006, y0 - hf * 0.0009); b.line_to(x0, y0); b.close();
+        b.push_circle(x0 - 0.83 * d, y0 + 0.56 * d, hf * 0.0021);
+        if let Some(q) = b.finish() { let mut pt = tiny_skia::Paint::default(); pt.set_color(light(215.0)); pt.anti_alias = true; pm.fill_path(&q, &pt, tiny_skia::FillRule::Winding, Transform::identity(), None); }
+    } }
+    // (Monolith's own mark, floating over it: `logo` says how far across)
+    if let Some(at) = logo {
+        let (lw, lh) = (hf * 0.109, hf * 0.24);
+        let (lx, ly) = (wf * at - lw / 2.0, hf * 0.075);
+        let glow = shown_as(c1);
+        for i in 0..7 { let r = hf * 0.011 * (i + 1) as f32; Painter::pill_plain(&mut pm, lx - r, ly - r, lw + 2.0 * r, lh + 2.0 * r, r, fade(glow, 0.045)); }
+        Painter::pill_plain(&mut pm, lx, ly, lw, lh, 0.0, crate::draw::c(226, 208, 205, 255));
+        Painter::pill_plain(&mut pm, lx, ly, lw * 0.2, lh, 0.0, if grey { crate::draw::c(70, 70, 70, 255) } else { crate::draw::c(255, 122, 60, 255) });
+    }
+}
+/// the night behind it: the sky over the sea, its light, the stars
+fn night(data: &mut [u8], w: usize, h: usize, t: Tones) {
+    let [c1, c2, c3] = crate::slab::colours(t.sunset, t.accent);
+    let (wf, hf) = (w as f32, h as f32);
+    let line = 0.645;
+    let mix = |a: [f32; 3], b: [f32; 3], k: f32| [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+    let sky = |e: f32| {
+        let k = (e / 0.5).clamp(0.0, 1.0); let k = k * k * (3.0 - 2.0 * k);
+        let (a, b) = (mix(c3, c2, 0.35), mix([0.0025, 0.004, 0.008], c3.map(|v| v * 0.03), 0.6));
+        let (hot, n, m) = (mix(c1, c2, 0.25), 0.13 * (-e * 26.0).exp(), 0.15 * (-e * 13.0).exp());
+        [0, 1, 2].map(|i| (a[i] * 0.075) * (1.0 - k) + b[i] * k + hot[i] * n + c2[i] * m)
+    };
+    // (where its light stands: behind the slab, a little to the left)
+    let unit = hf / (0.62 * hf / wf).max(1.0);
+    let (lx, ly) = (wf * (0.5 + t.fit.1) - unit * 0.16, hf * (0.5 + t.fit.2) - unit * 0.23);
+    let halo = mix(c1, [1.0; 3], 0.35);
+    let shine = |v: f32| ((v * 1.5) * (2.51 * v * 1.5 + 0.03) / (v * 1.5 * (2.43 * v * 1.5 + 0.59) + 0.14)).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0;
+    for (y, row) in data.chunks_exact_mut(w * 4).enumerate() {
+        let f = y as f32 / hf;
+        let sea = f > line;
+        let e = if sea { (f - line) * 0.8 } else { (line - f) * 0.72 };
+        let base = sky(e).map(|v| if sea { v * (0.25 + 0.75 * (-e * 9.0).exp()) } else { v });
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let d = ((x as f32 - lx).powi(2) + (y as f32 - ly).powi(2)) / (unit * unit);
+            // (on the water: a column of it, broken by the waves)
+            let wave = if sea { let q = (x as f32 - wf * (0.5 + t.fit.1)) / hf; (-q * q * 60.0).exp() * (0.5 + 0.5 * ((f * 260.0 / (0.3 + (f - line) * 4.0)).sin())) * 0.22 } else { 0.0 };
+            let g = if sea { wave } else { 0.9 * (-d * 420.0).exp() + 0.16 * (-d * 26.0).exp() };
+            let n = grain(x, y);
+            for c in 0..3 { px[2 - c] = (shine(base[c] + halo[c] * g) + n).clamp(0.0, 255.0) as u8; }
+            px[3] = 255;
+        }
+    }
+    let any = |q: f32| { let v = (q.sin() * 43758.547).abs(); v - v.floor() };
+    let Some(mut pm) = PixmapMut::from_bytes(data, w as u32, h as u32) else { return };
+    for i in 0..150 { let q = i as f32; let d = hf * (0.0012 + 0.0018 * any(q * 5.3)); Painter::pill_plain(&mut pm, wf * any(q * 12.9898), hf * line * 0.9 * any(q * 78.233), d, d, d / 2.0, crate::draw::c(240, 232, 255, (60.0 + 170.0 * any(q * 3.71)) as u8)); }
+}
+
 // ── what's behind them ──
 
 /// the wallpaper softened: made small, blurred, drawn back at full size
@@ -1444,6 +1929,8 @@ fn soft_back(d: Design, sharp: Option<&[u8]>, w: u32, h: u32, t: Tones) -> Optio
                 for (x, px) in data[y * wu * 4..(y + 1) * wu * 4].chunks_exact_mut(4).enumerate() { shade(px, if d == Design::Rail { across[x] } else { down }); }
             }
         }
+        Design::Slab => night(out.data_mut(), wu, hu, t),
+        Design::Dunes => desert(out.data_mut(), wu, hu, crate::slab::colours(t.sunset, t.accent), t.stars, t.logo.then_some(0.5 + t.fit.1)),
         Design::Porthole | Design::Away => {
             let a = if d == Design::Away { 0.5 } else { 0.55 };
             // (the soft picture spread over the screen: across first, a row of the small one at a time)
@@ -1469,7 +1956,7 @@ fn soft_back(d: Design, sharp: Option<&[u8]>, w: u32, h: u32, t: Tones) -> Optio
 }
 /// the same, the wallpaper read for it (only where the design shows it)
 pub fn backdrop(d: Design, path: Option<&std::path::PathBuf>, w: u32, h: u32, t: Tones) -> Option<Pixmap> {
-    let sharp = if matches!(d, Design::Dots | Design::Record) { None } else { path.and_then(|p| crate::wall::render_big(p, w, h)) };
+    let sharp = if matches!(d, Design::Dots | Design::Record | Design::Slab | Design::Dunes) { None } else { path.and_then(|p| crate::wall::render_big(p, w, h)) };
     back_of(d, sharp.as_deref(), w, h, t)
 }
 
@@ -1551,9 +2038,9 @@ pub static BACK_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// on a thread and the shell is told
 pub fn paint_back(p: &Painter, canvas: &mut [u8], w: u32, h: u32, screen: &str) {
     let Some((d, places)) = *ARRANGED.lock().unwrap_or_else(|e| e.into_inner()) else { return };
-    let path = crate::wall::path_for(screen).filter(|_| !matches!(d, Design::Dots | Design::Record));
+    let path = crate::wall::path_for(screen).filter(|_| !matches!(d, Design::Dots | Design::Record | Design::Slab | Design::Dunes));
     let t = Tones { win: places[0], ..Tones::of(p) };
-    let key = format!("{d:?} {path:?} {w}x{h} {:?} {:?} {:?}", t.frame, t.text, t.fit);
+    let key = format!("{d:?} {path:?} {w}x{h} {:?} {:?} {:?} {:?} {} {} {}", t.frame, t.text, t.fit, t.accent, t.sunset, t.stars, t.logo);
     let mut l = BACKS.lock().unwrap_or_else(|e| e.into_inner());
     match l.iter().find(|b| b.key == key) {
         Some(Back { plain: Some(px), sharp, .. }) => {
@@ -1604,7 +2091,8 @@ fn sketch_free(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32) {
 #[allow(clippy::too_many_arguments)]
 pub fn gallery(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &mut crate::prefs::Prefs, hits: &mut Vec<(f32, f32, f32, f32, crate::prefs::Hit)>) -> f32 {
     use crate::prefs::Hit;
-    let cols = if w < 420.0 { 2 } else if w < 660.0 { 3 } else { 4 };
+    // (three by three, as the login screen's; a row that isn't full sits in the middle)
+    let cols = if w < 420.0 { 2 } else { 3 };
     let gap = 10.0;
     let tw_ = ((w - gap * (cols - 1) as f32) / cols as f32).floor();
     let ph = (tw_ * 9.0 / 16.0).floor();
@@ -1613,13 +2101,15 @@ pub fn gallery(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, 
     let now = st.v["lock"]["design"].as_str().unwrap_or("free").to_string();
     let now = if DESIGNS.iter().any(|d| d.0 == now) { now } else { "free".into() };
     let wall = crate::wall::path_for("");
-    let looks = format!("{} {:?} {}", crate::loginart::looks(p, &st.v), wall, st.v["lock"]["part"]);
+    let looks = format!("{} {:?}", crate::loginart::looks(p, &st.v), wall);
+    // (the switches a design has: another one's don't have its card made again)
+    let own = |k: &str| { let v = &st.v["lock"]; let mut o: String = PARTS.iter().filter(|q| q.1.split(' ').any(|w| w == k)).map(|q| if v["part"][q.0].as_bool() == Some(false) { '0' } else { '1' }).collect(); if k == "dunes" { o += v["dunes"].as_str().unwrap_or(""); } o };
     let put = |k: &str| st.v["lock"]["place"][k].to_string();
     // (the wallpaper at the pictures' size: read once, for all of them, when one has to be made)
     let mut small: Option<Option<Vec<u8>>> = None;
     let mut picked = None;
     for (i, (k, label)) in DESIGNS.iter().enumerate() {
-        let (cx, cy) = (x + (i % cols) as f32 * (tw_ + gap), y + (i / cols) as f32 * (th + gap));
+        let (cx, cy) = (x + crate::pick::across(i, DESIGNS.len(), cols) * (tw_ + gap), y + (i / cols) as f32 * (th + gap));
         let hit = Hit::Set("lock.design", k);
         if now == *k { picked = Some((cx, cy, tw_, ph)); }
         if let Some(pm) = pm.as_deref_mut() {
@@ -1628,10 +2118,11 @@ pub fn gallery(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, 
             crate::prefs::boxed(pm, cx, cy, tw_, ph, 12.0, t.fill(high, highest, high), 1.0, crate::draw::rim(fade(text, 0.12), high), s);
             let inset = 3.0;
             let (iw, ih) = (((tw_ - inset * 2.0) * s).ceil() as u32, ((ph - inset * 2.0) * s).ceil() as u32);
-            crate::loginart::kept(pm, format!("lockdesign {k} {iw}x{ih} {looks} {}", put(k)), ((cx + inset) * s).round() as i32, ((cy + inset) * s).round() as i32, iw, ih, |q| {
-                let sharp = small.get_or_insert_with(|| wall.as_ref().and_then(|w| crate::wall::render_big(w, iw, ih)));
+            crate::loginart::kept(pm, format!("lockdesign {k} {iw}x{ih} {looks} {} {}", put(k), own(k)), ((cx + inset) * s).round() as i32, ((cy + inset) * s).round() as i32, iw, ih, |q| {
+                // (not for those that don't show it)
+                let sharp = if matches!(from_name(k), None | Some(Design::Dots | Design::Record | Design::Slab | Design::Dunes)) { None } else { small.get_or_insert_with(|| wall.as_ref().and_then(|w| crate::wall::render_big(w, iw, ih))).as_deref() };
                 let pic = match from_name(k) {
-                    Some(d) => thumb(p, d, iw, ih, sharp.as_deref(), places_in(&st.v["lock"], d)),
+                    Some(d) => thumb(p, d, iw, ih, sharp, places_in(&st.v["lock"], d)),
                     None => crate::lock::backdrop(wall.as_ref(), iw, ih, p.colors.frame).map(|mut b| { sketch_free(p, &mut b.as_mut(), iw as f32, ih as f32); b }),
                 };
                 let Some(pic) = pic else { return };
@@ -1655,10 +2146,26 @@ pub fn gallery(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// a key typed on the dunes: the face drawn on from the last one is the one drawn whole
+    #[test]
+    fn a_key_on_the_dunes_leaves_the_numbers() {
+        let mut p = Painter::new();
+        let (w, h) = crate::slab::FACE;
+        let blank = || vec![0u8; (w * h * 4) as usize];
+        made_up(1600.0, 900.0, 1.0, |v| {
+            let (mut on, mut anew) = (blank(), blank());
+            for (typed, keep) in [(0, false), (3, true), (1, true), (0, true)] { face_for_card(Design::Dunes, &mut p, &mut on, &View { typed, quiet: false, ..*v }, keep); }
+            face_for_card(Design::Dunes, &mut p, &mut anew, &View { typed: 0, quiet: false, ..*v }, false);
+            assert!(on == anew);
+            for (typed, keep) in [(0, false), (3, true), (1, true), (0, true)] { face_for_card(Design::Slab, &mut p, &mut on, &View { typed, quiet: false, ..*v }, keep); }
+            face_for_card(Design::Slab, &mut p, &mut anew, &View { typed: 0, quiet: false, ..*v }, false);
+            assert!(on == anew);
+        });
+    }
 
     #[test]
     fn every_choice_has_its_design_and_free_has_none() {
-        assert_eq!(DESIGNS.len(), 8);
+        assert_eq!(DESIGNS.len(), 10);
         assert_eq!(from_name("free"), None);
         for (word, _) in &DESIGNS[1..] { assert!(from_name(word).is_some(), "{word}"); }
         assert_eq!(from_name("something else"), None);
@@ -1710,7 +2217,8 @@ mod tests {
             tiny_skia::PixmapRef::from_bytes(&data, w, h).unwrap().to_owned().save_png(format!("{dir}/{name}.png")).unwrap();
         };
         let hd = (1920, 1080, 1.0);
-        for (word, _) in &DESIGNS[1..] {
+        let only = std::env::var("LD_ONLY").ok();
+        for (word, _) in DESIGNS[1..].iter().filter(|d| only.as_deref().is_none_or(|o| o == d.0)) {
             let d = from_name(word).unwrap();
             save(&mut p, word, d, hd, &|_| {});
             save(&mut p, &format!("{word}-wrong"), d, hd, &|v| { v.typed = 0; v.wrong = true; v.message = "That's not the password"; });
@@ -1722,12 +2230,13 @@ mod tests {
             save(&mut p, &format!("{word}-bare"), d, hd, &|v| { v.parts = 0; v.media = &NONE; v.came = &[]; });
             save(&mut p, &format!("{word}-moved"), d, hd, &|v| v.fit = (0.75, 0.12, -0.08));
         }
+        if only.is_some() { return; }
         for tab in 1..5 { save(&mut p, &format!("rail-tab{tab}"), Design::Rail, hd, &|v| v.tab = tab); }
         save(&mut p, "rail-finger", Design::Rail, hd, &|v| v.fp = crate::widgets::Fp { st: 1, t: 1.0, there: true });
     }
     static NONE: std::sync::LazyLock<crate::widgets::Media> = std::sync::LazyLock::new(Default::default);
 
-    const ALL: [Design; 7] = [Design::Tuner, Design::Outline, Design::Record, Design::Rail, Design::Dots, Design::Porthole, Design::Away];
+    const ALL: [Design; 9] = [Design::Tuner, Design::Outline, Design::Record, Design::Rail, Design::Dots, Design::Porthole, Design::Away, Design::Slab, Design::Dunes];
     fn at<R>(lw: f32, lh: f32, places: Places, f: impl FnOnce(&View) -> R) -> R { made_up(lw, lh, 1.0, |v| f(&View { places, parts: u32::MAX, ..*v })) }
 
     /// every piece of every design is in one part that can be moved, and no two parts share one

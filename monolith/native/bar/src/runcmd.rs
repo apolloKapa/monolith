@@ -87,7 +87,7 @@ fn terminal_app(n: &str) -> bool {
     static KEPT: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>> = std::sync::Mutex::new(None);
     let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if k.as_ref().is_none_or(|k| k.0.elapsed().as_secs() > 60) {
-        *k = Some((std::time::Instant::now(), crate::launcher::apps().iter().filter_map(|a| match &a.act { crate::launcher::Do::Run { exec, terminal: true } => crate::launcher::exec_argv(exec).first().map(|w| name(w).to_string()), _ => None }).collect()));
+        *k = Some((std::time::Instant::now(), crate::launcher::apps().iter().filter_map(|a| match &a.act { crate::launcher::Do::Run { exec, terminal: true, .. } => crate::launcher::exec_argv(exec).first().map(|w| name(w).to_string()), _ => None }).collect()));
     }
     k.as_ref().is_some_and(|k| k.1.iter().any(|x| x == n))
 }

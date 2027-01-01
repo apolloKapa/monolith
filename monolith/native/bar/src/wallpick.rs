@@ -261,6 +261,7 @@ pub fn watch() {
             let mut last: Option<Vec<PathBuf>> = None;
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(2));
+                if crate::wengine::waited(std::time::Instant::now()) { redraw(); }
                 // (also while one picked in the Workshop view is still downloading, picker closed or not)
                 let open = OPEN.load(std::sync::atomic::Ordering::SeqCst);
                 if !open && crate::wengine::ws(|d| d.want.is_none()) { last = None; continue; }
@@ -384,15 +385,28 @@ pub fn set_for(screen: &str, path: &str) -> bool {
 static ASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn ask() -> u64 { ASKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 }
 
+/// a wallpaper asked for that comes later (a download, a copy): which screen it was for, and that
+/// it's still the last one asked for when it's there
+pub struct Later { n: u64, aim: String, profile: serde_json::Value }
+impl Later {
+    /// for the screen picked in "Set on" now
+    pub fn new() -> Later { Later::on(take_aim()) }
+    pub fn on(aim: String) -> Later { Later { n: ask(), aim, profile: crate::settings::get("profile.current") } }
+    /// put on, unless another was picked since (or another profile is on)
+    pub fn put(&self, p: &Path) -> bool {
+        ASKS.load(std::sync::atomic::Ordering::SeqCst) == self.n && crate::settings::raw()["profile"]["current"] == self.profile && set_to(p, &self.aim)
+    }
+}
+
 /// the screen being picked for: as long as the picker's open it stays the one picked in "Set on";
 /// with it closed (a download that ended since) it's taken, it lasts one choice
 fn take_aim() -> String {
     let open = OPEN.load(std::sync::atomic::Ordering::SeqCst);
     AIM.lock().map(|mut a| if open { a.clone() } else { std::mem::take(&mut *a) }).unwrap_or_default()
 }
-/// the picker closed: the next time it opens it's for every screen again (kept while something
-/// picked in the Workshop is still on its way to that screen)
-pub fn aim_done() { if crate::wengine::ws(|d| d.want.is_none()) { if let Ok(mut a) = AIM.lock() { a.clear(); } } }
+/// the picker closed: the next time it opens it's for every screen again (one still on its way
+/// from the Workshop keeps its own)
+pub fn aim_done() { if let Ok(mut a) = AIM.lock() { a.clear(); } }
 
 /// the screen being picked for let go when it's no longer there (a monitor unplugged since: the
 /// picker showed All and still put the choice on the missing one (#365))
@@ -685,8 +699,14 @@ impl State {
         if list == self.list { return; }
         // (the ones you were on found again in the new list)
         let at = |k: Option<usize>| k.and_then(|k| self.list.get(k)).and_then(|p| list.iter().position(|q| q == p));
-        self.left[self.tab] = self.focus();
+        // (the one you were on gone: the next one that's still there, else the one before. It went
+        // back to the wallpaper in use, however far off)
+        let (shown, i) = (self.gal.shown.clone(), self.sel[self.tab]);
+        let here: std::collections::HashSet<&PathBuf> = list.iter().collect();
+        self.left[self.tab] = shown.iter().skip(i).chain(shown.iter().take(i).rev()).copied().find(|k| self.list.get(*k).is_some_and(|p| here.contains(p)));
         self.left = self.left.map(at);
+        // (a video playing in its card: the cards' numbers changed, and it played on in another's)
+        (self.preview_play, self.preview, self.gal.play_asked) = (None, None, None);
         self.list = list;
         self.thumbs.clear(); self.old.clear(); self.tiles.clear(); self.overlays.clear();
         self.gal.relisted();
@@ -1216,7 +1236,9 @@ fn menu_items(st: &State, cx: &Ctx, card: usize) -> Vec<(&'static str, String, M
     v.push(("folder_open", "Show in folder".to_string(), MenuDo::Folder, false, false));
     v.push(("content_copy", "Copy path".to_string(), MenuDo::CopyPath, false, false));
     if workshop_id(path).is_some() { v.push(("open_in_new", "Unsubscribe in Steam…".to_string(), MenuDo::Steam, true, false)); }
-    else { v.push(("delete", "Move to Trash".to_string(), MenuDo::Trash, true, true)); }
+    // (one made in Wallpaper Engine's editor is a folder: only its project file went, and the rest of
+    // it was left there broken)
+    else if !crate::wengine::is_engine(path) { v.push(("delete", "Move to Trash".to_string(), MenuDo::Trash, true, true)); }
     v
 }
 
@@ -1469,7 +1491,9 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
         if r * ch < st.scroll_to[tab] { st.scroll_to[tab] = r * ch; }
         if (r + 1.0) * ch > st.scroll_to[tab] + gh { st.scroll_to[tab] = (r + 1.0) * ch - gh; }
     }
-    st.scroll[tab] = glided(&mut st.glide[tab], st.scroll[tab], st.scroll_to[tab], st.jump);
+    // (from where there still is something: it was left far down a folder that has far fewer now, and
+    // the rows began after the last picture. The shell went down)
+    st.scroll[tab] = glided(&mut st.glide[tab], st.scroll[tab].clamp(0.0, max), st.scroll_to[tab], st.jump).clamp(0.0, max);
     let sc = st.scroll[tab];
     let first = ((sc / ch).floor().max(0.0) as usize) * cols;
     let last = ((((sc + gh) / ch).ceil() as usize + 1) * cols).min(items.len());
@@ -1543,12 +1567,12 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
     // (thumbnails far from view let go)
     let lo = first.saturating_sub(cols * 8);
     let hi = (last + cols * 8).min(items.len());
-    let mut near: std::collections::HashSet<usize> = items[lo..hi].iter().copied().collect();
+    let mut near: std::collections::HashSet<usize> = items[lo.min(hi)..hi].iter().copied().collect();
     if let Some(w) = &st.gal.switch { near.extend(w.cards()); }
     st.thumbs.retain(|k, _| near.contains(&(*k & !BIG_KEY)));
     let lo2 = first.saturating_sub(cols * 3);
     let hi2 = (last + cols * 3).min(items.len());
-    let near2: std::collections::HashSet<usize> = items[lo2..hi2].iter().copied().collect();
+    let near2: std::collections::HashSet<usize> = items[lo2.min(hi2)..hi2].iter().copied().collect();
     st.tiles.retain(|k, _| near2.contains(k));
     st.overlays.retain(|k, _| near2.contains(k));
     let _ = keep;
@@ -1728,8 +1752,7 @@ pub fn wh_download(id: String, url: String) {
     wh(|d| { d.downloads.insert(id.clone(), "loading"); });
     // (where it goes, as it was when it was clicked: taken when it was done, it went to the screen
     // picked since, or to All, clearing every screen's own (#364))
-    let (n, aim) = (ask(), take_aim());
-    let profile = crate::settings::get("profile.current");
+    let later = Later::new();
     redraw();
     std::thread::spawn(move || {
         let ext = url.rsplit('.').next().map(|e| e.to_lowercase()).filter(|e| ["jpg", "jpeg", "png", "webp"].contains(&e.as_str())).unwrap_or_else(|| "jpg".into());
@@ -1741,7 +1764,7 @@ pub fn wh_download(id: String, url: String) {
             let r = crate::net::curl().args(["-fsSL", "--proto", "=https", "--max-time", "180", "-A", "Monolith", "-o"]).arg(&part).arg(&url).status().is_ok_and(|s| s.success());
             if r { std::fs::rename(&part, &f).is_ok() } else { let _ = std::fs::remove_file(&part); false }
         };
-        if ok && ASKS.load(std::sync::atomic::Ordering::SeqCst) == n && crate::settings::raw()["profile"]["current"] == profile { set_to(&f, &aim); }
+        if ok { later.put(&f); LISTED.store(true, std::sync::atomic::Ordering::SeqCst); }
         wh(|w| { w.downloads.insert(id, if ok { "done" } else { "failed" }); });
         redraw();
     });
@@ -2214,7 +2237,7 @@ fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
             let local = d.local.contains(&it.id);
             let using = local && !current.is_empty() && current.contains(&format!("/431960/{}/", it.id));
             if hov || using { if let Some(path) = round_rect((ox + x) * s + 1.0, y * s + 1.0, ww * s - 2.0, hh * s - 2.0, r * s - 1.0) { stroke(pm, &path, fade(t.accent, if using { 1.0 } else { 0.9 }), 2.0 * s); } }
-            let pending = d.pending.contains(&it.id);
+            let pending = d.pending.contains_key(&it.id);
             let (bx, by) = (x + ww - 8.0 - 40.0, y + hh - 8.0 - 40.0);
             let fillc = if local { t.accent } else if hov { t.accent } else { Color::from_rgba8(0, 0, 0, 153) };
             if let Some(bp) = round_rect((ox + bx) * s, by * s, 40.0 * s, 40.0 * s, 12.0 * s) { fill(pm, &bp, fade(fillc, e)); }
@@ -2531,6 +2554,37 @@ fn tune_rows(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
 
 #[cfg(test)]
 mod order_tests {
+    /// the grid left far down a large folder, opened on a small one (or most of it gone while it's
+    /// open), and one put in the trash: it's drawn, and you're on the next one
+    #[test]
+    fn a_grid_far_down_a_folder_that_got_small() {
+        let many = |n: usize| (0..n).map(|i| std::path::PathBuf::from(format!("/w/{i:04}.png"))).collect::<Vec<_>>();
+        let mut p = crate::draw::Painter::new();
+        let t = super::tones(&p);
+        let cx = super::Ctx { current: None, screens: &[], aim: 0, here: 0, dark: true, live_sound: false, live_pause: false, dir: String::new() };
+        let mut pm = tiny_skia::Pixmap::new(1200, 700).unwrap();
+        let mut draw = |st: &mut super::State| super::grid_view(&mut p, &mut pm.as_mut(), &t, st, &cx, (0.0, 0.0), 1200.0, 700.0, 1.0, &mut Vec::new(), &mut Vec::new());
+        let mut st = super::State::new(many(900), Some("/w/0002.png"), Vec::new(), 0, super::View::Grid, false);
+        draw(&mut st);
+        (st.scroll[0], st.scroll_to[0], st.jump) = (9000.0, 9000.0, true);
+        draw(&mut st);
+        assert!(st.scroll[0] > 8000.0, "{}", st.scroll[0]);
+        st.jump = false;
+        st.relist(many(60));
+        draw(&mut st);
+        assert!(st.scroll[0] >= 0.0 && st.scroll[0] < 4000.0, "{}", st.scroll[0]);
+        // (the 30th put in the trash)
+        st.sel[0] = 30;
+        let mut less = many(60);
+        less.remove(30);
+        st.relist(less.clone());
+        assert_eq!(st.focus().map(|i| less[i].clone()), Some("/w/0031.png".into()));
+        // (the last one: the one before)
+        st.sel[0] = 58;
+        less.pop();
+        st.relist(less.clone());
+        assert_eq!(st.focus().map(|i| less[i].clone()), Some("/w/0058.png".into()));
+    }
     /// a grid's pictures: the picked one's first, outwards from it, what's out of view last
     #[test]
     fn a_grids_cards_are_asked_for_from_the_picked_one_outwards() {

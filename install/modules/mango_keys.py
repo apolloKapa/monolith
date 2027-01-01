@@ -30,12 +30,16 @@ def action(name, args):
     m = re.match(r"^(focus|move)-(column|window)-(left|right|up|down)$", name)
     if m:
         return ("focusdir," if m.group(1) == "focus" else "exchange_client,") + m.group(3)
-    m = re.match(r"^focus-monitor-(left|right|up|down)$", name)
+    m = re.match(r"^focus-monitor-(left|right|up|down|next|previous)$", name)
     if m:
-        return "focusmon," + m.group(1)
+        return "focusmon," + m.group(1).replace("previous", "prev")
     m = re.match(r"^move-(column|window)-to-monitor-(left|right|up|down)$", name)
     if m:
         return "tagmon," + m.group(2)
+    own = {"focus-window-previous": "focuslast", "focus-workspace-previous": "view,-1", "switch-preset-column-width": "switch_proportion_preset",
+           "center-window": "centerwin", "toggle-windowed-fullscreen": "togglefakefullscreen"}.get(name)
+    if own:
+        return own
     # (a number is the screen's own Nth workspace, as on niri: mango's tags are each screen's own)
     if name == "focus-workspace" and args and args[0].isdigit() and 1 <= int(args[0]) <= 9:
         return "view," + args[0]
@@ -87,6 +91,10 @@ MONOLITH = "monolith"
 def spawn(cmd):
     """A command line as mango runs it: plainly (spawn), or through a shell when it needs one.
     (A comma ends a bind's command in mango's config: such a command goes through sh, quoted)"""
+    # (one of mango's own actions, as Settings writes it: niri has no word for it)
+    m = re.fullmatch(r"mmsg dispatch ([a-z_]+(?:,[a-z_0-9+-]+)?)", cmd.strip())
+    if m:
+        return m.group(1)
     if "," in cmd:
         return None
     if re.search(r"[|;&<>$`*?(){}\"']", cmd):

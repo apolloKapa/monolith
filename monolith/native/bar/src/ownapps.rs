@@ -230,7 +230,7 @@ mod tests {
         assert!(script(&o).unwrap().contains("\necho \"$HOME\" | sed 's/\\//x/' 100%\n"));
         let s = Own { run: "https://example.org/?q=a%20b&c=\"$x`".into(), ..o };
         let e = crate::launcher::parse_entry(&text(&s)).unwrap();
-        let crate::launcher::Do::Run { exec, terminal } = e.act else { panic!() };
+        let crate::launcher::Do::Run { exec, terminal, .. } = e.act else { panic!() };
         assert_eq!(crate::launcher::exec_argv(&exec), ["xdg-open", "https://example.org/?q=a%20b&c=%22%24x%60"]);
         assert!(!terminal && script(&s).is_none());
     }

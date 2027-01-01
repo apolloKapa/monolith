@@ -315,7 +315,7 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
         if e.id == W_HEAD {
             let (icon, name) = e.label.split_once('\u{1f}').unwrap_or(("widgets", &e.label));
             // (an app's menu: the app's own icon ("app:" and its icon's name, with the id after a tab)
-            let own = icon.strip_prefix("app:").and_then(|a| { let (ic, id) = a.split_once('\t').unwrap_or((a, a)); crate::desk::icon_of(&crate::desk::App { id: id.into(), icon: ic.into(), running: false, focused: false, asking: false }, (30.0 * s).round() as u32) });
+            let own = icon.strip_prefix("app:").and_then(|a| { let (ic, id) = a.split_once('\t').unwrap_or((a, a)); crate::desk::icon_of(&crate::desk::App { id: id.into(), icon: ic.into(), running: false, focused: false, asking: false, badge: 0 }, (30.0 * s).round() as u32) });
             match own {
                 Some(ic) => crate::draw::blit_over(&mut pm, &ic, ((29.0 - 15.0) * s).round() as i32, ((y + 23.0 - 15.0) * s).round() as i32, None),
                 None => {

@@ -15,6 +15,9 @@ impl Drop for NightLight {
 pub fn mins(t: &str) -> i64 { let mut p = t.split(':'); match (p.next().and_then(|h| h.parse::<i64>().ok()), p.next().and_then(|m| m.parse::<i64>().ok())) { (Some(h), Some(m)) => h * 60 + m, _ => -1 } }
 pub fn between(now: i64, a: i64, b: i64) -> bool { if a < 0 || b < 0 { return true; } if a <= b { now >= a && now < b } else { now >= a || now < b } }
 
+/// your own hours that don't go over midnight
+fn same_day(from: &str, to: &str) -> bool { let (a, b) = (mins(from), mins(to)); a >= 0 && b >= 0 && a <= b }
+
 /// the sun's times at a place (degrees) on a day, in minutes of the local day: sunrise and sunset.
 /// None: it doesn't set or doesn't rise there that day, `Err(true)` when it stays up. The usual
 /// almanac sum, right to a minute or two. `noon`: that day's midday, UTC seconds; `gmt`: seconds
@@ -136,6 +139,12 @@ impl NightLight {
             self.key = key;
             return;
         }
+        // (your own hours, both on the same side of midnight, 01:00 to 07:00: wlsunset has a night that
+        // goes over midnight, and was warm all day. On for those hours here, as Always, and off after)
+        let (schedule, on) = if schedule == "custom" && same_day(&from, &to) {
+            let (h, m, _) = crate::stats::clock_parts().0;
+            ("always".to_string(), on && between((h * 60 + m) as i64, mins(&from), mins(&to)))
+        } else { (schedule, on) };
         // (Always: as warm by day. Its day was the one minute before midnight, and the screen went white)
         let day = if ["sun", "custom"].contains(&schedule.as_str()) { temp.max(6499).saturating_add(1) } else { temp.saturating_add(1) };
         let mut args = vec!["-t".to_string(), temp.to_string(), "-T".into(), day.to_string()];
@@ -178,6 +187,12 @@ mod tests {
         assert_eq!(n.tries, 4);
         n.well(t + WELL);
         assert!(n.tries == 0 && n.tried_at.is_none());
+    }
+
+    #[test]
+    fn hours_on_one_side_of_midnight() {
+        assert!(same_day("01:00", "07:00") && !same_day("21:00", "07:00") && !same_day("", "07:00"));
+        assert!(between(120, mins("01:00"), mins("07:00")) && !between(720, mins("01:00"), mins("07:00")));
     }
 
     #[test]

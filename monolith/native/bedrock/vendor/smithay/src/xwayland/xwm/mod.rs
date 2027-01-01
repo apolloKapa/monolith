@@ -368,6 +368,11 @@ pub trait XwmHandler {
         let _ = (xwm, window, at);
     }
 
+    /// (Bedrock) X's own input focus is on this window now: it was given it, or its app took it.
+    fn focus_moved(&mut self, xwm: XwmId, window: X11Surface) {
+        let _ = (xwm, window);
+    }
+
     /// (Bedrock) A window asks for the user (`_NET_WM_STATE_DEMANDS_ATTENTION`), or no longer.
     fn attention_request(&mut self, xwm: XwmId, window: X11Surface, on: bool) {
         let _ = (xwm, window, on);
@@ -1519,7 +1524,9 @@ where
 
             xwm.conn.change_window_attributes(
                 n.window,
-                &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+                // (Bedrock: the focus too. The root hears only of one that goes from nothing to a
+                // window: an app that took it straight from another's was never noticed)
+                &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE | EventMask::FOCUS_CHANGE),
             )?;
             xwm.conn.flush()?;
 
@@ -2354,8 +2361,19 @@ where
             // the event came for: the one that had just lost it, or the frame round it, which no
             // app knows as its own. An app's menu with the focus: the app's window stays)
             let focus = conn.get_input_focus()?.reply_unchecked()?.map_or(0, |r| r.focus);
-            let owner = xwm.windows.iter().find(|x| x.window_id() == focus || x.mapped_window_id() == Some(focus));
-            let active = match owner {
+            // (or on a small window inside its own, where GTK has it: the one that's in. Those apps
+            // counted as none)
+            let mut at = focus;
+            let mut owner = None;
+            for _ in 0..12 {
+                // (0 none, 1 wherever the pointer is)
+                if at <= 1 || at == xwm.screen.root { break; }
+                owner = xwm.windows.iter().find(|x| x.window_id() == at || x.mapped_window_id() == Some(at)).cloned();
+                if owner.is_some() { break; }
+                let Some(t) = conn.query_tree(at)?.reply_unchecked()? else { break };
+                at = t.parent;
+            }
+            let active = match &owner {
                 Some(x) if x.is_override_redirect() => None,
                 Some(x) => Some(x.window_id()),
                 None => Some(0),
@@ -2368,6 +2386,10 @@ where
                     AtomEnum::WINDOW,
                     &[active],
                 )?;
+            }
+            if let Some(x) = owner.filter(|x| !x.is_override_redirect()) {
+                drop(_guard);
+                state.focus_moved(xwm_id, x);
             }
         }
         Event::ClientMessage(msg) => {

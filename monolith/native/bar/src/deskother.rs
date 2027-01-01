@@ -33,6 +33,11 @@ fn floated_load(list: &mut Vec<u64>) {
     let v: Value = std::fs::read_to_string(floated_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     if v["session"].as_str() == Some(session().as_str()) { *list = v["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect(); }
 }
+/// Desktop mode was on already when the shell started again: the list in the file is the one to keep
+/// (made anew, it had every window Desktop mode floated in it, and they all stayed floating after it)
+fn floated_known() -> bool {
+    std::fs::read_to_string(floated_file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|v| v["session"].as_str() == Some(session().as_str()))
+}
 fn floated_save(list: &[u64], on: bool) {
     let f = floated_file();
     if !on { let _ = std::fs::remove_file(&f); return; }
@@ -101,7 +106,7 @@ fn sway_sync(w: &Want, was: &Want) {
         // (each at a window's size, in the middle: floated as they were, they kept their tile's
         // size, the screen's whole width)
         let all = crate::sway::window_ids();
-        *floated = all.iter().filter(|(_, fl)| *fl).map(|(id, _)| *id).collect();
+        if !floated_known() { *floated = all.iter().filter(|(_, fl)| *fl).map(|(id, _)| *id).collect(); }
         let ids: Vec<u64> = all.into_iter().filter(|(_, fl)| !fl).map(|(id, _)| id).collect();
         for id in &ids { crate::sway::run_now(&format!("[con_id={id}] floating enable")); }
         // (sized once they all float and have settled: sized at once, a window kept its tile's size)
@@ -131,7 +136,7 @@ fn mango_sync(w: &Want, was: &Want) {
     floated_load(&mut floated);
     let clients = crate::mango::clients();
     if w.floating && !was.floating {
-        *floated = clients.iter().filter(|c| c["is_floating"].as_bool() == Some(true)).filter_map(|c| c["id"].as_u64()).collect();
+        if !floated_known() { *floated = clients.iter().filter(|c| c["is_floating"].as_bool() == Some(true)).filter_map(|c| c["id"].as_u64()).collect(); }
         // (mango floats each in the middle of its screen at the app's own size: two terminals lay
         // exactly one over the other, and one looked gone. Each a step down and right of the last,
         // the pile around the middle, as windows opened one after the other would lie)

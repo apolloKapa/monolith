@@ -629,7 +629,9 @@ impl<B: Backend + 'static> AnvilState<B> {
             a.recheck(&self.wm.binds, &taken);
             a.write();
             let (dir, app) = (a.dir.clone(), a.app.clone());
-            if let Err(e) = show(&dir) {
+            // (its folder can't be made (the drive full): asked again at every turn, for good)
+            let shown = if dir.is_dir() { show(&dir) } else { Err(std::io::Error::other("its folder couldn't be made")) };
+            if let Err(e) = shown {
                 // (no shell to ask with: no keys, rather than keys nobody agreed to)
                 tracing::warn!("global shortcuts: {app:?} couldn't be asked about, Monolith isn't there: {e}");
                 if let Some(a) = self.shortcuts.take() {

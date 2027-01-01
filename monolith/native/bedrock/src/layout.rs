@@ -263,6 +263,8 @@ pub struct Ws {
     pub focus: Option<u64>,
     /// how far the Tiling strip is scrolled (px)
     pub scroll: f64,
+    /// where the strip was when that window was maximised, for when it's back from it
+    pub scroll_was: Option<(u64, f64)>,
     pub tree: Option<Node>,
     /// where the Drift view is on the canvas (its top-left corner)
     pub cam: Point<f64, Logical>,
@@ -482,6 +484,14 @@ impl Screen {
     pub fn ws_mut(&mut self) -> &mut Ws {
         &mut self.wss[self.active]
     }
+    /// another's windows, each on its workspace, after those here
+    pub fn take_in(&mut self, other: Screen) {
+        for (ws, o) in self.wss.iter_mut().zip(other.wss) {
+            ws.wins.extend(o.wins);
+            ws.hidden_by_desktop.extend(o.hidden_by_desktop);
+            ws.focus = ws.focus.or(o.focus);
+        }
+    }
 }
 
 /// gaps and borders (px)
@@ -543,7 +553,12 @@ pub fn arrange(ws: &mut Ws, mode: Mode, area: Rectangle<i32, Logical>, full: Rec
         Mode::Tiling => {
             let ids = ws.tiled_ids(mode);
             let n = ids.len();
-            let lone_w = ws.get(ids.first().copied().unwrap_or(0)).filter(|w| w.by_hand && w.width < 0.999).map(|w| w.width);
+            // (a maximised one is a column as wide as the screen, and goes along with the strip, as
+            // on niri. It was put over the whole workspace while the others slid on over it as if
+            // it were still a half column: a browser that starts maximised stayed under the
+            // terminals opened after it)
+            let maxed = |w: &Win| w.maxed.is_some() && !w.fullscreen;
+            let lone_w = ws.get(ids.first().copied().unwrap_or(0)).filter(|w| w.by_hand && w.width < 0.999 && !maxed(w)).map(|w| w.width);
             if n == 1 && lone_w.is_some() {
                 // (alone but made narrower by hand: that width, in the middle, as niri's one column)
                 let f = lone_w.unwrap_or(1.0).clamp(0.1, 1.0);
@@ -558,7 +573,7 @@ pub fn arrange(ws: &mut Ws, mode: Mode, area: Rectangle<i32, Logical>, full: Rec
                 let (mut widths, mut xs) = (Vec::with_capacity(n), Vec::with_capacity(n));
                 let (mut upto, mut x) = (0.0f64, 0);
                 for i in &ids {
-                    upto += ws.get(*i).map_or(0.5, |w| w.width).clamp(0.1, 1.0);
+                    upto += ws.get(*i).map_or(0.5, |w| if maxed(w) { 1.0 } else { w.width }).clamp(0.1, 1.0);
                     let next = ((inner.size.w + look.gap_in) as f64 * upto + 1e-6).round() as i32;
                     xs.push(x);
                     widths.push((next - x - look.gap_in).max(1));
@@ -608,6 +623,7 @@ pub fn arrange(ws: &mut Ws, mode: Mode, area: Rectangle<i32, Logical>, full: Rec
             let anchor = ws.split_at.map(|x| x.0).or(ws.focus);
             let mut placed: Vec<Rectangle<i32, Logical>> = ws.wins.iter().filter(|w| !w.minimized).filter_map(|w| w.canvas).collect();
             let mut show: Option<Rectangle<i32, Logical>> = None;
+            let (focus, known) = (ws.focus, ws.wins.iter().filter(|w| !w.minimized && w.canvas.is_some()).map(|w| w.id).collect::<Vec<_>>());
             let anchor_rect = anchor.and_then(|a| ws.get(a)).and_then(|w| w.canvas);
             let there: Vec<(u64, Rectangle<i32, Logical>)> = ws.wins.iter().filter(|w| !w.minimized).filter_map(|w| w.canvas.map(|c| (w.id, c))).collect();
             for w in ws.wins.iter_mut().filter(|w| !w.minimized && w.canvas.is_none()) {
@@ -624,7 +640,8 @@ pub fn arrange(ws: &mut Ws, mode: Mode, area: Rectangle<i32, Logical>, full: Rec
                 // (one placed at a guess isn't gone after yet: it's placed again once it says its
                 // size, a dialog over its window, and wm.rs moves the view then. The view set off
                 // at once and had moved a little by the time a dialog was back over its window)
-                if !w.guessed {
+                // (nor after one that hasn't the keys: another has them, and it's in view)
+                if !w.guessed && focus.is_none_or(|f| f == w.id || !known.contains(&f)) {
                     show = Some(r);
                 }
             }
@@ -654,8 +671,10 @@ pub fn arrange(ws: &mut Ws, mode: Mode, area: Rectangle<i32, Logical>, full: Rec
     }
     // (a maximised one: the usable part inside the outer gaps, over the others, its borders kept)
     for w in ws.wins.iter().filter(|w| w.maxed.is_some() && !w.fullscreen && !w.minimized) {
+        // (in Scrolling a tile's place is its column's)
+        let col = if mode == Mode::Tiling && !w.floating { out.iter().find(|p| p.id == w.id).map(|p| p.rect) } else { None };
         out.retain(|p| p.id != w.id);
-        out.push(Place { id: w.id, rect: inner, sized: true, tiled: false, above: true });
+        out.push(Place { id: w.id, rect: col.unwrap_or(inner), sized: true, tiled: false, above: true });
     }
     // (a fullscreen one: the whole screen, over everything)
     for w in ws.wins.iter().filter(|w| w.fullscreen && !w.minimized) {
@@ -816,12 +835,17 @@ pub fn resize(ws: &mut Ws, mode: Mode, id: u64, d: f64) {
             // (alone and filling the screen: from the whole width)
             let lone = ws.tiled_ids(mode).len() == 1;
             if let Some(w) = ws.get_mut(id) {
-                let from = if lone && !w.by_hand { 1.0 } else { w.width };
+                // (maximised: from the whole width, and made narrower it isn't any longer. Its width
+                // changed out of sight)
+                if w.maxed.is_some() && d >= 0.0 { return; }
+                let from = if w.maxed.take().is_some() || lone && !w.by_hand { 1.0 } else { w.width };
                 w.width = (from + d).clamp(0.2, 1.0);
                 w.by_hand = true;
             }
         }
         Mode::Hypr => {
+            // (maximised: its split changed out of sight)
+            if ws.get(id).is_some_and(|w| w.maxed.is_some()) { return; }
             let shown = ws.tiled_ids(Mode::Hypr);
             if let Some(t) = &mut ws.tree {
                 t.grow(id, d, &shown);
@@ -875,6 +899,24 @@ mod tests {
         assert_eq!((ids(&b.wss[2]), ids(&all[0].wss[2]), ids(&all[0].wss[0])), (vec![1, 4], vec![9], vec![2]));
         assert_eq!((b.active, b.wss[2].wins[0].width, b.wss[2].wins[0].minimized), (2, 0.3, true));
         assert_eq!((b.wss[2].focus, all[0].wss[2].focus), (None, Some(9)));
+    }
+
+    /// A was off, B goes as A comes back: B's windows went to A, and stay there with A's own
+    #[test]
+    fn a_screen_back_as_another_goes_keeps_both_their_windows() {
+        let mut own = Screen::new("A");
+        for i in [1, 2] { own.wss[0].wins.push(Win::new(i)); }
+        let mut now = Screen::new("A");
+        for i in [7, 1, 2, 8] { now.wss[0].wins.push(Win::new(i)); }
+        now.wss[3].wins.push(Win::new(9));
+        now.wss[3].focus = Some(9);
+        let put = [1, 2].map(|i| (i, "A".to_string())).into_iter().collect();
+        let mut all = [now];
+        let mut a = give_back(&mut all, Away { screen: own, desk: false, put }, true);
+        let [had] = all;
+        a.take_in(had);
+        let ids = |w: &Ws| w.wins.iter().map(|w| w.id).collect::<Vec<_>>();
+        assert_eq!((ids(&a.wss[0]), ids(&a.wss[3]), a.wss[3].focus), (vec![1, 2, 7, 8], vec![9], Some(9)));
     }
 
     #[test]
@@ -1019,6 +1061,34 @@ mod tests {
         ws.focus = Some(1);
         let p = arrange(&mut ws, Mode::Tiling, area(), area(), LOOK);
         assert_eq!(p.iter().find(|x| x.id == 1).unwrap().rect.loc.x, 0);
+    }
+
+    /// a maximised window is a column as wide as the screen: the strip takes it along
+    #[test]
+    fn a_maximised_column_goes_along_with_the_strip() {
+        let mut ws = ws_with(1);
+        ws.wins[0].maxed = Some((800, 600).into());
+        let at = |ws: &mut Ws, id: u64| arrange(ws, Mode::Tiling, area(), area(), Look { gap_out: 6, gap_in: 6, border: 1 }).into_iter().find(|p| p.id == id).unwrap().rect;
+        let whole = at(&mut ws, 1);
+        // (alone and once made narrower by hand: maximised is still the whole width)
+        ws.wins[0].by_hand = true;
+        ws.wins[0].width = 0.3;
+        assert_eq!(at(&mut ws, 1), whole);
+        for id in 2..=3 {
+            ws.wins.push(Win::new(id));
+            ws.focus = Some(id);
+            let (z, t) = (at(&mut ws, 1), at(&mut ws, 2));
+            assert_eq!(z.size, whole.size, "still maximised");
+            assert_eq!(z.loc.x + z.size.w + 6, t.loc.x, "never under the next column");
+        }
+        assert!(!at(&mut ws, 1).overlaps(area()), "two half columns fill the screen: it's off it");
+        ws.focus = Some(1);
+        assert_eq!(at(&mut ws, 1), whole, "gone back to, it fills the screen again");
+        // (made wider: nothing; narrower: from the whole width, and not maximised any longer)
+        resize(&mut ws, Mode::Tiling, 1, 0.1);
+        assert!(ws.wins[0].maxed.is_some());
+        resize(&mut ws, Mode::Tiling, 1, -0.1);
+        assert!(ws.wins[0].maxed.is_none() && (ws.wins[0].width - 0.9).abs() < 1e-9);
     }
 
     /// a floating window between two tiles takes no part in a move (#24), and focusing it leaves

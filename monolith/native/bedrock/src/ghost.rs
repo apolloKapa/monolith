@@ -56,6 +56,9 @@ pub struct Ghost {
     pub ms: f64,
     /// its curve (Settings → Animations; a spring: the usual ease-out)
     pub ease: crate::wm::Ease,
+    /// how it goes (moves.rs), and the layer it was on (a panel; None: a window)
+    pub style: crate::moves::Style,
+    pub layer: Option<smithay::wayland::shell::wlr_layer::Layer>,
     /// the canvas zoom it was drawn at (1: none): it fades as it was shown, not grown back
     pub zoom: f64,
     /// a Picture<the renderer's texture>
@@ -67,24 +70,30 @@ pub struct Ghost {
     pub to: Option<Point<f64, Logical>>,
     pub win: Option<u64>,
     pub from: f64,
+    /// a panel's glass or blur, as it was, and each piece's own
+    pub glass: Option<(Vec<crate::glass::Pane>, crate::glass::Look)>,
+    pub mine: Vec<crate::behind::Mine>,
 }
 
 impl Ghost {
-    /// how far it is, 0 to 1 (eased): it shrinks to 92 % and fades out
+    /// how far it is, 0 to 1 (eased)
     pub fn eased(&self) -> f64 {
         let t = (self.start.elapsed().as_secs_f64() * 1000.0 / self.ms.max(1.0)).min(1.0);
         let e = match self.ease {
             crate::wm::Ease::Spring(_) => 1.0 - (1.0 - t).powi(3),
-            e => crate::wm::curve_at(e, t),
+            e => crate::wm::curve_at(e, t, self.ms),
         };
         self.from + (1.0 - self.from) * e
     }
 
-    /// how big (of its size) and how see-through it's drawn at `e`
-    pub fn look(&self, e: f64) -> (f64, f32) {
+    /// how it's drawn at `e`, on a screen of this box (the whole desktop's logical)
+    pub fn look(&self, e: f64, screen: Rectangle<i32, Logical>) -> crate::moves::Look {
         match self.to {
-            Some(_) => min_look(e),
-            None => (1.0 - 0.08 * e, (1.0 - e) as f32),
+            Some(_) => {
+                let (k, alpha) = min_look(e);
+                crate::moves::Look { sx: k, sy: k, alpha, by: (0.0, 0.0), show: 1.0 }
+            }
+            None => self.style.look(1.0 - e, Rectangle::new((self.at - screen.loc).to_f64(), self.size.to_f64().upscale(self.zoom)), screen.size.to_f64()),
         }
     }
 

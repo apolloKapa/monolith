@@ -29,8 +29,11 @@ import configparser
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+
+import whole
 
 HOME = os.path.expanduser("~")
 CONF = os.environ.get("XDG_CONFIG_HOME") or HOME + "/.config"
@@ -108,13 +111,32 @@ def kitty(c, mode):
              "inactive_tab_background " + c["surface_container"], "inactive_tab_foreground " + c["on_surface_variant"]]
     lines += ["color%d %s" % (i, v) for i, v in enumerate(norm + bright)]
     os.makedirs(CONF + "/kitty", exist_ok=True)
-    open(CONF + "/kitty/colors.conf", "w").write("\n".join(lines) + "\n")
+    yours_keep(CONF + "/kitty/colors.conf")
+    whole.write(CONF + "/kitty/colors.conf", "\n".join(lines) + "\n")
     conf = CONF + "/kitty/kitty.conf"
     # (the whole name: "include colors.conf.old" is another file)
     if os.path.exists(conf) and not re.search(r"^[ \t]*include[ \t]+(\./|~/\.config/kitty/|%s/kitty/)?colors\.conf[ \t\r]*$" % re.escape(CONF), open(conf).read(), re.M):
         open(conf, "a").write("\n# Monolith's colours (Settings -> App colours)\ninclude colors.conf\n")
     subprocess.run(["pkill", "-USR1", "-x", "kitty"], stderr=subprocess.DEVNULL)
     foot(bg, fg, c, norm, bright)
+
+
+def yours_keep(p):
+    """a colours file of your own there (pywal's and matugen's have the same name): kept beside it"""
+    try:
+        t = open(p, errors="replace").read()
+    except OSError:
+        return
+    if t.strip() and not t.startswith("# Monolith") and not os.path.exists(p + ".before-monolith"):
+        shutil.copy2(p, p + ".before-monolith")
+
+
+def yours_back(p):
+    """Monolith's colours out: yours from before back, else an empty file (the config includes it)"""
+    if os.path.exists(p + ".before-monolith"):
+        os.replace(p + ".before-monolith", os.path.realpath(p))
+    else:
+        whole.write(p, "")
 
 
 def foot_section():
@@ -142,7 +164,8 @@ def foot(bg, fg, c, norm, bright):
              "urls=" + h(c["tertiary"])]
     lines += ["regular%d=%s" % (i, h(v)) for i, v in enumerate(norm)]
     lines += ["bright%d=%s" % (i, h(v)) for i, v in enumerate(bright)]
-    open(CONF + "/foot/colors.ini", "w").write("\n".join(lines) + "\n")
+    yours_keep(CONF + "/foot/colors.ini")
+    whole.write(CONF + "/foot/colors.ini", "\n".join(lines) + "\n")
 
 
 def gtk_colours(c):
@@ -359,16 +382,8 @@ def qt(c, on=True):
         os.makedirs(d + "/colors", exist_ok=True)
         open(scheme, "w").write("[ColorScheme]\nactive_colors=%s\ndisabled_colors=%s\ninactive_colors=%s\n"
                                 % (", ".join(roles), ", ".join(disabled), ", ".join(roles)))
-        cp = configparser.RawConfigParser()
-        cp.optionxform = str
-        if os.path.exists(cfg_path):
-            cp.read(cfg_path)
-        if not cp.has_section("Appearance"):
-            cp.add_section("Appearance")
-        cp.set("Appearance", "color_scheme_path", scheme)
-        cp.set("Appearance", "custom_palette", "true")
-        with open(cfg_path, "w") as f:
-            write_ini(cp, f)
+        ini_set(cfg_path, "Appearance", "color_scheme_path", scheme)
+        ini_set(cfg_path, "Appearance", "custom_palette", "true")
 
 
 # Luciole (Noctalia's file manager): neither GTK nor Qt, it reads its own palette file and saves
@@ -498,59 +513,69 @@ def before_take(key):
     return True, v
 
 
-def write_ini(cp, f):
-    """configparser's text without the blank line it ends a file with: a file of yours is left as it was"""
-    import io
-    buf = io.StringIO()
-    cp.write(buf, space_around_delimiters=False)
-    f.write(buf.getvalue().rstrip("\n") + "\n")
+def ini_lines(path):
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+            return f.read().split("\n")
+    except OSError:
+        return []
+
+
+def ini_find(lines, section, key):
+    """where a setting is: (the lines that set it, the section's header, the section's last line with
+    something in it); -1: no such section. The file is changed line by line, not written anew: what
+    configparser wrote back had none of your comments"""
+    now, at, head, last = "", [], -1, -1
+    for i, l in enumerate(lines):
+        t = l.strip()
+        if t.startswith("[") and t.endswith("]"):
+            now = t[1:-1]
+            if now == section and head < 0:
+                head = last = i
+        elif now == section and t:
+            last = i
+            if t[0] not in "#;" and re.split("[=:]", t, maxsplit=1)[0].strip() == key:
+                at.append(i)
+    return at, head, last
 
 
 def ini_get(path, section, key):
-    cp = configparser.RawConfigParser()
-    cp.optionxform = str
-    try:
-        cp.read(path)
-        return cp.get(section, key) if cp.has_option(section, key) else None
-    except configparser.Error:
-        return None
+    lines = ini_lines(path)
+    at = ini_find(lines, section, key)[0]
+    return re.split("[=:]", lines[at[-1]], maxsplit=1)[1].strip() if at and re.search("[=:]", lines[at[-1]]) else None
 
 
 def ini_unset(path, section, key):
-    cp = configparser.RawConfigParser()
-    cp.optionxform = str
-    if not os.path.exists(path):
+    lines = ini_lines(path)
+    at = ini_find(lines, section, key)[0]
+    if not at:
         return
-    try:
-        cp.read(path)
-    except configparser.Error:
+    lines = [l for i, l in enumerate(lines) if i not in at]
+    _, head, last = ini_find(lines, section, "")
+    # (nothing left in the section: its header goes too, and nothing left at all: the file Monolith made)
+    if head >= 0 and last == head:
+        del lines[head]
+    if not any(l.strip() for l in lines):
+        os.remove(path)
         return
-    if cp.has_option(section, key):
-        cp.remove_option(section, key)
-        if not cp.has_section(section) or not cp.options(section):
-            cp.remove_section(section)
-        # (nothing left: the file Monolith made goes too)
-        if not cp.sections():
-            os.remove(path)
-            return
-        with open(path, "w") as f:
-            write_ini(cp, f)
+    whole.write(path, "\n".join(lines).rstrip("\r\n") + "\n")
 
 
 def ini_set(path, section, key, value):
-    cp = configparser.RawConfigParser()
-    cp.optionxform = str
-    if os.path.exists(path):
-        try:
-            cp.read(path)
-        except configparser.Error:
-            return
-    if not cp.has_section(section):
-        cp.add_section(section)
-    cp.set(section, key, value)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        write_ini(cp, f)
+    lines = ini_lines(path)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    at, head, last = ini_find(lines, section, key)
+    end = "\r" if lines and lines[0].endswith("\r") else ""
+    new = "%s=%s%s" % (key, value, end)
+    if at:
+        lines[at[0]] = new
+        lines = [l for i, l in enumerate(lines) if i not in at[1:]]
+    elif head >= 0:
+        lines.insert(last + 1, new)
+    else:
+        lines += ([end] if lines else []) + ["[%s]%s" % (section, end), new]
+    whole.write(path, "\n".join(lines) + "\n")
 
 
 def gs_get(key):
@@ -692,11 +717,10 @@ def main():
             elif t == "kitty":
                 fp = CONF + "/foot/colors.ini"
                 if os.path.exists(fp) and open(fp).read().startswith("# Monolith"):
-                    open(fp, "w").write("")
+                    yours_back(fp)
                 p = CONF + "/kitty/colors.conf"
                 if os.path.exists(p) and open(p).read().startswith("# Monolith"):
-                    os.remove(p)
-                    open(p, "w").write("")
+                    yours_back(p)
                 subprocess.run(["pkill", "-USR1", "-x", "kitty"], stderr=subprocess.DEVNULL)
 
 

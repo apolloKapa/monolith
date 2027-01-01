@@ -23,7 +23,7 @@ const HOME: &[&str] = &[
     "bar.style.reset", "bar.modules.reset", "bar.notif.hideEmpty", "bar.bt.hideOff", "bar.net.dropdown",
     "desktop.enabled", "desktop.carpet.enabled", "desktop.doubleClickMs", "desktop.floating", "desktop.icons.enabled", "desktop.icons.home", "desktop.icons.trash", "desktop.icons.items", "desktop.menu", "desktop.newWindows",
     "desktop.noBar", "desktop.sizes", "desktop.snap", "desktop.titlebars", "desktop.was",
-    "dock.apps", "dock.edit", "dock.hiddenScreens", "dock.hideDelay", "dock.maxApps", "dock.onTop", "dock.ownScreen", "dock.pinned", "dock.playerApp", "dock.running", "dock.runningScope",
+    "dock.apps", "dock.badgesOff", "dock.edit", "dock.hiddenScreens", "dock.hideDelay", "dock.maxApps", "dock.onTop", "dock.ownScreen", "dock.pinned", "dock.playerApp", "dock.running", "dock.runningScope",
     "lock.media", "lock.designWidgets", "lock.designSize", "lock.designAcross", "lock.designDown", "lock.part", "lock.place", "lock.designItems", "lock.now", "lock.passwordScreen", "lock.passwordAt", "lock.perScreen", "lock.preview", "lock.actions",
     "health.", "switch.",
     // (how this computer starts: put in place with root's password, never by a theme)
@@ -43,7 +43,7 @@ const HOME: &[&str] = &[
     "wallpaper.browsePreview", "wallpaper.dir", "wallpaper.engineTab", "wallpaper.favourites", "wallpaper.jpg", "wallpaper.liveBattery", "wallpaper.liveEach", "wallpaper.liveFps", "wallpaper.livePause", "wallpaper.livePauseWhen",
     "wallpaper.liveQuality", "wallpaper.liveSound", "wallpaper.liveSpeed", "wallpaper.liveVolume", "wallpaper.logo", "wallpaper.next", "wallpaper.online", "wallpaper.path", "wallpaper.pick", "wallpaper.pickerPos",
     "wallpaper.playlist", "wallpaper.screens", "wallpaper.tab", "wallpaper.view", "wallpaper.wh", "wallpaper.workshop",
-    "widgets.github", "widgets.make", "widgets.desktop", "widgets.lock", "widgets.pickimage", "widgets.clearimage", "widgets.imagePath", "widgets.gridSize", "widgets.addStyle", "widgets.followStyle", "widgets.snap", "widgets.distances",
+    "widgets.github", "widgets.make", "widgets.import", "widgets.desktop", "widgets.lock", "widgets.pickimage", "widgets.clearimage", "widgets.imagePath", "widgets.gridSize", "widgets.addStyle", "widgets.followStyle", "widgets.snap", "widgets.distances",
     "cava.eq", "cava.method", "cava.source", "cava.framerate", "cava.sleepTimer", "cava.channels", "cava.monoOption",
     // (words the source uses for something else)
     "bar.powerColourX", "windows.changed",
@@ -199,6 +199,7 @@ pub fn catalogue() -> Value {
         ("dock.radius", json!({ "any": [[-1, 80], true] })),
         ("dock.iconTint", json!({ "any": [true, { "colors": [""] }] })),
         ("icons.colour", json!({ "colors": ["text", "accent"] })),
+        ("dock.badgeColour", json!({ "any": [true, { "colors": [""] }] })),
         ("dock.colour", json!({ "any": [true, { "colors": [""] }] })),
         ("theme.cyber.colours", words(&["hud", "yellow", "edgerunners"])),
         ("dock.outlineColour", json!({ "any": [true, { "colors": [""] }] })),
@@ -237,7 +238,8 @@ pub fn catalogue() -> Value {
         ("menus.edgeAt", json!({ "map": [0, 1], "key": "role", "max": 32 })), ("menus.edgeLen", json!({ "map": [0.05, 1], "key": "role", "max": 32 })),
         ("menus.moved", json!({ "map": { "x": [-4000, 4000], "y": [-4000, 4000] }, "key": "role", "max": 32 })),
         // (the login screen's own picture is a file: it stays home, the words picked instead of it go)
-        ("login.design", words(&["plain", "orbit", "split", "poster", "card", "terminal", "everyone", "whereto", "monolith", "panels", "ticket", "plan"])), ("login.background", words(&["wallpaper", "mono", "colours", "black"])), ("login.accent", hex.clone()),
+        ("login.design", words(&["plain", "orbit", "split", "poster", "card", "terminal", "everyone", "whereto", "monolith", "panels", "ticket", "plan", "slab", "dunes"])), ("login.background", words(&["wallpaper", "mono", "colours", "black"])), ("login.accent", hex.clone()),
+        ("login.dunes", words(&["clock", "monolith"])), ("lock.dunes", words(&["clock", "monolith"])),
         ("lock.password", json!({ "x": [0, 1], "y": [0, 1] })),
         // (the lock screen's design: its word; what's switched off in it and where it sits stay yours)
         ("lock.design", Value::Array(crate::lockdesign::DESIGNS.iter().map(|d| json!(d.0)).collect())),
@@ -252,6 +254,15 @@ pub fn catalogue() -> Value {
         // (each screen its own lock screen: where the password box is on each)
         ("look.passwordAt", json!({ "each": { "x": [0, 1], "y": [0, 1], "on": [0, 7] }, "max": 8 })),
     ];
+    // (how windows and panels move; a curve typed in by hand stays home)
+    for g in crate::winmove::GROUPS {
+        let k = |f: &str| -> &'static str { crate::prefs::intern(&format!("animations.moves.{}.{f}", g.id)) };
+        own.push((k("style"), Value::Array(crate::winmove::STYLES.iter().map(|x| json!(x)).collect())));
+        own.push((k("curve"), Value::Array(crate::curves::CURVES.iter().map(|c| json!(c.id)).collect())));
+        own.push((k("side"), json!(["", "top", "bottom", "left", "right"])));
+        own.push((k("from"), json!([0, 100])));
+        own.push((k("ms"), json!([10, 30000])));
+    }
     for n in 1..=9 {
         let k = |f: &str| -> &'static str { crate::prefs::intern(&crate::barpage::power_key(f, n)) };
         own.push((k("powerLook"), Value::Array(crate::desk::LOGOS.iter().map(|l| l.0).chain(["power", "distro", "wm", "monolith"]).map(|x| json!(x)).collect())));

@@ -14,7 +14,7 @@ use std::sync::Mutex;
 /// rows that wait while it's on: they say so in place of their own words
 const WAITS: &[&str] = &["theme.animSpeed", "theme.animIntensity", "theme.smoothSailing", "theme.goodbyeStyle", "theme.a11y.motion",
     "niri-off:animations", "niri-speed:animations", "anim:preset", "theme.menuInSpeed", "theme.menuOutSpeed", "theme.fxSpeed", "menu:anim", "menus.turn", "menus.edgeMotion",
-    "animations.workspaceSwitch.style", "animations.workspaceSwitch.speed", "animations.workspaceSwitch.feel", "lock.animIn", "lock.animOut", "lock.animLength",
+    "moves:set", "animations.workspaceSwitch.style", "animations.workspaceSwitch.speed", "animations.workspaceSwitch.feel", "lock.animIn", "lock.animOut", "lock.animLength",
     "theme.aero.effects", "theme.aero.fps", "bar.ws.anim", "quick.speed", "login.animated"];
 
 /// what a row says while No animations is on (None: its own words)
@@ -22,7 +22,7 @@ pub fn says(page: &str, key: &str, title: &str, v: &Value) -> Option<String> {
     if !crate::settings::is_still(v) { return None; }
     if key == "theme.animations" { return Some(crate::i18n::tr("Off: menus, windows, workspaces and the lock screen go straight to where they end. Your choices below are kept for when it's on").to_string()); }
     (WAITS.contains(&key) || (key.is_empty() && title == "Try the lock animation"))
-        .then(|| crate::i18n::tr(if matches!(page, "Animations" | "MenuOpening" | "WorkspaceSwitch") { "Kept, but waiting: Animations is off" } else { "Kept, but waiting: Animations is off (Settings → Animations)" }).to_string())
+        .then(|| crate::i18n::tr(if matches!(page, "Animations" | "MenuOpening" | "WorkspaceSwitch" | "WindowAnims") { "Kept, but waiting: Animations is off" } else { "Kept, but waiting: Animations is off (Settings → Animations)" }).to_string())
 }
 
 /// the line DriftWM's and Umbriel's made configs have while it's on (drift_conf.py, umbriel_conf.py)

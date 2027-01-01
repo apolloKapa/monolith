@@ -509,8 +509,8 @@ pub struct WsData {
     pub error: String,
     pub thumbs: HashMap<String, (Option<tiny_skia::Pixmap>, std::time::Instant)>,
     /// opened in Steam, not downloaded yet; the last one, put on once it's there
-    pub pending: HashSet<String>,
-    pub want: Option<String>,
+    pub pending: HashMap<String, std::time::Instant>,
+    pub want: Option<(String, crate::wallpick::Later)>,
     /// the ones Steam has here already (by id), and Wallpaper Engine installed
     pub local: HashSet<String>,
     pub installed: bool, pub steam: bool,
@@ -680,7 +680,10 @@ pub fn notify(title: &str, body: &str) {
 /// opened in Steam (Subscribe there), and it goes on by itself once Steam has downloaded it
 pub fn get(id: String) {
     if let Some(it) = found().items.into_iter().find(|i| i.id == id) { crate::wallpick::set(&it.video); ws(|d| { d.want = None; }); crate::wallpick::redraw(); return; }
-    ws(|d| { d.pending.insert(id.clone()); d.want = Some(id.clone()); });
+    // (for the screen picked now, and only while nothing else was picked since: subscribed to later, it
+    // took the place of the wallpaper chosen meanwhile)
+    let later = crate::wallpick::Later::new();
+    ws(|d| { d.pending.insert(id.clone(), std::time::Instant::now()); d.want = Some((id.clone(), later)); });
     crate::wallpick::redraw();
     std::thread::spawn(move || {
         let f = found();
@@ -713,6 +716,19 @@ pub fn open_folder() {
 /// Wallpaper Engine's page in Steam (to install it)
 pub fn open_store() { std::thread::spawn(|| { if steam_handler() { open(&format!("steam://store/{APP}")); } else { open(&format!("https://store.steampowered.com/app/{APP}/")); } }); }
 
+/// how long a wallpaper opened in Steam is waited for: never subscribed to, it said "Waiting for
+/// Steam…" until the shell was started again. (Subscribed to later, it's in Live all the same)
+const WAIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// the ones waited for too long no longer are; whether there were any
+pub fn waited(now: std::time::Instant) -> bool {
+    ws(|d| {
+        let n = d.pending.len();
+        d.pending.retain(|_, at| now.saturating_duration_since(*at) < WAIT);
+        if d.want.as_ref().is_some_and(|w| !d.pending.contains_key(&w.0)) { d.want = None; }
+        d.pending.len() != n
+    })
+}
+
 /// Steam's list changed: the ones waiting that came are no longer waiting; the last one asked for put on
 pub fn arrived() {
     let f = found();
@@ -720,17 +736,24 @@ pub fn arrived() {
     let put = ws(|d| {
         d.local = ids.keys().cloned().collect();
         d.installed = f.installed; d.steam = f.steam;
-        d.pending.retain(|p| !ids.contains_key(p));
-        let w = d.want.as_ref().and_then(|w| ids.get(w)).cloned();
-        if w.is_some() { d.want = None; }
-        w
+        d.pending.retain(|p, _| !ids.contains_key(p));
+        if d.want.as_ref().is_some_and(|w| ids.contains_key(&w.0)) { d.want.take() } else { None }
     });
-    if let Some(v) = put { crate::wallpick::set(&v); }
+    if let Some((id, later)) = put { if let Some(v) = ids.get(&id) { later.put(v); } }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_never_subscribed_to_isnt_waited_for_for_good() {
+        let t = std::time::Instant::now();
+        let later = crate::wallpick::Later::on("all".into());
+        ws(|d| { d.pending.insert("never-1".into(), t); d.want = Some(("never-1".into(), later)); });
+        assert!(!waited(t + WAIT / 2) && ws(|d| d.pending.contains_key("never-1") && d.want.is_some()));
+        assert!(waited(t + WAIT) && ws(|d| !d.pending.contains_key("never-1") && d.want.is_none()));
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("monolith-we-test-{}-{name}", std::process::id()));

@@ -149,6 +149,9 @@ def action(name, args):
         "focus-window-previous": "window-focus-last", "power-off-monitors": "dpms-off", "power-on-monitors": "dpms-on",
         "toggle-keyboard-shortcuts-inhibit": "shortcuts-inhibit-toggle", "focus-monitor-next": "output-focus-next",
         "focus-monitor-previous": "output-focus-previous",
+        "move-column-to-monitor-next": "window-move-to-output-next", "move-column-to-monitor-previous": "window-move-to-output-previous",
+        "toggle-windowed-fullscreen": "window-toggle-windowed-fullscreen", "swap-window-left": "window-swap-left", "swap-window-right": "window-swap-right",
+        "switch-preset-window-height-back": "window-cycle-secondary-extent-back",
     }
     if name in simple:
         return simple[name]

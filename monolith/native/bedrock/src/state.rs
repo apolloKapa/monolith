@@ -931,11 +931,11 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         // init globals
         let compositor_state = CompositorState::new::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
-        let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
+        let layer_shell_state = WlrLayerShellState::new_with_filter::<Self, _>(&dh, crate::outman::trusted);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let data_control_state =
-            DataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), |_| true);
+            DataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), crate::outman::trusted);
         let mut seat_state = SeatState::new();
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
@@ -955,8 +955,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         crate::outman::init::<BackendData>(&dh);
         crate::gamma::init::<BackendData>(&dh);
         TextInputManagerState::new::<Self>(&dh);
-        InputMethodManagerState::new::<Self, _>(&dh, |_client| true);
-        VirtualKeyboardManagerState::new::<Self, _>(&dh, |_client| true);
+        InputMethodManagerState::new::<Self, _>(&dh, crate::outman::trusted);
+        VirtualKeyboardManagerState::new::<Self, _>(&dh, crate::outman::trusted);
         // Expose global only if backend supports relative motion events
         if BackendData::HAS_RELATIVE_MOTION {
             RelativePointerManagerState::new::<Self>(&dh);
@@ -1126,6 +1126,16 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                     };
 
                     data.xwm = Some(wm);
+                    // (what's on the clipboard now: a new Xwayland was told only of the next copy)
+                    #[cfg(feature = "xwayland")]
+                    if let Some(x) = data.xwm.as_mut() {
+                        use smithay::wayland::selection::{data_device::current_data_device_selection_types, primary_selection::current_primary_selection_types};
+                        for (what, types) in [(SelectionTarget::Clipboard, current_data_device_selection_types(&data.seat)), (SelectionTarget::Primary, current_primary_selection_types(&data.seat))] {
+                            if types.is_some() {
+                                let _ = x.new_selection(what, types);
+                            }
+                        }
+                    }
                     data.x11_pointer();
                     data.xdisplay = Some(display_number);
                     data.x11_scale_apply();
@@ -1595,6 +1605,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         dmabuf_feedback: Option<SurfaceDmabufFeedback>,
         render_element_states: &RenderElementStates,
     ) {
+        let _part = crate::part::span(6);
         let time = time.into();
         let throttle = Some(Duration::from_secs(1));
         // (A surface is told to draw its next frame once in each refresh of its screen, not at
@@ -1741,6 +1752,10 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             smithay::desktop::utils::send_frames_surface_tree(&surface, output, time, throttle, move |_, _| Some(o.clone()));
         }
 
+        // (an app's own mouse picture and the one it drags along move on when they're told they were
+        // shown, by the screen the mouse is on: they were never told, and stood still)
+        let mouse_here = self.space.output_geometry(output).is_some_and(|g| g.to_f64().contains(self.pointer.current_location()));
+
         if let CursorImageStatus::Surface(ref surface) = self.cursor_status {
             with_surfaces_surface_tree(surface, |surface, states| {
                 let primary_scanout_output = surface_primary_scanout_output(surface, states);
@@ -1771,6 +1786,10 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                     }
                 }
             });
+            if mouse_here {
+                let o = output.clone();
+                smithay::desktop::utils::send_frames_surface_tree(surface, output, time, throttle, move |_, _| Some(o.clone()));
+            }
         }
 
         if let Some(surface) = self.dnd_icon.as_ref().map(|icon| &icon.surface) {
@@ -1803,6 +1822,10 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                     }
                 }
             });
+            if mouse_here {
+                let o = output.clone();
+                smithay::desktop::utils::send_frames_surface_tree(surface, output, time, throttle, move |_, _| Some(o.clone()));
+            }
         }
 
         let dh = self.display_handle.clone();

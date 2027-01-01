@@ -44,6 +44,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import key_actions as ka  # noqa: E402
 import whole  # noqa: E402
 
 HOME = os.path.expanduser("~")
@@ -269,7 +270,7 @@ def drift_config_items(own=None):
             if not pk:
                 continue
             words = act.split(None, 1)
-            title = describe_cmd(words[1]) if words[0] == "spawn" and len(words) > 1 else act.replace("-", " ").capitalize()
+            title = describe_cmd(words[1]) if words[0] == "spawn" and len(words) > 1 else own_words(act) or act.replace("-", " ").capitalize()
             it = {"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": tag, "title": title, "action": act}
             it["mine" if yours else "free"] = True
             items.append(it)
@@ -449,12 +450,12 @@ MENU = {"launcher": "Open the launcher", "system": "Control center", "settings":
         "volume": "Sound", "autohide": "Hide or show the bar", "clipboard": "Clipboard", "cheatsheet": "All the keys",
         "music": "Music", "wallpaper": "Wallpapers", "emoji": "Emoji", "switcher": "Window switcher",
         "notifications": "Notifications", "sidebar": "Side panel (notifications, calendar, weather, music)", "calendar": "Calendar", "power": "Power menu", "wellbeing": "Wellbeing", "whiteboard": "Whiteboard", "keyboard": "Virtual keyboard"}
-# Monolith's own shortcuts, for Settings' "Monolith shortcut" list (what `monolith` runs after its name)
-MONO = ["msg toggle launcher", "msg toggle system", "msg toggle settings", "msg toggle network", "msg toggle sidebar", "msg toggle volume",
-        "msg toggle music", "msg toggle calendar", "msg toggle notifications", "msg toggle clipboard", "msg toggle emoji",
-        "msg toggle wallpaper", "msg toggle switcher", "msg toggle cheatsheet", "msg toggle wellbeing", "msg toggle power",
-        "msg toggle autohide", "clip", "clip 15", "clip 30", "clip 60", "clip mark", "clip record", "clips", "point", "whiteboard", "whiteboard over", "clicker toggle", "clicker", "keyboard", "overlay", "overlay keys", "overlay keys reset", "phone", "lock", "screenshot", "screenshot --edit", "screenshot --full", "screenshot --full --edit",
-        "zoom in", "zoom out", "zoom toggle", "brightness up", "brightness down", "desk maximize", "desk show", "appimages", "restart"]
+# Monolith's own shortcuts (what `monolith` runs after its name), and the window managers' in
+# niri's words: every one there is, in key_actions.py
+MONO = [s for s, _, _ in ka.MONO]
+MONO_IS = {s: (t, sec) for s, t, sec in ka.MONO}
+WINDOW = ka.WINDOW
+OWN_IS = {k: t for d in ka.OWN.values() for k, (t, _) in d.items()}
 ACTIONS = {"close-window": "Close the window", "center-column": "Centre the window", "switch-preset-column-width": "Next width", "fullscreen-window": "Fullscreen", "maximize-column": "Maximise",
            "toggle-window-floating": "Float or tile the window", "toggle-overview": "Overview", "quit": "Log out",
            "power-off-monitors": "Turn the screens off", "show-hotkey-overlay": "Show the keys",
@@ -472,6 +473,14 @@ def describe_cmd(cmd):
     m = re.search(r"monolith\S*\s+(.*)$", cmd)
     if m:
         sub = m.group(1).strip()
+        said = MONO_IS.get(sub, (None,))[0]
+        if said:
+            return said
+        n = re.match(r"(timer|capture-in) (\d+)$", sub)
+        if n:
+            return ("Timer: %s minutes" if n.group(1) == "timer" else "Screenshot in %s seconds") % n.group(2)
+        if sub.startswith("profile "):
+            return "Profile: " + sub[8:].strip().strip("'\"")
         t = re.match(r"(?:msg\s+toggle|hub)\s+(\S+)", sub)
         if t:
             return MENU.get(t.group(1), t.group(1).capitalize())
@@ -505,6 +514,9 @@ def describe_cmd(cmd):
                 "brightness": "Brightness " + (sub.split()[1] if len(sub.split()) > 1 else ""),
                 "screenshot": "Screenshot" + (" of the whole screen" if "--full" in sub else " of an area") + (", edit it" if "--edit" in sub else ""),
                 "zoom": "Zoom " + (sub.split()[1] if len(sub.split()) > 1 else "")}.get(first, "Monolith: " + sub)
+    other = next((t for c, t, _ in ka.OTHER if c == cmd.strip()), None) or OWN_IS.get(cmd.strip())
+    if other:
+        return other
     if re.search(r"wpctl(?=.*SOURCE).*mute", cmd):
         return "Microphone on or off"
     if re.search(r"wpctl.*mute", cmd):
@@ -519,15 +531,40 @@ def describe_cmd(cmd):
         return {"play-pause": "Play or pause", "next": "Next track", "previous": "Previous track", "stop": "Stop"}.get(cmd.split()[-1], "Media")
     if "niri msg" in cmd:
         return "Maximise (floating windows too)"
-    if cmd.strip() in ROCK_OWN:
-        return ROCK_OWN[cmd.strip()][0]
     return "Run " + cmd.split()[0].rsplit("/", 1)[-1]
+
+
+_OWN_WORDS = {}
+
+
+def own_words(act):
+    """What one of this desktop's own actions is called, as its config writes it ("togglefloating",
+    "window-toggle-floating"): the name the same thing has in Settings. None: nothing of Settings'."""
+    if not _OWN_WORDS and MODULES:
+        sys.path.insert(0, MODULES)
+        name = "mango_keys" if MANGO else "sway_keys" if SWAY else TOMLWM[3] if TOMLWM else "bedrock_keys" if ROCK else ""
+        try:
+            km = __import__(name) if name else None
+        except ImportError:
+            km = None
+        for n in WINDOW if km else []:
+            w = shlex.split(n)
+            got = km.action(w, MONOLITH) if ROCK else km.action(w[0], w[1:])
+            if got and not re.match(r"(spawn|exec)\b", got):
+                _OWN_WORDS.setdefault(" ".join(got.split()).lower(), describe_niri(w))
+        for k, (t, _) in ka.OWN.get(DESKTOP, {}).items():
+            k = re.sub(r"^(mmsg dispatch|swaymsg|umbriel msg|driftwm msg action|bedrock msg) ", "", k)
+            _OWN_WORDS.setdefault(k.lower(), t)
+    return _OWN_WORDS.get(" ".join(act.split()).lower())
 
 
 def describe_niri(words):
     name, args = words[0], words[1:]
     if name in ("spawn", "spawn-sh"):
         return describe_cmd(args[0] if name == "spawn-sh" else " ".join(args))
+    said = ka.TITLES.get(" ".join(words)) or ka.TITLES.get(name)
+    if said:
+        return said
     m = re.match(r"^(focus|move)-(column|window)-(left|right|up|down|first|last)$", name)
     if m:
         return ("Focus " if m.group(1) == "focus" else "Move the window ") + m.group(3)
@@ -551,6 +588,9 @@ def describe_niri(words):
 
 
 def describe_hypr(dispatch):
+    said = next((t for lua, conf, t, _ in ka.HYPR if dispatch.strip() in (lua, conf)), None) or hypr_said().get(dispatch.strip())
+    if said:
+        return said
     m = re.search(r'exec_cmd\(\s*"((?:[^"\\]|\\.)*)"', dispatch) or re.match(r"^exec,\s*(.*)$", dispatch)
     if m:
         return describe_cmd(m.group(1))
@@ -792,17 +832,17 @@ def niri_action(action):
             "float": "toggle-window-floating", "overview": "toggle-overview"}.get(name, None)
 
 
-# the desktop's own actions Settings can give keys to (Keyboard shortcuts → Add → Or a window
-# action), in niri's words: mango, DriftWM, Umbriel and Bedrock make theirs from the same keymap
-WINDOW = (["close-window", "fullscreen-window", "maximize-column", "toggle-window-floating", "toggle-overview",
-           "focus-column-left", "focus-column-right", "focus-window-up", "focus-window-down",
-           "move-column-left", "move-column-right", "move-window-up", "move-window-down",
-           "focus-workspace-down", "focus-workspace-up", "move-column-to-workspace-down", "move-column-to-workspace-up"]
-          + ["move-column-to-workspace %d" % n for n in range(1, 10)]
-          + ["focus-monitor-left", "focus-monitor-right", "move-column-to-monitor-left", "move-column-to-monitor-right",
-             "center-column", "switch-preset-column-width", "expand-column-to-available-width", "consume-or-expel-window-left",
-             "consume-or-expel-window-right", "toggle-column-tabbed-display", "switch-focus-between-floating-and-tiling",
-             "power-off-monitors", "show-hotkey-overlay", "quit"])
+_HYPR_SAID = {}
+
+
+def hypr_said():
+    """What Hyprland runs for each of niri's actions → what it's called."""
+    if not _HYPR_SAID:
+        for n in WINDOW:
+            w = shlex.split(n)
+            for d in (hypr_niri(w) or ()) if w[0] not in ("toggle-overview", "show-hotkey-overlay") else ():
+                _HYPR_SAID.setdefault(d, describe_niri(w))
+    return _HYPR_SAID
 
 
 def hypr_niri(words):
@@ -817,8 +857,7 @@ def hypr_niri(words):
 
 
 # Bedrock's own actions niri has no word for
-ROCK_OWN = {"bedrock msg mode-next": ("Change how windows are arranged", "Windows"), "bedrock msg cycle-windows next": ("Switch windows, without the pictures", "Windows"),
-            "bedrock msg window-minimize": ("Minimise the window", "Windows")}
+ROCK_OWN = ka.OWN["Bedrock"]
 
 
 # ── Hyprland ──
@@ -902,6 +941,10 @@ def apply_ops(text, lua, ops):
     for op in ops:
         # (a key you gave to something, that an update has given to one of Monolith's since: yours.
         # Both were there, and one press did the two)
+        n = off_n(op.get("key"))
+        # (which one that is, before the key's other shortcut is turned off: that adds one to the list
+        # above it, and the one before it got the key)
+        off = off_lines(lines) if n is not None else []
         to = op.get("key") if op.get("op") == "add" else op.get("to") if op.get("op") == "move" else None
         if to and not same(to, op.get("key", "") if op["op"] == "move" else ""):
             for i, line in enumerate(lines):
@@ -920,10 +963,8 @@ def apply_ops(text, lua, ops):
                 lines += ["", c + HEAD]
             lines.append(op["lua"] if lua else op["conf"])
             continue
-        n = off_n(op.get("key"))
         if n is not None:
             # (one with no keys: given keys again, or taken away for good)
-            off = off_lines(lines)
             if n < len(off):
                 i, line = off[n]
                 if op["op"] == "remove":
@@ -1045,7 +1086,7 @@ def hypr_action(action, lua):
         return ("hl.dsp.focus({ workspace = %d })" % n) if lua else "workspace, %d" % n
     # (a window action in niri's words: as Hyprland's own keys are made from Monolith's keymap)
     if action.get("name") in WINDOW:
-        got = hypr_niri(action["name"].split())
+        got = hypr_niri(shlex.split(action["name"]))
         return got and got[0 if lua else 1]
     lua_map = {"close": "hl.dsp.window.close()", "fullscreen": 'hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })',
                "maximize": 'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })', "float": 'hl.dsp.window.float({ action = "toggle" })'}
@@ -1328,7 +1369,7 @@ def mango_config_items():
             what = parts[2].lower()
             arg = ",".join(parts[3:]).strip()
             title = (describe_cmd(arg) if what in ("spawn", "spawn_shell") and arg
-                     else what.replace("_", " ").capitalize() + (" " + arg if arg else ""))
+                     else own_words(what + ("," + arg if arg else "")) or what.replace("_", " ").capitalize() + (" " + arg if arg else ""))
             items.append({"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": tag,
                           "title": title, "action": act, "mine": True})
     return items
@@ -1344,7 +1385,7 @@ def sway_config_items():
         if not pk:
             continue
         m = re.match(r"^exec(?:_always)?\s+(?:--no-startup-id\s+)?(.*)$", cmd)
-        items.append({"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": "Your sway config", "title": describe_cmd(m.group(1)) if m else cmd.capitalize(), "action": cmd, "mine": True})
+        items.append({"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": "Your sway config", "title": describe_cmd(m.group(1)) if m else own_words(cmd) or cmd.capitalize(), "action": cmd, "mine": True})
     return items
 
 
@@ -1570,12 +1611,18 @@ def reset():
         lines = lines[:span[0]] + block + lines[span[1]:] if span else lines + [""] + block
         text = "\n".join(lines)
     undo = NIRI_KEYS + RESET_UNDO_SUFFIX
+    # (Monolith's already, Reset pressed again: the copy of yours stays, it was written over with these)
+    if text == before:
+        out({"ok": True, **({"undo": undo} if os.path.isfile(undo) else {})})
+    older = put_by(undo)
     shutil.copyfile(NIRI_KEYS, undo)
     whole.write(NIRI_KEYS, text)
     err = keys_ok()
     if err:
         whole.write(NIRI_KEYS, before)
         os.remove(undo)
+        if older:
+            os.replace(older, undo)
         out({"ok": False, "error": err + ", so nothing changed"})
     # (the old shortcuts' Undo meant the keymap before them: gone with the reset)
     if os.path.exists(NIRI_KEYS + OLD_UNDO_SUFFIX):
@@ -1586,12 +1633,32 @@ def reset():
 RESET_UNDO_SUFFIX = ".before-reset"
 
 
+def put_by(p):
+    """An earlier copy where one is about to be made: kept under the time it was made. Its new name."""
+    if not os.path.isfile(p):
+        return None
+    to = "%s-%s" % (p, time.strftime("%Y%m%d-%H%M%S", time.localtime(os.stat(p).st_mtime)))
+    while os.path.exists(to):
+        to += "x"
+    os.replace(p, to)
+    return to
+
+
 def old_undo(suffix=OLD_UNDO_SUFFIX):
     undo = NIRI_KEYS + suffix
     if HYPR or not os.path.isfile(undo):
         out({"ok": False, "error": "Nothing to undo"})
     now = open(NIRI_KEYS, encoding="utf-8").read()
-    shutil.copyfile(undo, NIRI_KEYS)
+    text = open(undo, encoding="utf-8").read()
+    if WHOLE:
+        # (the whole niri config: only its shortcuts go back. Everything else changed since went with
+        # them, the gaps, the screens, the window rules)
+        lines, had = now.split("\n"), text.split("\n")
+        span, was = binds_span(lines), binds_span(had)
+        if span and was:
+            text = "\n".join(lines[:span[0]] + had[was[0]:was[1]] + lines[span[1]:])
+    shutil.copyfile(NIRI_KEYS, NIRI_KEYS + ".before-undo")
+    whole.write(NIRI_KEYS, text)
     err = keys_ok()
     if err:
         whole.write(NIRI_KEYS, now)
@@ -1635,7 +1702,7 @@ def rock_items():
         w = act.split()
         m = re.fullmatch(r"(workspace|move-to-workspace) (\d+)", act)
         title = (describe_cmd(act[6:]) if w[0] == "spawn" and len(w) > 1 else describe_niri([("focus-workspace" if m.group(1) == "workspace" else "move-column-to-workspace"), m.group(2)]) if m
-                 else describe_niri([words[act]]) if act in words else ROCK_OWN.get("bedrock msg " + act, (act.replace("-", " ").capitalize(),))[0])
+                 else describe_niri([words[act]]) if act in words else own_words(act) or act.replace("-", " ").capitalize())
         items.append({"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": "Your Bedrock config (config.toml)", "title": title, "action": act, "mine": True})
     for key, raw, title, sec in (("Super+Return", 'spawn "%s" "terminal"' % MONOLITH, "Open a Terminal", "Apps"),
                                  ("Super+Alt+P", 'spawn "bedrock" "msg" "mode-next"', ROCK_OWN["bedrock msg mode-next"][0], "Windows")):
@@ -1677,7 +1744,9 @@ def shipped_binds():
             titles = {}
             for key, props, words, _ in hypr_keys.niri_binds(f.name):
                 t = re.search(r'hotkey-overlay-title="([^"]*)"', props)
-                titles["+".join(parse_key(key)[0] + [parse_key(key)[1]])] = t.group(1) if t else describe_niri(words)
+                # (niri's own windows are Monolith's here: by Monolith's name)
+                if t or words[0] not in ("toggle-overview", "show-hotkey-overlay"):
+                    titles["+".join(parse_key(key)[0] + [parse_key(key)[1]])] = t.group(1) if t else describe_niri(words)
             taken = user_bound(mine, lua)
             for b in hypr_keys.translate(f.name, MONOLITH):
                 got = hypr_line_key(b[3] if lua else b[4], lua)
@@ -1709,25 +1778,93 @@ def rock_items_plain():
             {"key": "Super+Alt+P", "raw": 'spawn "bedrock" "msg" "mode-next"', "title": ROCK_OWN["bedrock msg mode-next"][0], "section": "Windows"}]
 
 
-def section_of(sub):
-    """Where one of Monolith's own goes that no key had yet."""
-    w = sub.split()
-    return ("Screenshots" if w[0] == "screenshot" else "Zoom" if w[0] == "zoom" else "Media, volume and brightness" if w[0] == "brightness"
-            else "Session" if w[0] in ("lock", "restart") or "power" in w else "Windows" if w[0] == "desk" else "Monolith")
+def profiles():
+    """The profiles saved here (Settings → Profiles), by name."""
+    out = []
+    for f in sorted(glob.glob(os.path.join(CONF, "monolith", "profiles", "*.json"))):
+        try:
+            v = json.load(open(f, encoding="utf-8"))
+            name = str((v.get("name") if isinstance(v, dict) else "") or os.path.basename(f)[:-5])
+        except (OSError, ValueError, AttributeError):
+            continue
+        # (a name that would need more quoting than a key's command can take: left out)
+        if re.fullmatch(r"[^\"'\\`$,{};\n]{1,60}", name):
+            out.append(name)
+    return out
+
+
+def keymap_has():
+    """What Monolith's keymap does, whoever's keys are in use here: [(raw, title, section)]. Volume and
+    the media keys were only known from Monolith's own keys, and a PC with its own had them nowhere."""
+    text = shipped_keymap()
+    if text is None:
+        return []
+    out, sec = [], ""
+    for line in text.split("\n"):
+        h = SECTION.match(line)
+        sec = h.group(1) if h else sec
+        m = NIRI_BIND.match(line) if not line.strip().startswith("//") else None
+        if m:
+            t = re.search(r'hotkey-overlay-title="([^"]*)"', m.group(3))
+            words = shlex.split(m.group(4))
+            out.append((m.group(4).strip(), words, t.group(1) if t else describe_niri(words), sec))
+    return out
 
 
 def offered():
-    """Everything a shortcut can do here, keys or not: [(raw, title, section)]."""
-    l = [("%s" % (hypr_action({"type": "monolith", "sub": s}, hypr_paths()[2]) if HYPR else niri_action({"type": "monolith", "sub": s})), describe_cmd("monolith " + s), section_of(s)) for s in MONO]
+    """Everything a shortcut can do here, keys or not: [(raw, title, section)]. Each once: what two
+    names do the same way on this desktop is there under the first."""
+    lua = hypr_paths()[2] if HYPR else False
+
+    def run(cmd):
+        return hypr_action({"type": "app", "cmd": cmd}, lua) if HYPR else 'spawn-sh "%s"' % cmd
+
+    def mono(sub, words=None):
+        if HYPR:
+            return hypr_action({"type": "monolith", "sub": sub}, lua)
+        return "spawn " + " ".join('"%s"' % w for w in [MONOLITH] + (words or sub.split()))
+    l = [(mono(s), describe_cmd("monolith " + s), sec) for s, _, sec in ka.MONO]
+    l += [(mono("profile '%s'" % p, ["profile", p]), "Profile: " + p, "Monolith") for p in profiles()]
+    for raw, words, title, sec in keymap_has():
+        if words[0] not in ("spawn", "spawn-sh") or "niri msg" in raw:
+            continue
+        cmd = words[1] if words[0] == "spawn-sh" else " ".join(words[1:])
+        l.append((run(cmd) if HYPR else raw, title, sec))
+    l += [(run(c), t, sec) for c, t, sec in ka.OTHER]
     for n in WINDOW:
-        raw = hypr_action({"type": "window", "name": n}, hypr_paths()[2]) if HYPR else n
-        sec = "Monitors" if "monitor" in n and "power" not in n else "Workspaces" if "workspace" in n else "Session" if n in ("quit", "power-off-monitors") else "Windows"
+        raw = hypr_action({"type": "window", "name": n}, lua) if HYPR else n
+        sec = ("Session" if n in ("quit", "power-off-monitors") or n.startswith("switch-layout") else "Monitors" if "monitor" in n and "-or-" not in n and "cast" not in n
+               else "Workspaces" if "workspace" in n and "-or-" not in n else "Sizes" if re.search(r"width|height", n) else "Windows")
         if raw:
-            l.append((raw, describe_niri(n.split()), sec))
-    if ROCK:
-        l += [("spawn " + " ".join('"%s"' % w for w in k.split()), t, s) for k, (t, s) in ROCK_OWN.items()]
-    can = can_do(r for r, _, _ in l)
-    return [x for x in l if x[0] in can]
+            l.append((raw, describe_niri(shlex.split(n)), sec))
+    if HYPR:
+        l += [(x[0 if lua else 1], x[2], x[3]) for x in ka.HYPR]
+    l += [(hypr_action({"type": "app", "cmd": k}, lua) if HYPR else "spawn " + " ".join('"%s"' % w for w in k.split()), t, s) for k, (t, s) in ka.OWN.get(DESKTOP, {}).items()]
+    can, out, seen = can_do(r for r, _, _ in l), [], set()
+    for raw, title, sec in l:
+        does = {("act", act_of(raw)), ("title", title), ("kin", kin(raw))}
+        if raw in can and not does & seen:
+            seen |= does
+            out.append((raw, title, sec))
+    return out
+
+
+def kin(raw):
+    """What this desktop ends up doing for one of the keymap's actions, in its own words: two of
+    niri's that are one here (mango centres a column as it does a window) have the same."""
+    raw = re.sub(r'"hub" "|"msg" "toggle" "', '"msg toggle" "', raw)
+    try:
+        words = shlex.split(raw)
+        if HYPR or not MODULES or words[0] in ("spawn", "spawn-sh"):
+            return raw
+        sys.path.insert(0, MODULES)
+        if ROCK:
+            import bedrock_keys
+            return bedrock_keys.action(words, MONOLITH) or raw
+        name = "mango_keys" if MANGO else "sway_keys" if SWAY else TOMLWM[3] if TOMLWM else ""
+        return (__import__(name).action(words[0], words[1:]) or raw) if name else raw
+    except (ImportError, ValueError, IndexError):
+        return raw
 
 
 def groups(have):
@@ -1763,9 +1900,17 @@ def groups(have):
             g["off"].append(it["key"])
         else:
             g["keys"].append({"key": it["key"], "label": it["label"], "fixed": it["section"] if it.get("mine") or it.get("free") else ""})
+    kins = {a: kin(g["raw"]) for a, g in out.items() if g["raw"]}
     for raw, title, sec in [(r, t, s) for r, t, s in [(w["raw"], w["title"], w["section"]) for w in where.values()] + offer]:
         act = act_of(raw)
-        if act in out or any(g["title"] == title for g in out.values()):
+        # (bound in your own config, or under another name: how a key is given it here, which that
+        # line doesn't say. Left empty it was in neither of Settings' two menus)
+        does = kin(raw)
+        twin = out.get(act) or next((g for g in out.values() if g["title"] == title or kins.get(g["act"]) == does), None)
+        if twin:
+            if not twin["raw"]:
+                twin["raw"], twin["props"] = raw, (where.get(act) or {}).get("props", "")
+            twin.setdefault("menu", sec)
             continue
         w = where.get(act)
         out[act] = {"act": act, "title": title, "section": sec, "raw": raw, "props": (w or {}).get("props", ""), "keys": [], "off": [], "default": w["default"] if w else []}
@@ -1866,12 +2011,17 @@ def hypr_reset():
         keep.append(line)
     left = [b for b in ship if b[0].lower() in acts.get(act_of(b[1]), [])]
     ops = [hypr_add(b[0], b[1], b[2], lua) for b in left]
+    new = apply_ops("\n".join(keep), lua, ops)
+    # (Monolith's already: the copy of yours stays)
+    if new.rstrip("\n") == open(path, encoding="utf-8").read().rstrip("\n") and not load_over()["ops"]:
+        out({"ok": True})
     for src in (path, OVERRIDES):
+        put_by(src + RESET_UNDO_SUFFIX)
         if os.path.isfile(src):
             shutil.copyfile(src, src + RESET_UNDO_SUFFIX)
         elif os.path.isfile(src + RESET_UNDO_SUFFIX):
             os.remove(src + RESET_UNDO_SUFFIX)
-    hypr_write(path, apply_ops("\n".join(keep), lua, ops), {"ops": []})
+    hypr_write(path, new, {"ops": []})
     out({"ok": True})
 
 
@@ -1918,6 +2068,11 @@ def main():
             out({"ok": False, "error": what + ", which is in your own config: change it there, or pick another key"})
         return other
     cmd = a[0] if a else "list"
+    # (a change alone with the config, till this ends: Settings' other scripts write niri's and Hyprland's too.
+    # DriftWM's and Umbriel's own scripts, run from here, take the same turn themselves)
+    if cmd in ("change", "remove", "clear", "add", "restore", "old-apply", "old-undo", "reset", "reset-undo") and not TOMLWM:
+        turn = whole.one_at_a_time()
+        turn.__enter__()
     if cmd == "list":
         try:
             have = items()
@@ -1947,9 +2102,9 @@ def main():
             have = items()
         except OSError:
             have = []
-        can = can_do(n for n in WINDOW) if not HYPR else {n for n in WINDOW if hypr_niri(n.split())}
+        can = can_do(n for n in WINDOW) if not HYPR else {n for n in WINDOW if hypr_niri(shlex.split(n))}
         out({"ok": True, "items": [{"name": n, "title": t, "used": next((it["label"] for it in have if it["title"] == t and not it.get("off")), "")}
-                                   for n in WINDOW if n in can for t in [describe_niri(n.split())]]})
+                                   for n in WINDOW if n in can for t in [describe_niri(shlex.split(n))]]})
     if cmd == "hypr-apply":
         text = sys.stdin.read()
         _, mine, lua = hypr_paths()
@@ -1967,7 +2122,8 @@ def main():
             out({"ok": True})
         other = holder(new, skip=old)
         if HYPR:
-            hypr_change(([{"op": "off", "key": other["key"]}] if other else []) + [{"op": "move", "key": old, "to": new}])
+            # (one with no keys: the move turns the other off itself, once it knows which this one is)
+            hypr_change(([{"op": "off", "key": other["key"]}] if other and off_n(old) is None else []) + [{"op": "move", "key": old, "to": new}])
 
         def g(lines):
             i, m = niri_find(lines, old)

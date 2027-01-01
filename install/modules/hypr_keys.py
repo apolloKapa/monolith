@@ -45,6 +45,22 @@ def action(name, args):
         if m.group(1) == "focus":
             return ("hl.dsp.focus({ direction = %s })" % lua_str(WORDS[d]), "movefocus, " + DIRS[d])
         return ("hl.dsp.window.move({ direction = %s })" % lua_str(DIRS[d]), "movewindow, " + DIRS[d])
+    m = re.match(r"^(focus-monitor|move-(?:column|window)-to-monitor|move-workspace-to-monitor)-(left|right|up|down|next|previous)$", name)
+    if m and (m.group(1) == "move-workspace-to-monitor" or m.group(2) in ("next", "previous")):
+        d = DIRS.get(m.group(2)) or ("+1" if m.group(2) == "next" else "-1")
+        return {"focus-monitor": ("hl.dsp.focus({ monitor = %s })" % lua_str(d), "focusmonitor, " + d),
+                "move-workspace-to-monitor": ("hl.dsp.workspace.move({ monitor = %s })" % lua_str(d), "movecurrentworkspacetomonitor, " + d)}.get(
+                    m.group(1), ("hl.dsp.window.move({ monitor = %s })" % lua_str(d), "movewindow, mon:" + d))
+    own = {"focus-window-previous": ("hl.dsp.focus({ last = true })", "focuscurrentorlast,"),
+           "focus-workspace-previous": ('hl.dsp.focus({ workspace = "previous" })', "workspace, previous"),
+           "swap-window-left": ('hl.dsp.window.swap({ direction = "l" })', "swapwindow, l"),
+           "swap-window-right": ('hl.dsp.window.swap({ direction = "r" })', "swapwindow, r"),
+           "center-window": ("hl.dsp.window.center()", "centerwindow,"),
+           "toggle-windowed-fullscreen": ('hl.dsp.window.fullscreen_state({ internal = 0, client = 2, action = "toggle" })', "fullscreenstate, 0 2")}.get(name)
+    if own:
+        return own
+    if name == "switch-layout":
+        return exec_of("hyprctl switchxkblayout all " + ("prev" if args and args[0].strip('"') == "prev" else "next"))
     m = re.match(r"^focus-monitor-(left|right|up|down)$", name)
     if m:
         return ("hl.dsp.focus({ monitor = %s })" % lua_str(DIRS[m.group(1)]), "focusmonitor, " + DIRS[m.group(1)])

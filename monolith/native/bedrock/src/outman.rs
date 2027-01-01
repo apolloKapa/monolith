@@ -81,6 +81,12 @@ pub struct Pending {
     scale: Option<f64>,
 }
 
+/// not an app in a sandbox (Flatpak's): what changes the screens, reads the clipboard unasked or types
+/// for you isn't offered to those, as with the screen's pictures and Sway's rule
+pub fn trusted(client: &Client) -> bool {
+    client.get_data::<crate::state::ClientState>().is_none_or(|c| c.security_context.is_none())
+}
+
 pub fn init<B: Backend + 'static>(dh: &DisplayHandle) {
     dh.create_global::<AnvilState<B>, ZwlrOutputManagerV1, ()>(4, ());
 }
@@ -305,8 +311,16 @@ impl<B: Backend + 'static> AnvilState<B> {
             }
         }
         self.fixup_screens();
+        self.stay_off();
         self.outman_changed();
         if bad.is_empty() { Ok(()) } else { Err(bad.join("; ")) }
+    }
+
+    /// (the screens are off, and one was just set up, which lights it: off again, as device_changed does)
+    fn stay_off(&mut self) {
+        if self.wm.screens_off {
+            B::screens_power(self, false);
+        }
     }
 
     /// screens changed by an app (or `bedrock msg`): applied, and kept in outputs.toml. All or
@@ -357,6 +371,7 @@ impl<B: Backend + 'static> AnvilState<B> {
                 }
                 self.fixup_screens();
                 self.relayout();
+                self.stay_off();
                 self.outman_changed();
                 return Err(e);
             }
@@ -373,6 +388,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         }
         self.fixup_screens();
         self.relayout();
+        self.stay_off();
         self.outman_changed();
         kept.map_err(|e| format!("changed for now, but not kept: {e}"))
     }
@@ -483,6 +499,10 @@ impl<B: Backend + 'static> GlobalDispatch<ZwlrOutputManagerV1, ()> for AnvilStat
         state.wm.outman.managers.retain(|(m, _)| m.is_alive());
         state.wm.outman.managers.push((mgr, heads));
         state.wm.outman.told = now;
+    }
+
+    fn can_view(client: Client, _data: &()) -> bool {
+        trusted(&client)
     }
 }
 

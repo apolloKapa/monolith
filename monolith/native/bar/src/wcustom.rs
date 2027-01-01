@@ -171,7 +171,7 @@ pub fn start(face: &str) -> Vec<Value> {
             v.push(pc("ring", x, 0.1, 0.28, 0.6, json!({ "shows": id, "arc": "three" }))); v.push(pc("icon", x + 0.09, 0.27, 0.1, 0.24, json!({ "icon": ic }))); v.push(pc("text", x, 0.74, 0.28, 0.16, json!({ "shows": id, "weight": "5" }))); } v }
         "countdown" => vec![pc("text", 0.08, 0.1, 0.84, 0.5, json!({ "shows": "countdown", "until": "12-31", "weight": "3", "col": "accent" })), pc("text", 0.08, 0.64, 0.84, 0.2, json!({ "words": crate::i18n::tr("days to New Year's Eve") }))],
         "buttons" => [("search", "launcher"), ("settings", "settings"), ("screenshot_region", "capture"), ("lock", "lock")].iter().enumerate().map(|(i, (ic, act))| pc("button", 0.035 + i as f32 * 0.2375, 0.14, 0.2175, 0.72, json!({ "icon": ic, "press": act, "bg": if i == 0 { "" } else { "soft" } }))).collect(),
-        _ => Vec::new(),
+        _ => crate::ownlib::opts(face).and_then(|o| o["pieces"].as_array().cloned()).unwrap_or_default(),
     }
 }
 /// a widget's pieces: its own, or its look's while it has none

@@ -3,6 +3,186 @@
 What changed in the newest versions of Monolith, newest first: the latest and the 4 before it
 (older ones aren't kept). The shell shows this in Settings → Updates & about.
 
+## 8.3.1 (1 January 2027)
+### Widgets of your own
+- **Save widget**, on the workbench: the widget you made hangs with the others under **Add widget → Your own**, to put on any desktop or the lock screen, as often as you like. The button says Saved until you change something.
+- **Export** writes a widget to a file with its pictures in it, for somebody else. It's on the workbench, on a widget you picked in the editor, and on a saved one when you point at it. Where a picture was taken isn't in the file.
+- **Import** brings one in: in the widget editor, on the workbench, in Settings → Desktop → Desktop → Widgets, or `monolith widgets import FILE`. If its buttons run commands you see them first, and choose whether they stay.
+- A saved one is removed with the bin on it (it asks once more). Those on your desktop stay.
+
+### Login screen
+- **Slab**, a new design (Settings → Lock & login → Login screen → Design): your wallpaper breaks into bricks that pour together into a black slab standing in a night sea, with the time carved into it in light. What you type appears on it and twists its layers, a wrong password turns it red, and the right one splits it open onto your desktop. It takes the pointer, a click makes rings on the water, and now and then a star falls.
+- It follows the login screen's other settings (Layout, Size, Clock, Date, Typed characters, Motion and the rest), and has three of its own: the bricks, the specks of light, and sunset colours or your accent.
+- **Dunes**, another new design: a desert at night, drawn in real 3D. Dunes and far hills under a purple sky, a ringed planet, and stars falling behind it all. The time stands in the sand as tall numbers of glass that fill with glowing sand as the minute goes by, with the date written in the sand before them. Every character you type is a star that strikes the sand and sends a wave through it; while the password is checked the sky turns; a wrong one is a red storm; the right one blows it all away.
+- **Two ways to have the Dunes** (What stands in the sand): *Clock*, the time as tall numbers of glass, or *Monolith*, the Slab's own slab standing in the desert with the time cut into it, throwing its shadow over the sand.
+- With the clock, **the Monolith logo** floats over the dunes as a slab with one lit edge. It's a switch: with it or without it. So are your wallpaper turning to sand, the sand in the wind, the falling stars and the sunset colours.
+- Both are drawn on the graphics card. A PC that can't, or is far too slow for them, gets the Monolith design by itself.
+- Anyone using the login screen of an earlier version: `monolith login-theme` brings the new design in (it asks for your password).
+- **No more on-screen keyboard over the login screen** (#138): where it runs on Weston's ordinary desktop, Weston put a keyboard of its own at the bottom of the screen. If you set one yourself in `weston.ini`, it stays.
+
+### Lock screen
+- **Dunes** is a lock screen too: your desktop crumbles to sand and blows off over the dunes when you lock, and the right password blows the desert away onto your desktop. The same switches, the logo included.
+- **Slab** is a lock screen too (Settings → Lock & login → Lock screen → Design). When you lock, your desktop itself breaks into bricks and they build the slab, with the time carved into it; the right password splits it open and your desktop is there in the gap, live. What you type shows as strokes of light and twists its layers, a wrong password turns it red, a click makes rings on the water.
+- It's drawn on the graphics card by a little process of its own, while the lock, your typing and the password stay where they were. If that process can't start, stops or doesn't answer, the same slab is drawn without the graphics card, and the screen is locked all the while.
+- Switches for its bricks, its specks of light and its sunset colours (off: your accent), and everything the other designs have: its size and place, your own widgets on it, the time, the date, your picture and name, the power buttons, the arrow.
+- Preview plays it over your desktop with nothing locked.
+- **The lock screen's editor shows what the lock screen shows.** With several screens, a widget is on every one of them when you lock, but the editor only had it on the one you put it on: a clock could sit in the middle of your lock screen and be nowhere in the editor. It's on every screen there now, and can be moved or removed from any of them. (With "Each screen its own lock screen" on, each has its own, as before.)
+- **Editing widgets over a fullscreen window** shows the widgets, not only their outlines.
+- **Record works without a song.** It only showed while something was playing; the rest of the time picking it seemed to do nothing. With nothing playing, the record now rests in its sleeve with the time large beside it, and it slides out when a song starts.
+
+### Animations
+- **Windows & panels**, a new page in Settings → Look → Animations: how a window opens, closes and moves, how other programs' panels come and go, and how the border changes colour. Each has a style (Grow, Slide, Unroll, Fade, Off), a length and a curve, and a preview plays what you change. On Bedrock and Hyprland.
+- **41 curves to pick from a list**, each one drawn: Hyprland's own, the well-known easing ones, and springs. Or type your own. Searching for `easeOutQuint` finds it too.
+- **Ready-made sets** for all of them at once: Monolith, Dusk, Snappy, Smooth, Bouncy, Sliding, Unrolling and Hyprland's.
+- **Bedrock animates panels**: launchers, notifications and bars of other programs grow, slide or fade in and out, and their blur goes with them. They appeared and vanished at once. Windows can slide, unroll or only fade too, and the border's colour glides from window to window.
+- **Windows make room smoothly on Bedrock.** The ones already there jumped aside before the new window had even appeared. They now wait for it and move with it, place and size together, and so they do when a window closes or goes fullscreen. They set off gently with every curve instead of being a third of the way there in the first frame, and their new layout fades in over the old one.
+- **Bedrock doesn't stretch a window while it changes size any more.** When another window opened, or one went fullscreen, its text was pulled tall and thin (or wide) until it got there. The text now stays at its own size and only the window's frame moves. Unroll uncovers a window or a panel like a blind, where it squeezed it flat.
+- Hyprland has more of them there: fading, the special workspace, the turning border, zoom and a new screen.
+- What you had set for Bedrock's windows in Speeds & windows moved to the new page as it was.
+- The previews of the Animations pages are a purple and dark blue sunset.
+- **The menu preview shows what you pick.** It played the same zoom whatever was chosen, only under the pointer, and rested empty. Now each way of opening, each speed and each way one menu turns into another plays as you change it, and while you point at it in the list: at your speed, then once in slow motion. The workspace preview plays your changes too.
+
+### Shortcuts
+- **"Monolith actions" and "Window actions"** are the new names of the two menus under Add a shortcut, and everything there is can be picked in them: about 200 actions. Some were missing, and more went missing when a key was in a config of your own or the keys weren't Monolith's.
+- **New for a key:** Do not disturb, night light, stay awake, Wi-Fi, Bluetooth, airplane mode, game mode, dark or light, the dock, the next power mode, recording the screen or an area, a screenshot in 3, 5 or 10 seconds, the next wallpaper, timers, your profiles, sleep, restart and shut down. In a terminal: `monolith toggle NAME`, `monolith power sleep`, `monolith timer stop`.
+- **Each window manager's own actions too:** Bedrock's Canvas and layouts, Hyprland's groups and special workspace, and what mango, sway, Umbriel, DriftWM and niri have.
+- A key in your own mango, sway, Umbriel or DriftWM config has its action's name in Settings, not the config's word for it.
+- **A shortcut for the notifications opens the notifications** (#137): the list under the bar's bell, and pressed again it closes. It opened the control center.
+- **Ctrl's shortcuts with a Greek or Russian keyboard on:** Ctrl+Z works everywhere (in Greek it did nothing, and Ctrl+W undid instead), and so do Ctrl+Y, D, S and F, in the widget editor, the whiteboard, the notes, quick access's drawing, the screenshot editor and Settings.
+- With Caps Lock on, Ctrl+Z undoes. In the drawing tools and the notes it did the last change again.
+- **"Reset to Monolith's shortcuts" keeps the copy of yours** when it's pressed again. The second time wrote over it, and Undo brought back Monolith's.
+- **Undo of the shortcuts puts back only the shortcuts** in a niri config of your own. The gaps, screens and window rules changed since went back with them.
+- Hyprland: giving a shortcut that has no keys one that another uses gives it to that shortcut, not the one above it.
+- Closing Chisel no longer deletes a shortcut of yours that has its key now.
+- Changing, adding or resetting a shortcut no longer freezes the bar and menus for a moment.
+
+### Text boxes
+- Typing or deleting in the middle of a text moves only the letters you change. Everything after them faded out and came in again at every key.
+
+### Menus
+- **Desktop mode, Dynamic menus:** the start menu lands where it stands. It flew to a place over the taskbar, then jumped.
+- Buttons that open a terminal (boot animation, login screen, clean up and others) say so when no terminal is found. They did nothing.
+
+### Wallpapers
+- **The wallpaper picker no longer takes the shell down** when it opens on a folder with far fewer pictures than before, or most of them go while it's open.
+- A Workshop wallpaper or a video that arrives late no longer replaces the one you picked meanwhile, and goes on the screen it was picked for.
+- After you move one to the Trash you're on the next one. The picker ran back to the wallpaper in use, and a video could play on in the next card.
+- Your own Wallpaper Engine projects have no Move to Trash: it took only the project's file and left the rest broken.
+- A video that didn't fit on the drive no longer stays as a broken wallpaper.
+- Scrolling Wallhaven and the Workshop no longer reads the wallpapers folder again for each picture that arrives.
+- A Workshop wallpaper you never subscribed to no longer says “Waiting for Steam…” until the shell restarts: it gives up after 15 minutes.
+- Switching to a shared theme with a big wallpaper for the first time no longer freezes the shell while the wallpaper is prepared.
+
+### Dock and bar
+- **Notification badges in the dock** (Settings → Desktop → Dock → Notification badges, off until you switch it on): a bubble on an app's icon with how many of its notifications you haven't looked at. It goes up as they come and clears when you open the app or clear them in the list. It takes your accent, or a colour you pick, and you can leave apps out. An app that says its own unread number has that one shown.
+- **The dock and the bar on the same edge stand side by side**, on the left and right too. On the sides one lay on the other, and a dock at the top hung lower than it should with the bar on the left.
+- **Dock → Keep windows clear of it** works as soon as it's switched on, on every edge and beside the bar. It took a restart of the shell, and the two pushed each other away.
+
+### Notes, editors, calendar
+- **Undo after deleting a note** no longer puts the deleted note's text into the next one.
+- **Widget editor:** the Undo arrow takes back one change (after typing in a box it took two), and undoes the settings all widgets share too, such as the visualiser's. What you're still typing is kept when you close the editor with its shortcut. Reset puts the lock screen's password box back on every screen.
+- The widget editor and the mini bars' mover close, or go to another screen, when theirs is unplugged. They stayed on, unseen, with the keyboard.
+- **Screenshot editor:** a click on another text finishes the one you're typing. A text left empty no longer costs a Ctrl+Z.
+- **Calendar:** a day taken out of a repeating all-day event stays out.
+- A note open in Quick access that's deleted somewhere else is closed, and no longer keeps the keyboard.
+
+### Apps, settings and backups
+- **Apps start in the folder their entry names**, which some games need to find their files, and entries with backslashes in them (Wine's) start with the right words.
+- **Bringing back a backup keeps your notes from before it**, in a dated copy next to your settings (`~/.config/monolith/next.json.before-backup-…`). Switching profiles keeps the lyrics you picked, the apps you starred, hid or muted, your app limits and your phone's address.
+- A shortcut or script that uses `monolith set` and the shell no longer undo each other's change when both write at once.
+- **Desktop mode on niri, Sway and mango:** turned off after the shell was restarted, it puts your windows back into tiles. They all stayed floating, and on niri minimised ones stayed away.
+- **Going from one full profile to another keeps your own shortcuts and desktop settings.** The only copy of them was written over with the first profile's.
+- mango and Hyprland: several settings changed at the same moment (a profile does that) are all kept.
+- **Desktop icons keep their places when a screen is off for a while.** Moving or renaming one icon on the smaller screen bunched them all up for good.
+- Restart Monolith in the desktop's menu, and changing the icon pack, can no longer leave you without the bar.
+- A wrong Wi-Fi password is forgotten and said, also when you closed the page before it failed.
+- Choosing what to share: the wheel scrolls the windows, and an Enter typed as it opens no longer shares the whole screen.
+- A wrong new password for a saved Wi-Fi network no longer loses the password that was saved.
+- Startup apps, icon packs, mirrored screens and HDR no longer hold up the shell while they change.
+- **Bring back a fastfetch preset you deleted.** Settings → Apps → Terminal → Fastfetchlings shows **Deleted presets** when one of Monolith's own is missing (Pokes, say), with a button that puts it back. Your own presets aren't touched.
+
+### Media, sound and notifications
+- **The sound bars' helper ends with the shell.** Each restart of the shell (an update, `monolith restart`) left one more `cava` running and listening to the sound until you logged out.
+- **The PC no longer locks or sleeps while a video plays** when another player is open and paused. Only the player shown was asked.
+- A player you picked and then closed is let go of: the next one that plays is shown again.
+- **Notifications an app marks as passing** (a volume step, "connected") aren't kept in the list. One whose time ran out can still be closed by its app, and a button pressed on the pop-up is gone from the list too.
+- **A screen recording is finished properly if the shell stops.** It went on recording, with nothing left to stop it.
+- Screenshots as JPEG or WebP without ImageMagick installed are saved as PNG. Nothing was saved.
+- **Night light with hours of your own after midnight** (01:00 to 07:00) is on for those hours. It was on all day.
+- The brightness keys start from the brightness there is now, also when something else changed it.
+- Sound works on systems that run PulseAudio with PipeWire installed beside it.
+- The notification list, sound and player menus close when their screen is unplugged.
+- **The player card closes when its player does.** It stayed on the screen, stuck, and took the clicks round it.
+- Saving a clip isn't cut short by locking the screen meanwhile.
+- A long keyboard name fits the pop-up that shows it, and the upright one tells English (US) from English (UK).
+- Clips: a recording ended by locking the screen is saved under its own name. Unlocking quickly gave "couldn't be saved".
+- **Keys on screen with Monolith's own cat and only one key** no longer takes the shell down at the first press.
+- Clips can be saved again after the screen was locked while one was being saved.
+
+### Clipboard, tools, power
+- **Pinned clipboard entries aren't lost** when their file can't be read (it was written anew with only the next one), and one you unpin stays pinned if the history can't take it back.
+- Clipboard search: the entry you chose stays chosen when the words of a newer picture come in. Enter could paste another one.
+- The calculator and the converters show 1234567.89 as it is, not 1234567.8899999999, and small results (1 mm in km) instead of 0.
+- Pasting a very big picture into a drawing no longer holds up the bar and the menus.
+- Shut down, restart and sleep: Cancel at the password means cancel. It asked again, then said it couldn't.
+- Pinning or removing something big in the clipboard menu no longer freezes it.
+
+### Installing, updating and removing
+- **A program of yours called `vessel`, `strata` or `chisel` is kept** when Monolith installs its own, as `….before-monolith`, and put back when it's removed. It was overwritten, and `monolith remove` could delete a `strata` that wasn't Monolith's.
+- **`monolith remove` no longer runs a script from `/tmp`** that someone else on the same computer could have put there.
+- **Your config files keep their comments.** App colours wrote GTK's and Qt's settings anew without them. Kitty's and foot's own colour files, and your own fastfetch config, are kept beside Monolith's and put back.
+- A home folder kept in git is no longer taken for Monolith's own: your commits showed up as updates.
+- Updating keeps Hyprland's title bars. They had to be built again after every update.
+- Config files that are links (dotfiles) stay links, and mango's with letters in an older encoding keep them.
+- Uninstall an app on Gentoo finds packages with a number in their name, like gnome-2048.
+- **Boot animation: the copies of your start-up files are never deleted before a new image is made.** Running it again after one that was cut short did, and they could be the only good ones.
+- **A lock screen password file you changed yourself** (`/etc/pam.d/monolith`, for a security key) stays as you have it. Every update wrote over it.
+- A switch of Hyprland or sway that goes wrong also puts back config files that are links (dotfiles). They stayed changed, with your keys turned off, and `monolith hyprland off` did nothing.
+
+### Strata and Vessel
+- **Moving two big files of the same name to one drive at the same time keeps both.** The second one could delete the first, already moved.
+- **Moving a link to a folder over a folder of that name puts the link there.** It emptied the folder the link points to into the other one, over the files in it.
+- **Numbering files one higher** (Photo 1, 2, 3 to 2, 3, 4) works. It stopped part way with the names mixed up.
+- Undo of a renaming goes on past a file that's gone or whose old name is taken. The rest kept their new names for good.
+- Settings and bookmarks files that are links (dotfiles) stay links.
+- Vessel no longer closes on a cut-off style file of the shell's.
+- **Dolphin's stars, tags and comments stay** on a song whose tags you edit and a picture you turn or make smaller. "Clean" still takes them off.
+- Files dropped from a slow app go to the folder you dropped them on, or nowhere. Another one opened meanwhile got them.
+- "A PDF for each page" works on names with a % in them.
+
+### Bedrock
+- **Lock screen: only the lock screen can unlock.** Another program could ask to lock while the screen was locked, be refused, and then unlock it all the same, or leave the screen black in place of the real lock screen. Please update if you use Bedrock.
+- The lock screen fits when a screen is turned or scaled while it's locked.
+- **Touch and pen:** a pen works on title bars, the bar, the menus and apps that only know a mouse. A finger lifted while you move or resize a window by touch no longer stays pressed for the app. A tap or the pen outside a menu closes it.
+- A video on another workspace or behind the lock screen no longer keeps the screen on.
+- **Games and videos go on while the screens are off** or you're on another console. Those that wait for each frame to be shown stood still, some till they were restarted.
+- Coming back from another console turns the screens on if they went off meanwhile. They stayed dark till a key was pressed.
+- Changing a screen's settings while the screens are off leaves them off.
+- A mirrored screen left on its own (the other one unplugged) takes its scale and rotation.
+- **Sandboxed apps (Flatpak) can't read the clipboard unasked, type for you or change your screens.**
+- If Xwayland has to start again, X11 apps can paste what you copied before, and what one of them had copied is no longer offered as an empty paste.
+- **Windows no longer get lost when two screens go and come back in turn** (or a laptop's own screen comes on as the monitor is unplugged). The other screen's windows ran on, on no screen and in no list.
+- Games in a virtual machine that hold the pointer turn their camera. The pointer wandered off instead.
+- **Canvas:** the view stays on the window you just opened. A slower app that was still finding its size could take it away.
+- **A maximised window no longer stays under the ones you open after it.** In Scrolling it's now a column as wide as the screen: it slides along with the others and stays maximised. It was left where it was, and new windows slid over it. In Tiling it goes back to its tile when you open or go to another one.
+- **Scrolling:** a window that leaves the screen slides off with the others, and slides back in with them. It vanished at once and popped back up.
+- **What you type goes to the window you went to.** Going to an X11 app (Steam, Discord, Wine) on another workspace, or quickly from one to the next, could leave your typing in the one before.
+- **A maximised window makes way for the one you go to**, a floating one and one on the Canvas too. The other had the keys, unseen behind it.
+- A maximised window stays maximised when it opens a dialog ("Open file"), and stays wholly on the screen in Scrolling.
+- Alt+Tab past a maximised window and back leaves it maximised.
+- **A screen unplugged or turned off:** the window you were typing in is in sight on the other screen. It could be off the end of the strip or behind a fullscreen game, still getting your keys, and closing it left no window with them.
+- A screen that's back on: the other screens show the workspace they did before.
+- Show Desktop while a window is being dragged puts that one away too. It came back, minimised as far as the taskbar knew.
+- The Canvas no longer takes a maximised window's size for its own when you change to it.
+- The keys for a window's width work on a maximised one, from the whole screen's width. They changed it out of sight.
+- Maximised and back in Scrolling, the strip is where it was. It stayed one window over.
+- Floating a maximised window floats it at its own size. It looked as if nothing had happened.
+- The mouse picture an app draws itself, and the picture under the mouse while you drag something out of it, move. They stood still.
+- `left_handed` in `input.toml` works.
+- Pressing Super in the middle of a two-finger scroll: the app is told the scroll ended, so it doesn't keep waiting for the rest.
+- **Blur no longer costs you frames.** With blur or Liquid Glass anywhere on the screen, a game or video near it made the graphics card do up to six times the work for each frame, and smaller graphics chips couldn't keep up. What blur adds is now a tenth of that or less, and it looks the same.
+- **Less work at rest:** Bedrock reads Monolith's settings only when they change. It read and worked through the whole file twice a second, also while nothing happened.
+
 ## 8.3.0 (31 December 2026)
 ### Boot animation
 - **Your computer starts with an animation of its own.** Settings → Lock & login → Boot animation has eight to choose from: Rise, Stack, Still water, Gates, Prism, Comets and Console take any logo, and **The logo's own** plays an animation made for the one you pick, 31 of them: Gentoo's is compiled out of flying source code, Fedora's is drawn by a point of light, Linux's Tux slides in on his belly, and modOS's is built from its blocks. They show while the computer starts and shuts down, and when it asks for your disk's password. Each plays right there in Settings before you decide.

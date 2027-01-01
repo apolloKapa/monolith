@@ -407,6 +407,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Menus", key: "menus.scrollSpeed", def: Lit::N(1.6), icon: "menu_open", title: "Menu scroll speed", desc: "How far one notch scrolls Monolith's menus, Settings and lists, on top of the mouse scroll speed. 1× is normal", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Always },
     Row { page: "Menus", key: "menus.clickAway", def: Lit::B(false), icon: "ads_click", title: "Close on a click outside", desc: "A click outside the hub, Settings, AppImages or the sidebar closes it. Off: they stay open while you use other apps, so you can drag files out of them; close them with their key, Escape or their button", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "QuickAccess", key: "quick.edgeSize", def: Lit::N(2.0), icon: "line_weight", title: "Edge thickness", desc: "How wide the strip along the edge is that brings it out", ctl: Ctl::Choice(&[(Lit::N(1.0), "1 px"), (Lit::N(2.0), "2 px"), (Lit::N(3.0), "3 px"), (Lit::N(4.0), "4 px"), (Lit::N(6.0), "6 px"), (Lit::N(8.0), "8 px")]), show: Show::Always },
+    Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "settings_backup_restore", title: "Deleted presets", desc: "Monolith's own that you deleted", ctl: Ctl::Button { label: "Bring back", act: "fastfetch.restore" }, show: Show::When(crate::pages::ff_gone) },
     Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "sports_baseball", title: "Pokes", desc: "", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Fastfetch", key: "fastfetch.pokes", def: Lit::S(""), icon: "favorite", title: "Your favourite", desc: "A Pokémon's name, like pikachu. Empty: a random one in each new terminal", ctl: Ctl::Field { placeholder: "Random" }, show: Show::Always },
     Row { page: "Fastfetch", key: "fastfetch.pokesShiny", def: Lit::B(false), icon: "auto_awesome", title: "Shiny", desc: "Your favourite in its shiny colours", ctl: Ctl::Toggle, show: Show::Always },
@@ -465,6 +466,9 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Dock", key: "dock.iconTint", def: Lit::B(false), icon: "format_color_fill", title: "Tint colour", desc: "Off: the theme's accent colour", ctl: Ctl::Toggle, show: Show::When(dock_tinted) },
     Row { page: "Dock", key: "dock.colour", def: Lit::B(false), icon: "colors", title: "Its own colour", desc: "Off: the theme's. The outline takes a shade of it", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Dock", key: "dock.outlineColour", def: Lit::B(false), icon: "palette", title: "Outline colour", desc: "Off: the theme's, or a shade of the dock's own colour", ctl: Ctl::Toggle, show: Show::Is("dock.border", Lit::B(true), Lit::B(true)) },
+    Row { page: "Dock", key: "dock.badges", def: Lit::B(false), icon: "notifications_active", title: "Notification badges", desc: "A bubble on an app's icon with how many of its notifications you haven't looked at yet. Opening the app clears it, and so does clearing them in the notification list", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Dock", key: "dock.badgeColour", def: Lit::B(false), icon: "format_color_fill", title: "Badge colour", desc: "Off: the theme's accent colour", ctl: Ctl::Toggle, show: Show::When(dock_badged) },
+    Row { page: "Dock", key: "dock.badgesOff", def: Lit::Null, icon: "notifications_off", title: "Apps without a badge", desc: "Pick the ones to leave out", ctl: Ctl::Multi("dockapps"), show: Show::When(dock_badged) },
     Row { page: "Dock", key: "dock.radius", def: Lit::B(false), icon: "rounded_corner", title: "Its own roundness", desc: "Off: the theme's", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Dock", key: "dock:radiuspx", def: Lit::N(24.0), icon: "", title: "", desc: "", ctl: Ctl::Number { from: 0.0, to: 80.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::When(dock_own_radius) },
     Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "terminal", title: "Fastfetchlings", desc: "The system info a new terminal shows (fastfetch). Pick a preset below; New makes your own. It takes the wallpaper's colours unless you keep fastfetch's own", ctl: Ctl::Buttons(&[Btn { label: "New", icon: "add", act: "fastfetch.new", primary: false, danger: false }, Btn { label: "Reload", icon: "refresh", act: "ff.reload", primary: false, danger: false }]), show: Show::Always },
@@ -600,6 +604,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "", def: Lit::Null, icon: "tune", title: "What it hears", desc: "Input, sensitivity, frequencies and the equaliser are cava's settings, shared with the desktop visualiser widgets (their settings in the widget editor)", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Desktop", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Desktop widgets", desc: "Drag, resize, add or take away the widgets on your desktops", ctl: Ctl::Button { label: "Edit the desktop", act: "widgets.desktop" }, show: Show::Always },
     Row { page: "Desktop", key: "", def: Lit::Null, icon: "widgets", title: "A widget of your own", desc: "Put one together from pieces: words, icons, pictures, rings, bars, graphs and buttons that do things", ctl: Ctl::Button { label: "Make a widget", act: "widgets.make" }, show: Show::Always },
+    Row { page: "Desktop", key: "", def: Lit::Null, icon: "file_open", title: "A widget from a file", desc: "One somebody exported for you. It hangs with yours under Add widget, in Your own", ctl: Ctl::Button { label: "Import a widget", act: "widgets.import" }, show: Show::Always },
     Row { page: "LockScreen", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Arrange the lock screen", desc: "Its parts, the password box and your widgets (drag them in the editor)", ctl: Ctl::Button { label: "Edit", act: "widgets.lock" }, show: Show::Always },
     // (the login screen, SDDM with Monolith's theme: what's behind it. The theme follows the desktop
     // by itself (makepal.rs → scripts/login_sync.py); these two were only in the installer's menu)
@@ -628,6 +633,14 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Login", key: "login.part.Grid", def: Lit::B(true), icon: "grid_on", title: "The grid", desc: "", ctl: Ctl::Toggle, show: Show::When(login_is_plan) },
     Row { page: "Login", key: "login.part.Frame", def: Lit::B(true), icon: "crop_square", title: "The frame", desc: "", ctl: Ctl::Toggle, show: Show::When(login_is_plan) },
     Row { page: "Login", key: "login.part.Measures", def: Lit::B(true), icon: "straighten", title: "The measuring lines", desc: "", ctl: Ctl::Toggle, show: Show::When(login_is_plan) },
+    Row { page: "Login", key: "login.part.Tiles", def: Lit::B(true), icon: "grid_view", title: "Your wallpaper breaks up", desc: "Into bricks that build the slab; off, the slab is there already", ctl: Ctl::Toggle, show: Show::When(login_is_slab) },
+    Row { page: "Login", key: "login.part.Dust", def: Lit::B(true), icon: "flare", title: "Specks of light", desc: "Drifting round the slab", ctl: Ctl::Toggle, show: Show::When(login_is_slab) },
+    Row { page: "Login", key: "login.part.Sunset", def: Lit::B(true), icon: "palette", title: "Sunset colours", desc: "Pink, violet and deep blue; off, your own accent", ctl: Ctl::Toggle, show: Show::When(login_has_sunset) },
+    Row { page: "Login", key: "login.dunes", def: Lit::S("clock"), icon: "view_agenda", title: "What stands in the sand", desc: "The time in tall numbers, or the Slab's own slab with the time cut into it", ctl: Ctl::Choice(&[(Lit::S("clock"), "Clock"), (Lit::S("monolith"), "Monolith")]), show: Show::When(login_is_dunes) },
+    Row { page: "Login", key: "login.part.Grains", def: Lit::B(true), icon: "grain", title: "Your wallpaper turns to sand", desc: "It crumbles and blows away over the dunes; off, they're there already", ctl: Ctl::Toggle, show: Show::When(login_is_dunes) },
+    Row { page: "Login", key: "login.part.Wind", def: Lit::B(true), icon: "waves", title: "Sand in the wind", desc: "", ctl: Ctl::Toggle, show: Show::When(login_is_dunes) },
+    Row { page: "Login", key: "login.part.Stars", def: Lit::B(true), icon: "star", title: "Falling stars", desc: "", ctl: Ctl::Toggle, show: Show::When(login_is_dunes) },
+    Row { page: "Login", key: "login.part.Logo", def: Lit::B(true), icon: "flag", title: "The Monolith logo", desc: "Floating over the dunes", ctl: Ctl::Toggle, show: Show::When(login_has_logo) },
     Row { page: "Login", key: "login.layout", def: Lit::S("center"), icon: "view_quilt", title: "Where it sits", desc: "The clock and the password box", ctl: Ctl::Choice(&[(Lit::S("left"), "Left"), (Lit::S("center"), "Middle"), (Lit::S("right"), "Right")]), show: Show::When(login_theme) },
     Row { page: "Login", key: "login.clock", def: Lit::S("big"), icon: "schedule", title: "Clock", desc: "12- or 24-hour as the bar's clock is", ctl: Ctl::Choice(&[(Lit::S("big"), "Big"), (Lit::S("small"), "Small"), (Lit::S("off"), "None")]), show: Show::When(login_theme) },
     Row { page: "Login", key: "login.date", def: Lit::B(true), icon: "calendar_today", title: "Date", desc: "Under the clock, in your language", ctl: Ctl::Toggle, show: Show::When(login_theme) },
@@ -720,6 +733,14 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "LockScreen", key: "lock.part.came", def: Lit::B(true), icon: "notifications", title: "What came while you were away", desc: "Only whose, how many and when: never what they say", ctl: Ctl::Toggle, show: Show::When(lock_has_came) },
     Row { page: "LockScreen", key: "lock.part.finger", def: Lit::B(true), icon: "fingerprint", title: "The fingerprint line", desc: "", ctl: Ctl::Toggle, show: Show::When(lock_has_finger) },
     Row { page: "LockScreen", key: "lock.part.seconds", def: Lit::B(true), icon: "timer", title: "The seconds", desc: "", ctl: Ctl::Toggle, show: Show::When(lock_has_seconds) },
+    Row { page: "LockScreen", key: "lock.part.tiles", def: Lit::B(true), icon: "grid_view", title: "Your desktop breaks up", desc: "Into bricks that build the slab; off, the slab is there already", ctl: Ctl::Toggle, show: Show::When(lock_has_tiles) },
+    Row { page: "LockScreen", key: "lock.part.dust", def: Lit::B(true), icon: "flare", title: "Specks of light", desc: "Drifting round the slab", ctl: Ctl::Toggle, show: Show::When(lock_has_dust) },
+    Row { page: "LockScreen", key: "lock.part.sunset", def: Lit::B(true), icon: "palette", title: "Sunset colours", desc: "Pink, violet and deep blue; off, your own accent", ctl: Ctl::Toggle, show: Show::When(lock_has_sunset) },
+    Row { page: "LockScreen", key: "lock.dunes", def: Lit::S("clock"), icon: "view_agenda", title: "What stands in the sand", desc: "The time in tall numbers, or the Slab's own slab with the time cut into it", ctl: Ctl::Choice(&[(Lit::S("clock"), "Clock"), (Lit::S("monolith"), "Monolith")]), show: Show::When(lock_has_grains) },
+    Row { page: "LockScreen", key: "lock.part.grains", def: Lit::B(true), icon: "grain", title: "Your desktop turns to sand", desc: "It crumbles and blows away over the dunes; off, they're there already", ctl: Ctl::Toggle, show: Show::When(lock_has_grains) },
+    Row { page: "LockScreen", key: "lock.part.wind", def: Lit::B(true), icon: "waves", title: "Sand in the wind", desc: "", ctl: Ctl::Toggle, show: Show::When(lock_has_wind) },
+    Row { page: "LockScreen", key: "lock.part.stars", def: Lit::B(true), icon: "star", title: "Falling stars", desc: "", ctl: Ctl::Toggle, show: Show::When(lock_has_stars) },
+    Row { page: "LockScreen", key: "lock.part.logo", def: Lit::B(true), icon: "flag", title: "The Monolith logo", desc: "Floating over the dunes", ctl: Ctl::Toggle, show: Show::When(lock_has_logo) },
     Row { page: "Devices", key: "", def: Lit::Null, icon: "videocam", title: "Look through the camera", desc: "Opens your camera's picture in a window (mpv or ffplay)", ctl: Ctl::Button { label: "Show", act: "camera" }, show: Show::Always },
     Row { page: "General", key: "internet.on", def: Lit::B(true), icon: "travel_explore", title: "Internet lookups", desc: "Privacy: off, Monolith itself asks the internet nothing", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
@@ -1058,7 +1079,9 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         }
         return out;
     }
-    if page == "Animations" { return crate::pages::anim_rows(); }
+    // (Bedrock: its windows have a page of their own, winmove.rs)
+    if page == "Animations" { return if crate::umbriel::bedrock() { Vec::new() } else { crate::pages::anim_rows() }; }
+    if page == "WindowAnims" { return crate::winmove::rows(page); }
     if page == "Desktop" {
         let set = !load()["widgets"]["imagePath"].as_str().unwrap_or("").is_empty();
         let mut b = vec![Btn { label: "Choose…", icon: "folder_open", act: "widgets.pickimage", primary: true, danger: false }];
@@ -1729,6 +1752,7 @@ pub fn multi_opts(src: &str) -> Vec<(String, String)> {
         "captools" => [("copy", "Copy  (Ctrl+C)"), ("edit", "Edit  (E)"), ("pin", "Pin on screen  (P)"), ("text", "Read text  (T)"), ("translate", "Translate  (L)"), ("qr", "QR code  (Q)")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         m if m.starts_with("minimods") => ["workspaces", "clock", "weather", "media", "visualizer", "stats", "gaming", "tray", "notifications", "network", "sound", "power", "title", "keyboard", "battery", "search", "nightlight", "awake", "shuffle", "bongocat"]
             .iter().map(|x| (x.to_string(), if *x == "bongocat" { "Bongo cat".to_string() } else { let mut c = x.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() })).collect(),
+        "dockapps" => crate::badges::to_pick(),
         "noteapps" => crate::notify::apps().into_iter().map(|a| (a.clone(), a)).collect(),
         "padnums" => crate::gamehud::NUMBERS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         "scripts" => crate::reader::SCRIPTS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
@@ -1803,6 +1827,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
         // (off for everything (theme.still), or for the shell alone, as older settings had it)
         "theme.animations" => return (get(v, "theme.animations").as_bool() != Some(false) && !crate::settings::is_still(v)).into(),
         "dock.iconTint" => return get(v, "dock.iconTint").as_str().is_some_and(|x| !x.is_empty()).into(),
+        "dock.badgeColour" => return get(v, "dock.badgeColour").as_str().is_some_and(|x| !x.is_empty()).into(),
         "dock.colour" => return get(v, "dock.colour").as_str().is_some_and(|x| !x.is_empty()).into(),
         "dock.outlineColour" => return get(v, "dock.outlineColour").as_str().is_some_and(|x| !x.is_empty()).into(),
         "dock.radius" => return get(v, "dock.radius").as_f64().is_some_and(|x| x >= 0.0).into(),
@@ -1829,6 +1854,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
         return match what { "mode" => Value::String(if b.1.is_empty() { "solid" } else { "fade" }.into()), "a" => Value::String(b.0), "b" => Value::String(b.1), _ => num(b.2) };
     }
     if let Some(x) = crate::pages::anim_value(r.key, niri) { return x; }
+    if r.key == "moves:set" || (r.key == "anim:preset" && crate::umbriel::bedrock()) { return Value::String(crate::winmove::set_now(v).into()); }
     if r.key == "anim:preset" {
         // (the set that matches niri's config now; "" when they were changed one by one)
         // (numbers as numbers: 1.00 is 1.0, so a slider moved back leaves the set named (#300))
@@ -2064,6 +2090,7 @@ fn bedrock_anims_save(off: bool, m: &serde_json::Map<String, Value>) -> bool {
     if m.get("workspace-switch").and_then(|x| x.as_str()).is_some_and(|t| t.split(|c: char| c == ';' || c.is_whitespace() || c == '{' || c == '}').any(|w| w == "fade")) {
         out.push_str("workspace_fade = true\n");
     }
+    out.push_str(&crate::winmove::bedrock_lines(&crate::settings::current()));
     if !m.is_empty() {
         out.push_str("\n[niri]\n");
         for (k, x) in m { if let Some(t) = x.as_str() { out.push_str(&format!("{k} = {}\n", serde_json::to_string(t).unwrap_or_default())); } }
@@ -2071,10 +2098,24 @@ fn bedrock_anims_save(off: bool, m: &serde_json::Map<String, Value>) -> bool {
     let f = bedrock_anim_file();
     // (there but not readable: what was read is nothing, and writing it would throw away every
     // other animation, the workspace effect and the off switch: left alone (#301))
-    if (f.exists() || f.is_symlink()) && std::fs::read_to_string(&f).is_err() { return false; }
+    let was = std::fs::read_to_string(&f);
+    if (f.exists() || f.is_symlink()) && was.is_err() { return false; }
+    // (nothing set and nothing there, or the same as it is)
+    if was.as_deref().ok() == Some(out.as_str()) { return true; }
     if crate::secure::swap_in(&f, &out).is_err() { return false; }
     crate::umbriel::act("reload-config", serde_json::json!({}));
     true
+}
+
+/// Settings → Animations → Windows & panels changed: the file made again with its lines
+pub fn bedrock_moves_save() -> bool { let (off, m) = bedrock_anims_load(); bedrock_anims_save(off, &m) }
+
+/// the window cards as they were set on the old page, taken out of animations.toml (winmove::start)
+pub fn bedrock_cards_take() -> Vec<(String, String)> {
+    let (off, mut m) = bedrock_anims_load();
+    let out: Vec<(String, String)> = BEDROCK_ANIMS.iter().filter_map(|k| Some((k.to_string(), m.remove(*k)?.as_str()?.to_string()))).collect();
+    if !out.is_empty() { bedrock_anims_save(off, &m); }
+    out
 }
 
 /// one of Bedrock's animations set as niri writes it (None: Bedrock's own again)
@@ -2541,7 +2582,13 @@ fn login_is_monolith(v: &Value) -> bool { login_theme(v) && get(v, "login.design
 fn login_is_panels(v: &Value) -> bool { login_theme(v) && get(v, "login.design").as_str() == Some("panels") }
 fn login_is_ticket(v: &Value) -> bool { login_theme(v) && get(v, "login.design").as_str() == Some("ticket") }
 /// the dock's icons are tinted, all of them or all but the open apps (#108)
+fn dock_badged(v: &Value) -> bool { get(v, "dock.badges").as_bool() == Some(true) }
 fn dock_tinted(v: &Value) -> bool { matches!(get(v, "dock.iconStyle").as_str(), Some("tinted" | "tintedopen")) }
+fn login_is_slab(v: &Value) -> bool { login_theme(v) && get(v, "login.design").as_str() == Some("slab") }
+fn login_is_dunes(v: &Value) -> bool { login_theme(v) && get(v, "login.design").as_str() == Some("dunes") }
+fn login_has_sunset(v: &Value) -> bool { login_is_slab(v) || login_is_dunes(v) }
+// (the slab itself stands there: no second one over it)
+fn login_has_logo(v: &Value) -> bool { login_is_dunes(v) && get(v, "login.dunes").as_str() != Some("monolith") }
 fn login_is_plan(v: &Value) -> bool { login_theme(v) && get(v, "login.design").as_str() == Some("plan") }
 fn login_is_orbit(v: &Value) -> bool { login_theme(v) && get(v, "login.design").as_str() == Some("orbit") }
 fn login_is_split(v: &Value) -> bool { login_theme(v) && get(v, "login.design").as_str() == Some("split") }
@@ -2564,6 +2611,13 @@ fn lock_has_song(v: &Value) -> bool { crate::lockdesign::design_has(v, "song") }
 fn lock_has_came(v: &Value) -> bool { crate::lockdesign::design_has(v, "came") }
 fn lock_has_finger(v: &Value) -> bool { crate::lockdesign::design_has(v, "finger") }
 fn lock_has_seconds(v: &Value) -> bool { crate::lockdesign::design_has(v, "seconds") }
+fn lock_has_tiles(v: &Value) -> bool { crate::lockdesign::design_has(v, "tiles") }
+fn lock_has_dust(v: &Value) -> bool { crate::lockdesign::design_has(v, "dust") }
+fn lock_has_sunset(v: &Value) -> bool { crate::lockdesign::design_has(v, "sunset") }
+fn lock_has_grains(v: &Value) -> bool { crate::lockdesign::design_has(v, "grains") }
+fn lock_has_logo(v: &Value) -> bool { crate::lockdesign::design_has(v, "logo") && get(v, "lock.dunes").as_str() != Some("monolith") }
+fn lock_has_wind(v: &Value) -> bool { crate::lockdesign::design_has(v, "wind") }
+fn lock_has_stars(v: &Value) -> bool { crate::lockdesign::design_has(v, "stars") }
 fn term_only(v: &Value) -> bool { crate::prefrail::look(v) == "terminal" && v["theme"]["style"].as_str() != Some("terminal") }
 fn cards_only(v: &Value) -> bool { crate::prefrail::look(v) == "cards" && v["theme"]["style"].as_str() != Some("paper") }
 fn hub_newer(v: &Value) -> bool { crate::cc::hublook::name(v) != "classic" }
@@ -3787,7 +3841,9 @@ impl Prefs {
     pub fn pop_list(&self, i: usize) -> Vec<usize> {
         let Some(opts) = self.rows.get(i).and_then(|r| opts_of(&r.ctl)) else { return Vec::new() };
         let q = self.pop_q.trim().to_lowercase();
-        (0..opts.len()).filter(|&k| q.is_empty() || opts[k].1.to_lowercase().contains(&q)).collect()
+        (0..opts.len()).filter(|&k| q.is_empty() || opts[k].1.to_lowercase().contains(&q)
+            // (a curve by the name others give it: "easeOutQuint")
+            || matches!(opts[k].0, Lit::S(c) if crate::winmove::split(self.rows[i].key).is_some_and(|x| x.1 == "curve") && crate::curves::find(c).is_some_and(|c| c.was.to_lowercase().contains(&q)))).collect()
     }
 
     /// the open list's scroll bar pressed: on the thumb it's held where it was taken, on the track
@@ -3978,7 +4034,9 @@ fn row_changed(v: &Value, r: &Row) -> bool {
     if r.key == "theme.palette" { return !get(v, "theme.palette").is_null(); }
     if r.key == "theme.animations" { return crate::settings::is_still(v) || get(v, r.key).as_bool() == Some(false); }
     // (switched off again: as it was. "" and -1 aren't the false their rows start from, and the mark stayed)
-    if matches!(r.key, "dock.iconTint" | "dock.colour" | "dock.outlineColour" | "dock.radius" | "bar.radius") { let x = get(v, r.key); return x.as_str().is_some_and(|t| !t.is_empty()) || x.as_f64().is_some_and(|n| n >= 0.0); }
+    if matches!(r.key, "dock.iconTint" | "dock.badgeColour" | "dock.colour" | "dock.outlineColour" | "dock.radius" | "bar.radius") { let x = get(v, r.key); return x.as_str().is_some_and(|t| !t.is_empty()) || x.as_f64().is_some_and(|n| n >= 0.0); }
+    // (a list everything was taken out of again: as it was)
+    if matches!(r.key, "dock.badgesOff" | "notifications.muted") { return get(v, r.key).as_array().is_some_and(|l| !l.is_empty()); }
     if r.key == "widgets.imagePath" { return get(v, "widgets.imagePath").as_str().is_some_and(|x| !x.is_empty()); }
     if r.key.starts_with("terminal.") { return crate::term::set(v, r.key); }
     // (rows the old pages built from a list had no dot)
@@ -5164,6 +5222,10 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
                         if there > 0.01 { p.text_k(&mut pm, &t, (cx + 16.0 + 10.0 * (1.0 - there)) * s, mid * s, dpx * s, alpha(text, there), dk); }
                         let rot = st.motion.to(id("ddr", rid), if open { 180.0 } else { 0.0 }, 160.0, OUT_CUBIC);
                         glyph_turn(p, &mut pm, "expand_more", cx + ctl_w - 22.0, mid, 20.0, text, s, false, rot, 1.0);
+                        // (a movement's curve: the curve itself beside its name)
+                        if crate::winmove::split(r.key).is_some_and(|k| k.1 == "curve") && ctl_w > 210.0 {
+                            if let Some(c) = val.as_str().and_then(crate::curves::find) { crate::winmove::graph(&mut pm, c.shape, cx + ctl_w - 82.0, mid - 11.0, 36.0, 22.0, s, 1.8, (sub, text), None); }
+                        }
                         hits.push((cx, mid - 20.0, ctl_w, 40.0, Hit::Open(i)));
                         if open { popup_at = Some((i, cx, mid - 20.0, ctl_w, 40.0)); }
                     }
@@ -5377,7 +5439,9 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
             let find_h = if searchable { 40.0 } else { 0.0 };
             // (ui/Dropdown.qml: a choice that says something under its name is 52 high, else 38)
             let says: &[(&str, &str)] = crate::prefs_order::ctl(st.rows[i].page, st.rows[i].title).map_or(&[], |w| w.4);
-            let said = |o: &(Lit, &'static str)| -> Option<&'static str> { let v = o.0.json(); let key = v.as_str().map(String::from).unwrap_or_else(|| v.to_string()); says.iter().find(|d| d.0 == key).map(|d| d.1) };
+            // (a curve's: what others call it under its name, the curve itself at the side)
+            let curves = crate::winmove::split(st.rows[i].key).is_some_and(|k| k.1 == "curve");
+            let said = |o: &(Lit, &'static str)| -> Option<&'static str> { if curves { return match o.0 { Lit::S(c) => crate::curves::find(c).map(|c| c.was).filter(|w| !w.is_empty()), _ => None }; } let v = o.0.json(); let key = v.as_str().map(String::from).unwrap_or_else(|| v.to_string()); says.iter().find(|d| d.0 == key).map(|d| d.1) };
             // (a font list: each name in its own font, the rows taller, the list wider)
             let fonts = matches!(st.rows[i].ctl, Ctl::DynChoice("fonts" | "fonts-own" | "fonts-term"));
             let oh = |o: &(Lit, &'static str)| if said(o).is_some() { 52.0 } else if fonts { 46.0 } else { 38.0 };
@@ -5391,8 +5455,8 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
             let top_i = st.popup_top.min(list.len().saturating_sub(shown_n));
             let lh = height(top_i, shown_n);
             let up = dy + dh + 4.0 + lh > page_bottom && dy - 4.0 - lh > top;
-            let lw = if fonts { dw.max(420.0).min(pw - 16.0) } else { dw };
-            let (lx, ly, lw) = (if fonts { dx.min(px0 + pw - 8.0 - lw).max(px0 + 8.0) } else { dx }, if up { dy - 4.0 - lh } else { dy + dh + 4.0 }, lw);
+            let lw = if fonts { dw.max(420.0).min(pw - 16.0) } else if curves { dw.max(300.0).min(pw - 16.0) } else { dw };
+            let (lx, ly, lw) = (if fonts || curves { dx.min(px0 + pw - 8.0 - lw).max(px0 + 8.0) } else { dx }, if up { dy - 4.0 - lh } else { dy + dh + 4.0 }, lw);
             let k = st.motion.to(id("pop", 0), 1.0, 320.0, ENTER);
             let ko = st.motion.to(id("popo", 0), 1.0, 320.0, OUT_CUBIC);
             let (tw_, th_) = ((lw * s).ceil() as u32, (lh * s).ceil() as u32);
@@ -5425,7 +5489,7 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
                     if pick { Painter::pill(&mut t, 6.0 * s, oy * s, (lw - 12.0) * s, h1 * s, 10.0 * s, acc_box); }
                     else if hov { Painter::pill(&mut t, 6.0 * s, oy * s, (lw - 12.0) * s, h1 * s, 10.0 * s, high); }
                     let mut tt = o.1.to_string();
-                    let room = (lw - 12.0 - 44.0) * s;
+                    let room = (lw - 12.0 - 44.0 - if curves { 54.0 } else { 0.0 }) * s;
                     let fpx = if fonts { 14.0 } else { 12.0 };
                     // (too long: cut in the language it's shown in. The English was cut, and stayed English (#64))
                     if p.width_k(&tt, fpx * s, if pick { 5 } else { 0 }) > room { tt = p.fit(&tt, fpx * s, if pick { 5 } else { 0 }, room); }
@@ -5439,6 +5503,10 @@ fn paint_once(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progre
                         nt = p.fit(&nt, 10.0 * s, 0, room);
                         p.text_k(&mut t, &nt, 18.0 * s, (oy + 35.0) * s, 10.0 * s, sub, 0);
                     }
+                    if curves { if let Lit::S(c) = o.0 { if let Some(c) = crate::curves::find(c) {
+                        let line = if pick { on_acc_box } else if hov { accent } else { alpha(text, 0.75) };
+                        crate::winmove::graph(&mut t, c.shape, lw - 88.0, oy + 7.0, 44.0, h1 - 14.0, s, 2.0, (line, line), None);
+                    } } }
                     if pick { glyph_f(p, &mut t, "check", lw - 6.0 - 10.0 - 9.0, oy + h1 / 2.0, 18.0, on_acc_box, s, false); }
                     list_hits.push((lx + 6.0, ly + oy, lw - 12.0, h1, Hit::Pick(k2)));
                     oy += h1 + 2.0;
@@ -7403,14 +7471,12 @@ mod bedrock_anim_roundtrip {
         let _ = bedrock_anims_save(false, &m);
         let (_, back) = bedrock_anims_load();
         for k in BEDROCK_ANIMS { assert_eq!(back.get(*k), m.get(*k), "{k}"); }
-        // (and read as Settings reads it on Bedrock: the row says the set)
-        unsafe { std::env::set_var("BEDROCK_SOCKET", "/nonexistent"); }
-        let row = CUSTOM.iter().find(|r| r.key == "anim:preset").unwrap();
-        let niri = niri_read(&niri_specs(&[row]));
-        let got = value(&Value::Null, &niri, row);
-        // (Bedrock's name taken back before anything can fail: the other tests aren't on Bedrock)
-        unsafe { std::env::remove_var("BEDROCK_SOCKET"); }
-        assert_eq!(got, Value::String("snappy".into()), "{niri:?}");
+        // (the windows' three go over to Windows & panels at the start, once; the workspace switch stays)
+        let took = bedrock_cards_take();
+        for k in BEDROCK_ANIMS { assert_eq!(took.iter().find(|x| x.0 == *k).map(|x| x.1.as_str()), m[*k].as_str(), "{k}"); }
+        let (_, left) = bedrock_anims_load();
+        assert_eq!((left.len(), &left["workspace-switch"]), (1, &m["workspace-switch"]));
+        assert!(bedrock_cards_take().is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

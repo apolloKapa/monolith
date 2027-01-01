@@ -44,6 +44,11 @@ def action(name, args):
     m = re.match(r"^move-(column|window)-(left|right|up|down)$", name)
     if m:
         return "move " + m.group(2)
+    m = re.match(r"^move-workspace-to-monitor-(left|right|up|down)$", name)
+    if m:
+        return "move workspace to output " + m.group(1)
+    if name == "focus-workspace-previous":
+        return "workspace back_and_forth"
     m = re.match(r"^focus-monitor-(left|right|up|down)$", name)
     if m:
         return "focus output " + m.group(1)

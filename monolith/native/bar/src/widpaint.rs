@@ -299,7 +299,7 @@ fn preview_face(p: &mut Painter, kind: &str, face: &str, s: f32, ctx: &crate::wi
     let face = wspec::face_id(kind, face);
     let (w, h) = wspec::default_size(kind, face);
     let (pw, ph) = ((w * s).round().max(1.0) as u32, (h * s).round().max(1.0) as u32);
-    let spec = crate::widgets::Spec { id: String::new(), kind: kind.into(), face: face.into(), screen: String::new(), x: 0.0, y: 0.0, w: w as u32, h: h as u32, opts: Value::Null, dh: 0.0 };
+    let spec = crate::widgets::Spec { id: String::new(), kind: kind.into(), face: face.into(), screen: String::new(), x: 0.0, y: 0.0, w: w as u32, h: h as u32, opts: crate::ownlib::opts(face).unwrap_or(Value::Null), dh: 0.0 };
     let mut full = Pixmap::new(pw, ph)?;
     crate::widgets::paint(p, full.data_mut(), pw, ph, s, &spec, ctx);
     match fit {
@@ -818,7 +818,7 @@ fn bar(ui: &mut Ui, e: &mut Edit, l: &Chosen, zones: &mut Vec<Zone>) {
     let mut btns: Vec<(&str, Hit, bool)> = vec![("delete", Hit::Remove(i), true), ("rotate_right", Hit::Turn(i), false)];
     // (a part of the design: back where it was drawn; what holds the password stays)
     if let Some(g) = part { btns = if g.stays { Vec::new() } else { vec![("delete", Hit::Remove(i), true)] }; btns.push(("undo", Hit::Turn(i), false)); }
-    if l.kind == crate::wcustom::KIND { btns.push(("edit", Hit::Build(i), false)); }
+    if l.kind == crate::wcustom::KIND { btns.push(("ios_share", Hit::Export(i), false)); }
     if l.kind == "image" { btns.push(("add_photo_alternate", Hit::Picture(i), false)); }
     // (a second one of it; a part of the lock screen's design is the only one)
     if part.is_none() { btns.push(("content_copy", Hit::Twin(i), false)); btns.push(("deployed_code", Hit::Shape(i), false)); }
@@ -836,7 +836,14 @@ fn bar(ui: &mut Ui, e: &mut Edit, l: &Chosen, zones: &mut Vec<Zone>) {
     let tx = x0 + hp + 48.0;
     let room = bx + 32.0 - 8.0 - tx;
     let t = ui.fit(tname, 14.0, 5, room);
-    if looks.len() > 1 {
+    // (your own: by the name you gave it)
+    let own = e.items[i]["opts"]["name"].as_str().map(str::trim).filter(|n| l.kind == crate::wcustom::KIND && !n.is_empty()).map(crate::i18n::theirs);
+    if l.kind == crate::wcustom::KIND && e.items[i]["opts"]["pieces"].is_array() {
+        let Some(n) = own else { ui.text(&t, tx, mid_y, 14.0, c.text, 5); return };
+        let (n, u) = (ui.fit(&n, 14.0, 5, room), ui.fit(tname, 11.5, 0, room));
+        ui.text(&n, tx, mid_y - 8.0, 14.0, c.text, 5);
+        ui.text(&u, tx, mid_y + 10.0, 11.5, c.sub, 0);
+    } else if looks.len() > 1 {
         let ln = looks.iter().find(|k| k.0 == face).map_or("", |k| k.1);
         ui.text(&t, tx, mid_y - 8.0, 14.0, c.text, 5);
         let sub = ui.fit(&crate::i18n::trf("{} look", &[&crate::i18n::tr(ln)]), 11.5, 0, room);
@@ -994,17 +1001,25 @@ fn tool_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32) -> Tool 
     let has_presets = !e.presets().is_empty();
     if e.building() {
         // (the workbench's own: back and forth, ready-made pieces, done)
-        let parts: Vec<(String, &str, bool, Hit)> = vec![("Undo".into(), "undo", false, Hit::Undo), ("Redo".into(), "redo", false, Hit::Redo), ("$".into(), "", false, Hit::Start), ("Done".into(), "check", true, Hit::BuildDone)];
+        let parts: Vec<(String, &str, bool, Hit)> = vec![("Undo".into(), "undo", false, Hit::Undo), ("Redo".into(), "redo", false, Hit::Redo), ("$".into(), "", false, Hit::Start),
+            ("Import".into(), "file_open", false, Hit::Import), ("Export".into(), "ios_share", false, Hit::Give),
+            (if e.own_saved() { "Saved" } else { "Save widget" }.into(), if e.own_saved() { "check" } else { "save" }, false, Hit::Save), ("Done".into(), "check", true, Hit::BuildDone)];
         let lead = 22.0 + 8.0 + tw(p, "Workbench", 13.0, 5) + 12.0;
-        let total = lead + parts.iter().map(|(l, ..)| 8.0 + if l == "$" { 170.0 } else { 48.0 + tw(p, l, 12.5, 5) }).sum::<f32>() + 16.0;
-        let hint = if e.piece().is_none() { "Click a piece to change it  ·  add one at the left  ·  double-click words to type" } else if lw < 1500.0 { "Drag to move  ·  pull an edge to size it" } else { "Drag to move (Ctrl: freely)  ·  pull an edge to size it (Shift: in its shape)  ·  Ctrl Z undoes  ·  Ctrl D copies  ·  Delete" };
+        // (saved or not: as wide, so nothing moves. Too wide for a narrow screen: the icons alone)
+        let wide = tw(p, "Saved", 12.5, 5).max(tw(p, "Save widget", 12.5, 5));
+        let mut width = |short: bool| lead + parts.iter().map(|(l, _, _, h)| 8.0 + if l == "$" { 170.0 } else if short && *h != Hit::BuildDone { 42.0 } else { 48.0 + if *h == Hit::Save { wide } else { tw(p, l, 12.5, 5) } }).sum::<f32>() + 16.0 + 18.0;
+        let short = width(false) > lw - 32.0;
+        let total = width(short);
+        let hint = if e.piece().is_none() && e.own_saved() { "Saved: it's under Add widget, in Your own" } else if e.piece().is_none() { "Click a piece to change it  ·  add one at the left  ·  double-click words to type" } else if lw < 1500.0 { "Drag to move  ·  pull an edge to size it" } else { "Drag to move (Ctrl: freely)  ·  pull an edge to size it (Shift: in its shape)  ·  Ctrl Z undoes  ·  Ctrl D copies  ·  Delete" };
         let hw = tw(p, hint, 11.5, 0);
-        return Tool { parts, short: false, total, bx: ((lw - total) / 2.0).round(), by: 18.0, lead, hint, hw };
+        return Tool { parts, short, total, bx: ((lw - total) / 2.0).round(), by: 18.0, lead, hint, hw };
     }
     // (name, icon, lit, hit); "": the two-way switch, "#": the grid's size
     let mut parts: Vec<(String, &str, bool, Hit)> = vec![(String::new(), "", false, Hit::Tool)];
     if e.screens.len() > 1 { parts.push((name.to_string(), "monitor", false, Hit::Screen)); }
     parts.push(("Add widget".into(), "add", e.adding, Hit::Add));
+    // (a widget of your own from a file)
+    parts.push(("Import".into(), "file_open", false, Hit::Import));
     if has_presets { parts.push((if e.design.is_some() { "Parts" } else { "Presets" }.into(), "auto_awesome_mosaic", e.presets_open, Hit::Presets)); }
     parts.push(("Grid".into(), if snap { "grid_on" } else { "grid_off" }, snap, Hit::Grid));
     if snap { parts.push(("#".into(), "", false, Hit::GridSize)); }
@@ -1064,6 +1079,15 @@ pub fn style_clear(w: f32, h: f32) {
     assert!(!hits([(w - t.hw) / 2.0 - 13.0, t.by + 54.0, t.hw + 26.0, 28.0]), "{w}x{h}: {b:?} on the line, {} wide", t.hw);
     assert!(b[1] + b[3] <= 97.0 && b[0] + b[2] <= w, "{w}x{h}: {b:?} on the looks' pages");
 }
+/// the workbench's toolbar fits the screen, its icons alone where its words don't
+#[cfg(test)]
+pub fn bench_bar_fits(w: f32, h: f32) {
+    let mut p = Painter::new();
+    let mut e = Edit::new(vec![("A".into(), (w, h))], "A".into(), false);
+    e.build_new();
+    let t = tool_lay(&mut p, 1.0, &mut e, "A", w);
+    assert!(t.bx >= 8.0 && t.total <= w - 16.0, "{w}: {} wide", t.total);
+}
 fn style_field(ui: &mut Ui, e: &Edit, b: [f32; 4], zones: &mut Vec<Zone>) {
     ui.panel(b[0], b[1], b[2], b[3], 12.0);
     let open = matches!(&e.drop, Some(d) if d.what == DropWhat::Style);
@@ -1083,7 +1107,7 @@ fn toolbar(ui: &mut Ui, e: &mut Edit, t: &Tool, lw: f32, zones: &mut Vec<Zone>) 
     let mut x = bx + 8.0 + t.lead;
     for (label, icon, lit, hit) in &t.parts {
         // (a thin line between the groups: adding, the grid, starting over and done)
-        if matches!(hit, Hit::Add | Hit::Grid) || (*hit == Hit::Undo && !e.building()) { ui.rect(x + 0.5, mid_y - 12.0, 1.0, 24.0, 0.0, c.hair); x += 9.0; }
+        if matches!(hit, Hit::Add | Hit::Grid | Hit::Save) || (*hit == Hit::Import && e.building()) || (*hit == Hit::Undo && !e.building()) { ui.rect(x + 0.5, mid_y - 12.0, 1.0, 24.0, 0.0, c.hair); x += 9.0; }
         if label.is_empty() {
             ui.segmented(zones, 1, x, by + 7.0, 240.0, 38.0, &["Desktop".to_string(), "Lock screen".to_string()], Some(e.lock as usize), |j| hov == Some(Hit::Mode(j == 1)), |j| Hit::Mode(j == 1));
             x += 248.0;
@@ -1101,6 +1125,24 @@ fn toolbar(ui: &mut Ui, e: &mut Edit, t: &Tool, lw: f32, zones: &mut Vec<Zone>) 
             if can { ui.button(zones, x, by + 7.0, 38.0, "", icon, false, hov == Some(*hit), *hit); }
             else { ui.icon(icon, x + 21.0, by + 26.0, 18.0, alpha(c.text, 0.35), false); }
             x += 50.0;
+        } else if e.building() && matches!(hit, Hit::Save | Hit::Give) {
+            // (nothing on it yet: nothing to save or give away)
+            let label = if short { "" } else { label.as_str() };
+            let wide = if short { 42.0 } else { 48.0 + if *hit == Hit::Save { ui.w("Saved", 12.5, 5).max(ui.w("Save widget", 12.5, 5)) } else { ui.w(label, 12.5, 5) } };
+            if e.pieces().is_empty() {
+                let ink = alpha(c.text, 0.35);
+                ui.icon(icon, x + 21.0, by + 26.0, 18.0, ink, false);
+                if !label.is_empty() { ui.text(label, x + 36.0, by + 26.0, 12.5, ink, 5); }
+            } else if *hit == Hit::Save && !short {
+                // (saved or not: one width, what's on it in its middle)
+                let k = ui.hov(*hit, hov == Some(*hit));
+                ui.rect(x, by + 7.0, wide, 38.0, 10.0, lerp(c.high, c.control, k));
+                let at = x + (wide - 24.0 - ui.w(label, 12.5, 5)) / 2.0;
+                ui.icon(icon, at + 9.0, by + 26.0, 18.0, c.text, false);
+                ui.text(label, at + 24.0, by + 26.0, 12.5, c.text, 5);
+                zones.push(Zone { r: [x, by + 7.0, wide, 38.0], turn: None, hit: *hit });
+            } else { ui.button(zones, x, by + 7.0, 38.0, label, icon, *lit, hov == Some(*hit), *hit); }
+            x += wide + 8.0;
         } else {
             x += ui.button(zones, x, by + 7.0, 38.0, if short && label != "Done" { "" } else { label }, icon, *lit, hov == Some(*hit), *hit) + 8.0;
         }
@@ -1515,8 +1557,8 @@ fn changed(a: &Pixmap, b: &Pixmap) -> [i32; 4] {
 
 fn part_of(h: &Hit) -> Option<Part> {
     Some(match h {
-        Hit::Bar | Hit::Look(_) | Hit::Picture(_) | Hit::Turn(_) | Hit::Shape(_) | Hit::Tune | Hit::Remove(_) | Hit::Twin(_) | Hit::Build(_) | Hit::Dup | Hit::DelPiece => Part::Bar,
-        Hit::Undo | Hit::Redo | Hit::Start | Hit::BuildDone => Part::Tool,
+        Hit::Bar | Hit::Look(_) | Hit::Picture(_) | Hit::Turn(_) | Hit::Shape(_) | Hit::Tune | Hit::Remove(_) | Hit::Twin(_) | Hit::Export(_) | Hit::Dup | Hit::DelPiece => Part::Bar,
+        Hit::Undo | Hit::Redo | Hit::Start | Hit::BuildDone | Hit::Save | Hit::Import | Hit::Give => Part::Tool,
         Hit::Go(_) => Part::Opts,
         Hit::Panel | Hit::Face(_) | Hit::Group(_) | Hit::Toggle(_) | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) | Hit::AppUp(..) | Hit::AppDel(..) => Part::Opts,
         Hit::DropItem(_) | Hit::DropList | Hit::DropBar => Part::List,
@@ -1762,7 +1804,7 @@ impl Stage {
             let grow = if dock == 'r' { (1.0, 0.0) } else { (0.0, 0.0) };
             let (kb, ko) = if !fresh && !glide_o { (old(self, Part::Bar), old(self, Part::Opts)) } else { match &l {
                 Some(l) => (
-                    if e.building() { keyed(&(l.bar, hb, e.piece().map(|(j, o)| (j, crate::wcustom::label(&o), o["t"].to_string())))) } else { keyed(&(l.i, &l.kind, e.items[l.i]["face"].as_str(), l.bar, hb)) },
+                    if e.building() { keyed(&(l.bar, hb, e.piece().map(|(j, o)| (j, crate::wcustom::label(&o), o["t"].to_string())))) } else { keyed(&(l.i, &l.kind, e.items[l.i]["face"].as_str(), e.items[l.i]["opts"]["name"].as_str(), l.bar, hb)) },
                     {
                         // (all but how far they're scrolled: the same and only scrolled, they're one long picture moved)
                         e.opt_key = keyed(&(l.i, l.panel, ho, l.rows.iter().map(|r| (r.0.key.as_str(), r.1.to_string(), r.2)).collect::<Vec<_>>(), e.field.as_ref().map(|f| (f.k, f.kind as u8, f.buf.as_str(), crate::typed::stamp(&f.buf))), &drop_now, format!("{:?}", e.drag), e.thumbs.len(), e.previews.len(), l.gal.tab, (tones, e.cpick.as_ref().map(|c| (c.row, c.code())), name, s.to_bits())));

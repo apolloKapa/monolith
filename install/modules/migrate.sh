@@ -21,7 +21,7 @@ share_with_other_shell() {
     [ -f "$f" ] || return 0
     jq -e '.theme.terminalColors != null' "$f" &>/dev/null && return 0
     local tmp
-    tmp="$(mktemp)" && jq '.theme = ((.theme // {}) + {terminalColors: false})' "$f" > "$tmp" && [ -s "$tmp" ] && cat "$tmp" > "$f"
+    tmp="$(mktemp)" && jq '.theme = ((.theme // {}) + {terminalColors: false})' "$f" > "$tmp" && [ -s "$tmp" ] && file_write "$f" < "$tmp"
     rm -f "$tmp"
     echo -e "  ${C_CYAN}other shell:${RESET} kitty and cava keep Serpantinum's colours"
 }

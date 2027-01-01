@@ -26,6 +26,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hypr_files as hf  # noqa: E402
+from whole import one_at_a_time  # noqa: E402
 
 
 UNDERSCAN_MAX = 128   # pixels of border per axis amdgpu takes at most
@@ -323,4 +324,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # (a change alone with the file: of two at once, the one that wrote last took the other's out)
+    if sys.argv[1:2] == ["set"]:
+        with one_at_a_time():
+            main()
+    else:
+        main()

@@ -258,7 +258,8 @@ impl App {
         let writing = sk.writing();
         let (pg, at) = (w.b.page(w.size.0 as f32, w.size.1 as f32), w.b.at);
         let (tx, rx) = calloop::channel::channel::<Clip>();
-        std::thread::spawn(move || { let _ = tx.send(read_clip()); });
+        // (pictures looked at there too, which keeps them for the drawing: a big photo held everything up)
+        std::thread::spawn(move || { let c = read_clip(); if let Clip::Pictures(f) = &c { for f in f { qd::pic_size(f); } } let _ = tx.send(c); });
         let _ = self.handle.insert_source(rx, move |e, _, app: &mut App| {
             let calloop::channel::Event::Msg(c) = e else { return };
             let Some(w) = app.board.as_ref().filter(|w| w.closing.is_none() && w.opened == asked.0) else { return };

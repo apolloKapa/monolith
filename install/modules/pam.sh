@@ -1,6 +1,24 @@
 #!/usr/bin/env bash
 # PAM service the lock screen authenticates against.
 
+# the service's file written: beside it first, then in its place. Cut short (the disk full) it had no line
+# that checks a password, and the lock screen took none
+pam_put() {   # TEXT
+    local t=/etc/pam.d/monolith n=/etc/pam.d/.monolith.new
+    if printf '%s\n' "$1" | sudo tee "$n" >/dev/null 2>&1 && [ "$(sudo cat "$n" 2>/dev/null)" = "$1" ] \
+        && sudo chmod 644 "$n" && sudo mv -f "$n" "$t"; then return 0; fi
+    sudo rm -f "$n" 2>/dev/null
+    echo "  The lock screen's own password file (/etc/pam.d/monolith) couldn't be written: it's as it was." >&2
+}
+# does this one still work: a line that checks who you are, and all it includes is there
+pam_works() {   # FILE
+    local i
+    grep -qE '^[[:space:]]*(-?auth[[:space:]]|@include)' "$1" 2>/dev/null || return 1
+    for i in $(awk '$1 == "@include" { print $2 } $1 ~ /^-?(auth|account)$/ && $2 ~ /^(include|substack)$/ { print $3 }' "$1"); do
+        [ -f "/etc/pam.d/$i" ] || [ -f "/usr/lib/pam.d/$i" ] || return 1
+    done
+}
+
 setup_pam_service() {
     local pam_dir="/etc/pam.d"
     local target="$pam_dir/monolith"
@@ -14,8 +32,9 @@ setup_pam_service() {
     if [ "$(uname -s)" = FreeBSD ]; then
         local fb="auth        required     pam_unix.so   no_warn try_first_pass"$'\n'"account     required     pam_unix.so"
         [ "$(cat "$target" 2>/dev/null)" = "$fb" ] && return 0
-        printf '%s\n' "$fb" | sudo tee "$target" >/dev/null 2>&1 || true
-        sudo chmod 644 "$target" 2>/dev/null || true
+        # (changed by you: kept)
+        pam_works "$target" && return 0
+        pam_put "$fb"
         return 0
     fi
 
@@ -35,18 +54,15 @@ setup_pam_service() {
     done
     [ -n "$base" ] || return 0
 
-    local content=""
-    if ! grep -qs "pam_fprintd" "$pam_dir/$base"; then
-        content+="-auth       sufficient   pam_fprintd.so"$'\n'
-    fi
-    content+="auth        include      $base"$'\n'
-    content+="account     include      ${account:-$base}"$'\n'
-
-    if [ -f "$target" ] && [ "$(cat "$target" 2>/dev/null)" = "${content%$'\n'}" ]; then
+    local plain finger="-auth       sufficient   pam_fprintd.so" now
+    plain="auth        include      $base"$'\n'"account     include      ${account:-$base}"
+    now="$(cat "$target" 2>/dev/null)"
+    # (one you changed yourself (a security key, no fingerprint) stays as you have it, as long as it works:
+    # every update wrote over it. Only Monolith's own, asking for the finger twice, is made again)
+    if pam_works "$target" && ! { [ "$now" = "$finger"$'\n'"$plain" ] && grep -qs "pam_fprintd" "$pam_dir/$base"; }; then
         return 0
     fi
-
-    printf '%s' "$content" | sudo tee "$target" >/dev/null 2>&1 || true
-    sudo chmod 644 "$target" 2>/dev/null || true
+    grep -qs "pam_fprintd" "$pam_dir/$base" || plain="$finger"$'\n'"$plain"
+    pam_put "$plain"
 }
 

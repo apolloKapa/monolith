@@ -26,7 +26,8 @@ pub fn backend() -> Backend {
         if cfg!(target_os = "freebsd") && on_path("mixer") {
             return if running("pipewire") && on_path("wpctl") { Backend::Wp } else if running("pulseaudio") && on_path("pactl") { Backend::Pa } else { Backend::Oss };
         }
-        if on_path("wpctl") { Backend::Wp } else if on_path("pactl") { Backend::Pa } else if on_path("sndioctl") { Backend::Sndio } else { Backend::None }
+        // (PulseAudio runs, and WirePlumber is only there for screen sharing: wpctl has no sound to change)
+        if on_path("wpctl") && !(on_path("pactl") && running("pulseaudio")) { Backend::Wp } else if on_path("pactl") { Backend::Pa } else if on_path("sndioctl") { Backend::Sndio } else { Backend::None }
     })
 }
 

@@ -584,7 +584,7 @@ pub fn copy_words(t: String) {
     std::thread::spawn(move || {
         let ok = Command::new("sh").args(["-c", "printf '%s' \"$1\" | wl-copy", "_", &t]).status().is_ok_and(|s| s.success());
         let (title, icon) = if ok { ("Text copied", "document-scanner") } else { ("Couldn't copy the text", "dialog-error") };
-        crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", icon, title, &crate::secure::cap(t, 160)]).spawn());
+        crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", icon, "--", title, &crate::secure::cap(t, 160)]).spawn());
     });
 }
 
@@ -760,7 +760,7 @@ fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<(String, bo
         let date = Command::new("date").arg("+%Y%m%d_%H%M%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
         let (out, over) = to.unwrap_or_else(|| (free_name(format!("{dir}/Screenshot_{date}.{format}")), false));
         let dir = std::path::Path::new(&out).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or(dir);
-        let notify = |title: &str, body: &str, icon: &str| { crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", icon, title, body]).spawn()); };
+        let notify = |title: &str, body: &str, icon: &str| { crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", icon, "--", title, body]).spawn()); };
         // (whether the clipboard took it: copies are said only when they happened (#73))
         let copy = |f: &str| Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\"", "_", f]).status().is_ok_and(|s| s.success());
         let text_copy = |t: &str| Command::new("sh").args(["-c", "printf '%s' \"$1\" | wl-copy", "_", t]).status().is_ok_and(|s| s.success());
@@ -768,10 +768,17 @@ fn finish_with(shot: Pixmap, action: Hit, screen: String, to: Option<(String, bo
             Hit::Save => {
                 let _ = std::fs::create_dir_all(&dir);
                 let mine = if over { Some(out.clone()) } else { own_file(&out) };
-                let ok = mine.as_ref().is_some_and(|o| put_picture(&t, o, quality));
+                let mut ok = mine.as_ref().is_some_and(|o| put_picture(&t, o, quality));
                 // (the name taken for it, given back)
                 if let (false, false, Some(o)) = (ok, over, &mine) { let _ = std::fs::remove_file(o); }
-                let out = mine.unwrap_or(out);
+                let mut out = mine.unwrap_or(out);
+                // (JPEG and WebP are made by ImageMagick: without it the picture was lost. As a PNG then)
+                if !ok && !over && !out.ends_with(".png") {
+                    if let Some(o) = own_file(&std::path::Path::new(&out).with_extension("png").to_string_lossy()) {
+                        ok = put_picture(&t, &o, quality);
+                        if ok { out = o; } else { let _ = std::fs::remove_file(&o); }
+                    }
+                }
                 if ok {
                     let copied = copy_on_save && copy(&t);
                     let home = std::env::var("HOME").unwrap_or_default();

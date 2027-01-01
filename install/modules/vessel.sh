@@ -39,8 +39,8 @@ vessel_packages() { echo "libarchive"; }
 vessel_put() {
     local src="$1" dir="${VESSEL_BIN%/*}" tmp
     mkdir -p "$dir"
-    # (a Vessel of your own there, with a menu entry you made: kept beside it, as the entry is)
-    if [ -e "$(vessel_entry)" ] && ! vessel_present; then yours_keep "$VESSEL_BIN" || return 1; fi
+    # (a program of your own called vessel there: kept beside it, as a menu entry you made is)
+    if ! vessel_present; then yours_keep "$VESSEL_BIN" || return 1; fi
     tmp="$(mktemp "$dir/.vessel.XXXXXX")" || return 1
     cp "$src" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$VESSEL_BIN" || { rm -f "$tmp"; return 1; }
 }

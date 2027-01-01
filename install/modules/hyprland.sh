@@ -261,7 +261,7 @@ hypr_safe_switch() {
     fi
     out="$(_hypr_outside)"
     if [ -d "$HYPR_DIR" ]; then
-        snap="$(mktemp -d "$HYPR_DIR.a-moment-ago-XXXXXX")" && ks_copy "$HYPR_DIR" "$snap/hypr" && { [ -z "$out" ] || ks_copy "$out" "$snap/main-config"; } || {
+        snap="$(mktemp -d "$HYPR_DIR.a-moment-ago-XXXXXX")" && ks_copy "$HYPR_DIR" "$snap/hypr" && ks_links_copy "$HYPR_DIR" "$snap/linked" && { [ -z "$out" ] || ks_copy "$out" "$snap/main-config"; } || {
             [ -n "$snap" ] && rm -rf "$snap"
             ks_warn "{} couldn't be backed up, so nothing was changed." "$(ks_short "$HYPR_DIR")"; return 1
         }
@@ -277,8 +277,10 @@ hypr_safe_switch() {
         fi
     fi
     if [ "$rc" -ne 0 ]; then
+        # (a link: the file it stands for is put back, the link stays)
+        if [ -n "$out" ] && [ -L "$out" ]; then out="$(readlink -f "$out")"; fi
         if [ -z "$snap" ]; then rm -rf "$HYPR_DIR"
-        elif ! ks_put_back "$snap/hypr" "$HYPR_DIR" || { [ -n "$out" ] && ! { cp -p "$snap/main-config" "$out.monolith-new" && mv "$out.monolith-new" "$out"; }; }; then
+        elif ! ks_put_back "$snap/hypr" "$HYPR_DIR" || ! ks_links_back "$snap/linked" || { [ -n "$out" ] && ! { cp -p "$snap/main-config" "$out.monolith-new" && mv "$out.monolith-new" "$out"; }; }; then
             ks_warn "{} couldn't be put back as it was. A copy of it is in {}." "$(ks_short "$HYPR_DIR")" "$(ks_short "$snap")"
             return 1
         fi
@@ -297,7 +299,8 @@ hypr_undo() {
     # comes out of the files themselves)
     if [ ! -d "$HYPR_BACKUP" ] || ks_linked "$HYPR_DIR"; then
         # no backup (made by hand?): just remove Monolith's part and turn the lines it turned off back on
-        hypr_files_here || [ -d "$HYPR_DIR/monolith" ] || { echo "Monolith isn't set up as the Hyprland shell."; return 0; }
+        # (its folder gone but lines still turned off, after a switch that went wrong: those too)
+        hypr_files_here || [ -d "$HYPR_DIR/monolith" ] || ks_files "$HYPR_DIR" -name "*.*" | xargs -0 grep -qsF -- "$HYPR_MARK" || { echo "Monolith isn't set up as the Hyprland shell."; return 0; }
         # (your own keys are in Monolith's folder: a copy of them first, the folder goes)
         local keep=()
         for c in "$HYPR_DIR/monolith/my-keys.lua" "$HYPR_DIR/monolith/my-keys.conf"; do

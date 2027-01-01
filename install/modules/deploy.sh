@@ -133,6 +133,8 @@ deploy_shell() {
         mv "$SHELL_HOME/replaced" "$new/replaced" || { stage_drop; return 1; }
     fi
     if rm -rf "$old" && { [ ! -e "$SHELL_HOME" ] || mv "$SHELL_HOME" "$old"; } && mv "$new" "$SHELL_HOME"; then
+        # (Hyprland's title bars, built here: with the folder that goes they went too, at every update)
+        if [ -d "$old/plugins" ] && [ ! -e "$SHELL_HOME/plugins" ]; then mv "$old/plugins" "$SHELL_HOME/plugins" || true; fi
         rm -rf "$old" "$BEFORE_DIR.under-way"
     else
         [ -e "$SHELL_HOME" ] || [ ! -e "$old" ] || mv "$old" "$SHELL_HOME"

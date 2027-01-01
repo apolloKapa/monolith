@@ -175,6 +175,12 @@ pub trait SessionLockHandler {
     /// Handle compositor lock removal.
     fn unlock(&mut self);
 
+    /// (Bedrock) whether this lock is the one the session is locked with (or is being): the surfaces
+    /// of one that was refused never reach `new_surface`
+    fn holds_lock(&mut self, _lock: &ExtSessionLockV1) -> bool {
+        true
+    }
+
     /// Add a new lock surface for an output.
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput);
 

@@ -55,7 +55,19 @@ pub(crate) fn write(f: &std::path::Path, b: &[u8]) -> std::io::Result<()> {
 }
 
 /// the pinned ones, the last pinned first
-pub fn pins() -> Vec<Pin> { std::fs::read(dir().join("pins.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).map(|v| read(&v)).unwrap_or_default() }
+pub fn pins() -> Vec<Pin> { kept().unwrap_or_default() }
+/// …for changing them: None when they can't be read now (none of them is written over then). One that's
+/// broken is put aside: the next pin took its place, and all of them with it
+fn kept() -> Option<Vec<Pin>> {
+    let f = dir().join("pins.json");
+    let b = match std::fs::read(&f) { Ok(b) => b, Err(e) => return (e.kind() == std::io::ErrorKind::NotFound).then(Vec::new) };
+    match serde_json::from_slice(&b) {
+        Ok(v) => Some(read(&v)),
+        Err(e) => { eprintln!("clipboard: the pinned ones can't be read ({e}): put aside"); std::fs::rename(&f, f.with_extension("json.broken")).ok().map(|_| Vec::new()) }
+    }
+}
+/// one change at a time: the control center's go on a thread of their own
+static CHANGE: Mutex<()> = Mutex::new(());
 fn read(v: &Value) -> Vec<Pin> {
     v.as_array().into_iter().flatten().filter_map(|p| Some(Pin { id: p["id"].as_u64()?, line: p["line"].as_str()?.to_string(), picture: p["picture"].as_bool() == Some(true) })).collect()
 }
@@ -106,7 +118,8 @@ fn rest_with<'a>(lines: impl Iterator<Item = &'a str>, pins: &[Pin], holds: impl
 /// the history's entry pinned: what it holds kept. Whether it could be
 pub fn pin(line: &str) -> bool {
     let Some((hid, shown)) = line.split_once('\t') else { return false };
-    let mut l = pins();
+    let _one = CHANGE.lock();
+    let Some(mut l) = kept() else { return false };
     if l.iter().any(|p| same(p, line)) { return true; }
     let Some(b) = decode(hid) else { return false };
     // (never one used before: its small picture is kept by its number, and the next one pinned
@@ -119,11 +132,13 @@ pub fn pin(line: &str) -> bool {
 }
 /// not pinned any more. `back`: what it holds goes to the history again if that forgot it since
 pub fn unpin(id: u64, back: bool) {
-    let mut l = pins();
+    let _one = CHANGE.lock();
+    let Some(mut l) = kept() else { return };
     let Some(i) = l.iter().position(|p| p.id == id) else { return };
     let p = l.remove(i);
     if back && !history().iter().any(|x| same(&p, x)) {
-        if let Ok(b) = std::fs::read(file(id)) { feed(Command::new("cliphist").arg("store"), &b); }
+        // (the history didn't take it: it stays pinned, this is the only one there is)
+        if let Ok(b) = std::fs::read(file(id)) { if !feed(Command::new("cliphist").arg("store"), &b) { return; } }
     }
     if keep(&l) { let _ = std::fs::remove_file(file(id)); }
 }

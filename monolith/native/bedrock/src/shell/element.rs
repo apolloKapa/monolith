@@ -627,10 +627,30 @@ where
         let top_px = (scale.y * top as f64).round() as i32;
         clip.loc.y -= top_px;
         clip.size.h += top_px;
+        // (on its way to another size, or uncovered bit by bit: only so much of it shown, and its
+        // frame round that. What's in it stays where it is, at its own size)
+        let cut = self.fx().and_then(|f| f.cut).filter(|_| !geo.is_empty());
+        if let Some(c) = cut {
+            let px = |v: f64, k: f64| (v * k).round() as i32;
+            let (x0, y0, x1, y1) = (px(c.loc.x, scale.x), px(c.loc.y, scale.y), px(c.loc.x + c.size.w, scale.x), px(c.loc.y + c.size.h, scale.y));
+            clip = Rectangle::new((clip.loc.x + x0, clip.loc.y + y0).into(), ((x1 - x0).max(0), (y1 - y0).max(0)).into());
+        }
+        // (the shown part's top, from the window's own, and how tall it is; how wide its bar is)
+        let (cut_y, cut_h) = cut.map_or((0.0, (geo.size.h + top) as f32), |c| (c.loc.y as f32, c.size.h as f32));
+        let bar_w = cut.map_or(geo.size.w, |c| c.size.w.round() as i32).max(0);
         let rad = (radius * scale.x) as f32;
+        let rad = if cut.is_some() { rad.min(clip.size.w as f32 / 2.0).min(clip.size.h as f32 / 2.0) } else { rad };
         if rad > 0.0 {
             renderer.round_prepare();
         }
+        // (its new picture coming up over the one before (render.rs): less of it, and as much less as
+        // what is over it lets through, so a see-through window stays as see-through)
+        let mix = self.fx().map_or(1.0, |f| f.mix);
+        let own = if mix >= 1.0 { alpha } else {
+            let solid = self.0.wl_surface().is_some_and(|s| smithay::backend::renderer::utils::with_renderer_surface_state(&s, |s| s.opaque_regions().is_some_and(|r| !r.is_empty())).unwrap_or(false));
+            let a = if solid { 1.0 } else { 0.85 };
+            alpha * (mix / (1.0 - a * (1.0 - mix)).max(0.001)).clamp(0.0, 1.0)
+        };
         // (the window's popups apart: its menus, lists and tooltips go past its edges, and cut by
         // the window's rounded box they were clipped there with a seam down the edge. Drawn in
         // front, as smithay draws them)
@@ -650,11 +670,11 @@ where
                         Kind::Unspecified,
                     ));
                 }
-                let own = smithay::backend::renderer::element::surface::render_elements_from_surface_tree(renderer, surface, location, scale, alpha, Kind::Unspecified);
+                let own = smithay::backend::renderer::element::surface::render_elements_from_surface_tree(renderer, surface, location, scale, own, Kind::Unspecified);
                 (popups, own)
             }
             #[allow(unreachable_patterns)]
-            _ => (Vec::new(), AsRenderElements::render_elements(&self.0, renderer, location, scale, alpha)),
+            _ => (Vec::new(), AsRenderElements::render_elements(&self.0, renderer, location, scale, own)),
         };
         let wrap = |e: WaylandSurfaceRenderElement<R>, clip: Rectangle<i32, Physical>, rad: f32| {
             let (tex, solid) = match e.texture() {
@@ -663,7 +683,7 @@ where
             };
             C::from(WindowRenderElement::Window(Rounded { inner: e, clip, radius: rad, tex, solid, scale }))
         };
-        let mut v: Vec<C> = popups.into_iter().map(|e| wrap(e, clip, 0.0)).collect();
+        let mut v: Vec<C> = popups.into_iter().map(|e| wrap(e, crate::round::uncut(), 0.0)).collect();
         v.extend(surfaces.into_iter().map(|e| wrap(e, clip, rad)));
         // (a window that's glass, Strata in Liquid glass: drawn further down)
         let glass = match &self.0.underlying_surface() {
@@ -688,15 +708,15 @@ where
                 self.sample_top(renderer);
             }
             let mut st = self.decoration_state();
-            st.header_bar.redraw(geo.size.w.max(0) as u32, scale.x, radius);
+            st.header_bar.redraw(bar_w as u32, scale.x, radius);
             if let Some(buf) = st.header_bar.buffer.clone() {
-                if let Ok(e) = smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement::from_buffer(renderer, bar_at.to_f64(), &buf, Some(alpha), None, Some(Size::from((geo.size.w, top))), Kind::Unspecified) {
+                if let Ok(e) = smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement::from_buffer(renderer, bar_at.to_f64(), &buf, Some(alpha), None, Some(Size::from((bar_w, top))), Kind::Unspecified) {
                     v.push(C::from(WindowRenderElement::Title(e)));
                 }
             }
             // (seen through: the wallpaper under it, blurred, behind it)
             if blur > 0.0 {
-                let bar = Rectangle::new(bar_at, Size::<i32, Logical>::from((geo.size.w, top)).to_physical_precise_round(scale));
+                let bar = Rectangle::new(bar_at, Size::<i32, Logical>::from((bar_w, top)).to_physical_precise_round(scale)).intersection(clip).unwrap_or_default();
                 let corner = if st.header_bar.maxed { 0.0 } else { rad };
                 // (what's really behind it, the windows and the widgets under it: behind.rs. The
                 // wallpaper's own picture where that can't be had)
@@ -704,7 +724,7 @@ where
                     st.lens.push(Default::default());
                 }
                 let whole = Rectangle::<f64, Physical>::new(clip.loc.to_f64(), clip.size.to_f64());
-                let real = crate::behind::window_lens(renderer, &mut st.lens[0], whole, None, Some((0.0, top as f32)), corner / scale.x as f32, blur, scale.x, alpha);
+                let real = crate::behind::window_lens(renderer, &mut st.lens[0], whole, None, Some((-cut_y, top as f32 - cut_y)), corner / scale.x as f32, blur, scale.x, alpha);
                 if let Some(l) = real {
                     v.push(C::from(WindowRenderElement::Lens(l)));
                 } else if let Some(g) = glass_under::<R>(renderer, bar, (corner, 0.0), blur * scale.x as f32, alpha, &mut st.header_bar.glass) {
@@ -721,7 +741,7 @@ where
                 let st = &mut *st;
                 st.lens.resize_with(asked.panes.len() + 1, Default::default);
                 let whole = Rectangle::<f64, Physical>::new(clip.loc.to_f64(), clip.size.to_f64());
-                let rows = (0.0, top as f32 + geo.size.h as f32 + 1.0);
+                let rows = (0.0, cut_h + 1.0);
                 for (pane, mine) in asked.panes.iter().zip(st.lens.iter_mut().skip(1)) {
                     if let Some(l) = crate::behind::window_glass(renderer, mine, whole, rows, rad / scale.x as f32, location.to_f64(), pane, &asked.look, scale.x, alpha) {
                         v.push(C::from(WindowRenderElement::Lens(l)));
@@ -745,14 +765,26 @@ where
             let st = &mut *st;
             for (i, (part, mine)) in parts.iter().zip(st.behind.iter_mut()).enumerate() {
                 let at = part.to_physical_precise_round(scale);
-                let at = Rectangle::<i32, Physical>::new(at.loc + location, at.size);
+                let mut at = Rectangle::<i32, Physical>::new(at.loc + location, at.size);
+                if cut.is_some() {
+                    // (all of it: as far as its frame is now; a part of it: what's shown of that)
+                    if *part == geo {
+                        let under = (location.y - clip.loc.y).max(0);
+                        at = Rectangle::new((clip.loc.x, clip.loc.y + under).into(), (clip.size.w, (clip.size.h - under).max(0)).into());
+                    } else {
+                        at = at.intersection(clip).unwrap_or_default();
+                    }
+                    if at.is_empty() {
+                        continue;
+                    }
+                }
                 // (all of the window: its corners too, the top ones only without a title bar over them)
                 let corners = if *part == geo { (if top > 0 { 0.0 } else { rad }, rad) } else { (0.0, 0.0) };
                 // (what's really behind it: all of the window one rounded pane, shown under its
                 // title bar; a part of it square)
                 let whole = Rectangle::<f64, Physical>::new(clip.loc.to_f64(), clip.size.to_f64());
                 let real = if *part == geo {
-                    crate::behind::window_lens(renderer, &mut st.lens[i + 1], whole, None, Some((top as f32, top as f32 + geo.size.h as f32 + 1.0)), rad / scale.x as f32, far / scale.x as f32, scale.x, alpha)
+                    crate::behind::window_lens(renderer, &mut st.lens[i + 1], whole, None, Some((top as f32 - cut_y, cut_h + 1.0)), rad / scale.x as f32, far / scale.x as f32, scale.x, alpha)
                 } else {
                     crate::behind::window_lens(renderer, &mut st.lens[i + 1], whole, Some(Rectangle::new(at.loc.to_f64(), at.size.to_f64())), None, 0.0, far / scale.x as f32, scale.x, alpha)
                 };
@@ -766,8 +798,10 @@ where
         }
         {
             let geo = Rectangle::<i32, Logical>::new((geo.loc.x, geo.loc.y).into(), (geo.size.w, geo.size.h + top).into());
+            let geo = cut.map_or(geo, |c| Rectangle::new(geo.loc + c.loc.to_i32_round(), c.size.to_i32_round()));
             let location = location - Point::from((0, top_px));
-            let (b, color) = self.decoration_state().border;
+            let b = self.decoration_state().border.0;
+            let color = self.border_colour();
             if b > 0 && !geo.is_empty() && rad > 0.0 {
                 // (rounded: one ring round the window's box, its corners following the window's)
                 let bw = (b as f64 * scale.x).round() as i32;

@@ -766,6 +766,24 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             }
     }
 
+    /// an app's scrolling taken over (Super held in the middle of it, a shortcut on the wheel): told
+    /// it ended, once. It never heard that the fingers were lifted, and some waited for it to scroll on
+    fn end_finger_scroll(&mut self, time: u32) {
+        let on = std::mem::take(&mut self.extras.finger_scrolls);
+        if on == [false; 2] {
+            return;
+        }
+        let mut frame = AxisFrame::new(time).source(AxisSource::Finger);
+        for (a, on) in [(Axis::Horizontal, on[0]), (Axis::Vertical, on[1])] {
+            if on {
+                frame = frame.stop(a);
+            }
+        }
+        let pointer = self.pointer.clone();
+        pointer.axis(self, frame);
+        pointer.frame(self);
+    }
+
     fn on_pointer_axis<B: InputBackend>(&mut self, evt: B::PointerAxisEvent) {
         self.extras.idle.notify_activity(&self.seat);
         self.pointer_used();
@@ -787,7 +805,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let mut own = !held;
         if !held && (mods.logo || mods.ctrl || mods.alt) && !self.is_locked() {
             match self.wm_wheel_key(&mods, horizontal_amount, vertical_amount) {
-                Some(true) => return,
+                Some(true) => return self.end_finger_scroll(evt.time_msec()),
                 // (taken away: the app's own scrolling)
                 Some(false) => own = false,
                 None => {}
@@ -809,6 +827,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     let lifted = evt.amount(Axis::Horizontal) == Some(0.0) && evt.amount(Axis::Vertical).is_none_or(|v| v == 0.0)
                         || evt.amount(Axis::Vertical) == Some(0.0) && evt.amount(Axis::Horizontal).is_none_or(|v| v == 0.0);
                     if self.wm_finger_pan(horizontal_amount, vertical_amount, lifted) {
+                        self.end_finger_scroll(evt.time_msec());
                         return;
                     }
                 } else if self.wm_scroll_zoom(vertical_amount) {
@@ -821,10 +840,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             let side = if horizontal_amount != 0.0 { horizontal_amount } else { vertical_amount };
             let (dx, dy) = if mods.shift { (side * 4.0, 0.0) } else { (horizontal_amount * 4.0, vertical_amount * 4.0) };
             if self.wm_scroll_pan(dx, dy) {
+                self.end_finger_scroll(evt.time_msec());
                 return;
             }
             let (wx, wy) = if mods.shift { (side, 0.0) } else { (horizontal_amount, vertical_amount) };
             if self.wm_wheel(wx, wy) {
+                self.end_finger_scroll(evt.time_msec());
                 return;
             }
         }
@@ -846,11 +867,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
             }
             if evt.source() == AxisSource::Finger {
+                let on = &mut self.extras.finger_scrolls;
+                on[0] |= horizontal_amount != 0.0;
+                on[1] |= vertical_amount != 0.0;
                 if evt.amount(Axis::Horizontal) == Some(0.0) {
                     frame = frame.stop(Axis::Horizontal);
+                    on[0] = false;
                 }
                 if evt.amount(Axis::Vertical) == Some(0.0) {
                     frame = frame.stop(Axis::Vertical);
+                    on[1] = false;
                 }
             }
             let pointer = self.pointer.clone();
@@ -889,6 +915,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
     }
 
+    /// an app's open menu closed by a tap or the pen outside it
+    fn close_menu_outside(&mut self, under: Option<&(PointerFocusTarget, Point<f64, Logical>)>, serial: smithay::utils::Serial, time: u32) {
+        let menu = self.pointer.with_grab(|_, g| g.downcast_ref::<smithay::desktop::PopupPointerGrab<Self>>().map(|g| g.popup_grab.clone())).flatten();
+        if let Some(mut menu) = menu {
+            let its = under.and_then(|(f, _)| f.wl_surface().map(|s| menu.is_of(&s))).unwrap_or(false);
+            if menu.has_ended() || !its {
+                let _ = menu.ungrab(smithay::desktop::PopupUngrabStrategy::All);
+                self.pointer.clone().unset_grab(self, serial, time);
+            }
+        }
+    }
+
     fn on_touch_down<B: InputBackend>(&mut self, evt: B::TouchDownEvent) {
         let Some(handle) = self.seat.get_touch() else {
             return;
@@ -907,14 +945,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let under = self.surface_under(touch_location);
         // (a tap outside an open menu closes it, as a click does; and one closed by a tap in it lets go of
         // the pointer, which held the keys where they were till the mouse moved)
-        let menu = self.pointer.with_grab(|_, g| g.downcast_ref::<smithay::desktop::PopupPointerGrab<Self>>().map(|g| g.popup_grab.clone())).flatten();
-        if let Some(mut menu) = menu {
-            let its = under.as_ref().and_then(|(f, _)| f.wl_surface().map(|s| menu.is_of(&s))).unwrap_or(false);
-            if menu.has_ended() || !its {
-                let _ = menu.ungrab(smithay::desktop::PopupUngrabStrategy::All);
-                self.pointer.clone().unset_grab(self, serial, evt.time_msec());
-            }
-        }
+        self.close_menu_outside(under.as_ref(), serial, evt.time_msec());
         self.pressed_at(touch_location);
         self.update_keyboard_focus(touch_location, serial);
         handle.down(
@@ -1418,6 +1449,11 @@ impl AnvilState<UdevData> {
         self.pointer_used();
         self.extras.pointer_moved = true;
         self.mouse_image_back();
+        self.pointer_by(evt.delta(), evt.delta_unaccel(), evt.time(), evt.time_msec());
+    }
+
+    /// the pointer moved by this much, as far as an app that holds it lets it
+    fn pointer_by(&mut self, delta: Point<f64, Logical>, delta_unaccel: Point<f64, Logical>, utime: u64, msec: u32) {
         let mut pointer_location = self.pointer.current_location();
         let serial = SCOUNTER.next_serial();
 
@@ -1457,9 +1493,9 @@ impl AnvilState<UdevData> {
             self,
             under.clone(),
             &RelativeMotionEvent {
-                delta: evt.delta(),
-                delta_unaccel: evt.delta_unaccel(),
-                utime: evt.time(),
+                delta,
+                delta_unaccel,
+                utime,
             },
         );
 
@@ -1469,9 +1505,9 @@ impl AnvilState<UdevData> {
             return;
         }
 
-        pointer_location += evt.delta();
+        pointer_location += delta;
         if !pointer_confined {
-            pointer_location = self.kept_with_game(self.pointer.current_location(), pointer_location, evt.time_msec());
+            pointer_location = self.kept_with_game(self.pointer.current_location(), pointer_location, msec);
         }
 
         // clamp to screen limits
@@ -1516,7 +1552,7 @@ impl AnvilState<UdevData> {
             &MotionEvent {
                 location: pointer_location,
                 serial,
-                time: evt.time_msec(),
+                time: msec,
             },
         );
         pointer.frame(self);
@@ -1555,8 +1591,6 @@ impl AnvilState<UdevData> {
         self.pointer_used();
         self.extras.pointer_moved = true;
         self.mouse_image_back();
-        let serial = SCOUNTER.next_serial();
-
         // (an absolute device spans every screen: the box round them all, wherever they are)
         let all = self.space.outputs().filter_map(|o| self.space.output_geometry(o)).reduce(|a, b| a.merge(b)).unwrap_or_default();
         let mut pointer_location: Point<f64, Logical> = (all.loc.x as f64 + evt.x_transformed(all.size.w), all.loc.y as f64 + evt.y_transformed(all.size.h)).into();
@@ -1564,24 +1598,19 @@ impl AnvilState<UdevData> {
         // clamp to screen limits
         pointer_location = self.clamp_coords(pointer_location);
 
-        let pointer = self.pointer.clone();
-        let under = self.surface_under(pointer_location);
+        // (handed on as movement too, as a mouse's is: a game that holds the pointer, in a virtual
+        // machine say, had a camera that didn't turn and a pointer that wandered off. Held, it stays
+        // where it is: then it's how far the device itself went)
+        let from = self.extras.absolute.replace(pointer_location).filter(|_| self.pointer_locked()).unwrap_or(self.pointer.current_location());
+        let d = pointer_location - from;
+        self.pointer_by(d, d, evt.time(), evt.time_msec());
+    }
 
-        pointer.motion(
-            self,
-            under,
-            &MotionEvent {
-                location: pointer_location,
-                serial,
-                time: evt.time_msec(),
-            },
-        );
-        pointer.frame(self);
-        #[cfg(feature = "xwayland")]
-        self.x11_drag_moved();
-        #[cfg(feature = "xwayland")]
-        self.x11_out_moved();
-        self.wm_hover();
+    /// the app under the pointer holds it where it is (a game's camera)
+    fn pointer_locked(&self) -> bool {
+        let at = self.pointer.current_location();
+        let Some((surface, loc)) = self.surface_under(at).and_then(|(t, l)| Some((t.wl_surface()?.into_owned(), l))) else { return false };
+        with_pointer_constraint(&surface, &self.pointer, |c| c.is_some_and(|c| c.is_active() && matches!(&*c, PointerConstraint::Locked(_)) && c.region().is_none_or(|r| r.contains((at - loc).to_i32_floor()))))
     }
 
     fn on_tablet_tool_axis<B: InputBackend>(&mut self, evt: B::TabletToolAxisEvent) {
@@ -1591,7 +1620,8 @@ impl AnvilState<UdevData> {
         if let Some(pointer_location) = self.touch_location_transformed(&evt) {
             self.extras.pen_at.insert(evt.tool(), pointer_location);
             let pointer = self.pointer.clone();
-            let under = self.surface_under(pointer_location);
+            // (a stroke goes on over the app's edge: it ended there, and coming back it didn't go on)
+            let under = self.extras.pen_down.clone().filter(|(f, _)| smithay::utils::IsAlive::alive(f)).or_else(|| self.surface_under(pointer_location));
             let tablet = tablet_seat.get_tablet(&TabletDescriptor::from(&evt.device()));
             let tool = tablet_seat.get_tool(&evt.tool());
 
@@ -1694,14 +1724,30 @@ impl AnvilState<UdevData> {
             match evt.tip_state() {
                 TabletToolTipState::Down => {
                     let serial = SCOUNTER.next_serial();
-                    tool.tip_down(serial, evt.time_msec());
-
                     // change the keyboard focus: where the pen is, not the mouse moved off since (#427)
                     let at = self.extras.pen_at.get(&evt.tool()).copied().unwrap_or_else(|| self.pointer.current_location());
+                    let under = self.surface_under(at);
+                    // (nothing there listens to pens: a title bar, the shell's bar and menus, an app that
+                    // knows only mice. The left button then; nothing happened there at all)
+                    if !under.as_ref().is_some_and(|(f, _)| f.wl_surface().is_some_and(|s| tool.speaks_to(&s))) {
+                        self.extras.pen_clicks = true;
+                        self.button_from("pen".into(), 0x110, wl_pointer::ButtonState::Pressed, evt.time_msec());
+                        return;
+                    }
+                    // (outside an app's open menu: it closes, as for a click or a tap)
+                    self.close_menu_outside(under.as_ref(), serial, evt.time_msec());
+                    self.extras.pen_down = under;
+                    tool.tip_down(serial, evt.time_msec());
+
                     self.pressed_at(at);
                     self.update_keyboard_focus(at, serial);
                 }
                 TabletToolTipState::Up => {
+                    self.extras.pen_down = None;
+                    if std::mem::take(&mut self.extras.pen_clicks) {
+                        self.button_from("pen".into(), 0x110, wl_pointer::ButtonState::Released, evt.time_msec());
+                        return;
+                    }
                     tool.tip_up(evt.time_msec());
                 }
             }
@@ -1712,6 +1758,13 @@ impl AnvilState<UdevData> {
         let tool = self.seat.tablet_seat().get_tool(&evt.tool());
 
         if let Some(tool) = tool {
+            // (its buttons where nothing listens to pens: the right and the middle one)
+            let at = self.extras.pen_at.get(&evt.tool()).copied().unwrap_or_else(|| self.pointer.current_location());
+            let as_mouse = match evt.button() { 0x14b => Some(0x111), 0x14c => Some(0x112), _ => None };
+            if let Some(b) = as_mouse.filter(|b| self.extras.buttons_held.contains(&("pen".into(), *b)) || !self.surface_under(at).is_some_and(|(f, _)| f.wl_surface().is_some_and(|s| tool.speaks_to(&s)))) {
+                self.button_from("pen".into(), b, wl_pointer::ButtonState::from(evt.button_state()), evt.time_msec());
+                return;
+            }
             tool.button(
                 evt.button(),
                 evt.button_state(),

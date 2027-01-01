@@ -181,6 +181,23 @@ pub(super) fn good(c: &Value, fields: &Value) -> bool {
     any && used.iter().all(|u| *u) && pics.iter().all(|p| p.as_str().filter(|p| p.len() <= PICTURE_BYTES.div_ceil(3) * 4).and_then(|p| b64().decode(p).ok()).and_then(|b| picture(&b)).is_some())
 }
 
+/// a picture for a file of your own to give away (ownlib.rs): made anew, so where it was taken and
+/// whatever else stood in it stays behind
+pub fn packed_picture(path: &str) -> Option<String> { small(path).map(|b| b64().encode(b)) }
+/// one from such a file, as the PNG it's kept as (a PNG too: made without ffmpeg or cwebp here)
+pub fn unpacked_picture(p: &str) -> Option<Vec<u8>> {
+    let b = b64().decode(p).ok()?;
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let side = |at: usize| b.get(at..at + 4).and_then(|x| x.try_into().ok()).map(u32::from_be_bytes).filter(|n| (LEAST..=SIDE).contains(n));
+        side(16)?; side(20)?;
+        return tiny_skia::Pixmap::decode_png(&b).ok()?.encode_png().ok();
+    }
+    picture(&b)
+}
+
+/// a picture that came with a theme, as the PNG it's kept as
+pub(super) fn made(p: &str) -> Option<Vec<u8>> { b64().decode(p).ok().and_then(|b| picture(&b)) }
+
 /// a theme's widgets with what came for them in (its pictures kept beside the shared wallpapers,
 /// each under a name made of what's in it)
 pub(super) fn filled(key: &str, rows: &[Value], c: &Value) -> Result<Vec<Value>, String> {
@@ -192,7 +209,7 @@ pub(super) fn filled(key: &str, rows: &[Value], c: &Value) -> Result<Vec<Value>,
             let p = c["pictures"][n as usize].as_str().unwrap_or("");
             let f = dir().join("wallpapers").join(format!("{:x}.png", md5::compute(p.as_bytes())));
             if !f.is_file() {
-                let png = b64().decode(p).ok().and_then(|b| picture(&b)).ok_or("Invalid community picture")?;
+                let png = made(p).ok_or("Invalid community picture")?;
                 if !crate::secure::write_private(&f, &png) { return Err("Cannot save a widget's picture".into()); }
             }
             row["opts"]["imagePath"] = json!(f);
@@ -270,6 +287,17 @@ mod tests {
         share_in(file.to_str().unwrap()).unwrap();
         // (the very same again: the one that's there; without them: another one)
         assert_eq!(store_theme(&v, None).unwrap(), "Community - Words");
+        // (its pictures and wallpaper made ahead, away from the loop: then there's nothing left to make)
+        let mut walled = v.clone();
+        walled["name"] = json!("Walled");
+        walled["wallpaperWebp"] = json!("UklGRiQAAABXRUJQVlA4TBcAAAAvf8AfAAdQlCIXpf9hABLC//9KRP9T/wA=");
+        let name = store_theme(&walled, None).unwrap();
+        let todo = unmade(&name).expect("a wallpaper and two pictures");
+        assert_eq!(todo.len(), 3);
+        make(todo);
+        assert!(unmade(&name).is_none() && unmade("Community - Words").is_none() && unmade("Mine").is_none());
+        apply(&name).unwrap();
+        assert_eq!(crate::wall::decode(&crate::wall::path_for("DP-1").unwrap()).unwrap().width(), 128);
         apply("Community - Words").unwrap();
         let look = |lock: bool| crate::widgets::from_items(&settings_now().unwrap()[if lock { "lock" } else { "widgets" }]["items"], lock);
         let (desk, lock) = (look(false), look(true));

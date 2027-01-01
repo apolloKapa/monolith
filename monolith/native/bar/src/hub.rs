@@ -78,13 +78,64 @@ fn read() -> Data {
         // (niri's: from its event stream, in the app)
         String::new()
     };
-    d.wifi = crate::bus::wifi_on().or_else(|| run("nmcli", &["-t", "radio", "wifi"]).map(|s| s == "enabled"));
-    let adapter = std::fs::read_dir("/sys/class/bluetooth").map(|mut d| d.next().is_some()).unwrap_or(false);
-    d.bluetooth = if !adapter { None } else { run("bluetoothctl", &["show"]) }.filter(|s| s.contains("Powered:")).map(|s| s.contains("Powered: yes"));
+    d.wifi = wifi_on();
+    d.bluetooth = bluetooth_on();
     // (last: the ones above can take a second each, and this one's picked right here)
     d.profiles = profiles_here();
     d.profile = profile_read();
     d
+}
+
+/// whether Bluetooth is on (None: this PC has none)
+fn bluetooth_on() -> Option<bool> {
+    let adapter = std::fs::read_dir("/sys/class/bluetooth").map(|mut d| d.next().is_some()).unwrap_or(false);
+    if !adapter { None } else { run("bluetoothctl", &["show"]) }.filter(|s| s.contains("Powered:")).map(|s| s.contains("Powered: yes"))
+}
+fn wifi_on() -> Option<bool> { crate::bus::wifi_on().or_else(|| run("nmcli", &["-t", "radio", "wifi"]).map(|s| s == "enabled")) }
+
+/// a radio or the power mode switched by a key: what it is now, for the control center, and in words
+pub struct Flip { pub wifi: Option<bool>, pub bluetooth: Option<bool>, pub profile: Option<String>, pub said: String, pub icon: &'static str }
+type Told = Box<dyn Fn(Flip) + Send>;
+/// where a flip is told (the main loop)
+pub static FLIPPED: std::sync::OnceLock<std::sync::Mutex<Told>> = std::sync::OnceLock::new();
+
+/// Wi-Fi, Bluetooth, airplane mode or the next power mode, switched from what it is now: asked here,
+/// the control center reads it only while it's open. One at a time, so two presses are there and back
+pub fn flip(what: &str) {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let what = what.to_string();
+    std::thread::spawn(move || {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let f = flipped(&what, wifi_on, bluetooth_on, |on, bt| {
+            let word = |b: bool| (if b { "on" } else { "off" }).to_string();
+            let mut c = if bt { Command::new("bluetoothctl") } else { Command::new("nmcli") };
+            if bt { c.args(["power", &word(on)]); } else { c.args(["radio", "wifi", &word(on)]); }
+            let _ = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        }, || (profiles_here(), profile_get()));
+        if let Some(tell) = FLIPPED.get() { tell.lock().unwrap_or_else(|e| e.into_inner())(f); }
+    });
+}
+fn flipped(what: &str, wifi: impl Fn() -> Option<bool>, bt: impl Fn() -> Option<bool>, set: impl Fn(bool, bool), power: impl Fn() -> (Vec<String>, String)) -> Flip {
+    use crate::i18n::tr;
+    let said = |name: &str, on: Option<bool>| format!("{} · {}", tr(name), tr(match on { Some(true) => "On", Some(false) => "Off", None => "Not on this computer" }));
+    let none = Flip { wifi: None, bluetooth: None, profile: None, said: String::new(), icon: "wifi" };
+    match what {
+        "wifi" => { let on = wifi().map(|o| !o); if let Some(on) = on { set(on, false); } Flip { wifi: on, said: said("Wi-Fi", on), icon: if on == Some(true) { "wifi" } else { "wifi_off" }, ..none } }
+        "bluetooth" => { let on = bt().map(|o| !o); if let Some(on) = on { set(on, true); } Flip { bluetooth: on, said: said("Bluetooth", on), icon: if on == Some(true) { "bluetooth" } else { "bluetooth_disabled" }, ..none } }
+        "airplane" => {
+            // (everything off, or back on: as the control center's tile)
+            let (w, b) = (wifi(), bt());
+            let air = (w.is_some() || b.is_some()).then(|| w == Some(true) || b == Some(true));
+            if let Some(air) = air { if w.is_some() { set(!air, false); } if b.is_some() { set(!air, true); } }
+            Flip { wifi: w.and(air).map(|a| !a), bluetooth: b.and(air).map(|a| !a), said: said("Airplane mode", air), icon: if air == Some(true) { "airplanemode_active" } else { "airplanemode_inactive" }, ..none }
+        }
+        _ => {
+            let (here, now) = power();
+            if now.is_empty() { return Flip { said: said("Power mode", None), icon: "balance", ..none }; }
+            let to = profile_next(&here, &now);
+            Flip { profile: Some(to.into()), said: tr(match to { "performance" => "Performance", "power-saver" => "Power saver", _ => "Balanced" }).into(), icon: match to { "performance" => "bolt", "power-saver" => "energy_savings_leaf", _ => "balance" }, ..none }
+        }
+    }
 }
 
 /// the hub's data, read now and every second while `open` stays true
@@ -359,5 +410,21 @@ mod tests {
     fn profile_matches_cli() {
         let Some(cli) = super::run("powerprofilesctl", &["get"]) else { return };
         assert_eq!(super::profile_get(), cli);
+    }
+}
+
+#[cfg(test)]
+mod flip_tests {
+    use super::*;
+    #[test]
+    fn a_key_flips_what_there_is() {
+        let done = std::sync::Mutex::new(Vec::new());
+        let go = |what: &str, w: Option<bool>, b: Option<bool>| { let f = flipped(what, || w, || b, |on, bt| done.lock().unwrap().push((on, bt)), || (vec!["balanced".into(), "power-saver".into()], "balanced".into())); (f.wifi, f.bluetooth, f.profile, std::mem::take(&mut *done.lock().unwrap())) };
+        assert_eq!(go("wifi", Some(true), None), (Some(false), None, None, vec![(false, false)]));
+        assert_eq!(go("bluetooth", Some(true), None), (None, None, None, vec![]));
+        // (one on: all off; nothing on: what there is, on)
+        assert_eq!(go("airplane", Some(false), Some(true)), (Some(false), Some(false), None, vec![(false, false), (false, true)]));
+        assert_eq!(go("airplane", Some(false), None), (Some(true), None, None, vec![(true, false)]));
+        assert_eq!(go("power-mode", None, None), (None, None, Some("power-saver".into()), vec![]));
     }
 }
