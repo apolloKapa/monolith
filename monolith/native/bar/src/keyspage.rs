@@ -291,6 +291,9 @@ pub fn rows() -> Vec<&'static Row> {
 pub fn nice(key: &str) -> String {
     let k = key.trim();
     let l = k.to_ascii_lowercase();
+    // (a mouse's 6th button and on: by its number)
+    let nth = l.strip_prefix("mouse:").and_then(|n| n.parse::<u32>().ok()?.checked_sub(271)).or_else(|| l.strip_prefix("mouse")?.parse().ok());
+    if let Some(n @ 6..=16) = nth { return crate::i18n::trf("Mouse button {}", &[&n.to_string()]); }
     let t = match l.as_str() {
         "super" | "mod" | "mod4" | "logo" => "Super", "ctrl" | "control" => "Ctrl", "alt" | "mod1" => "Alt", "shift" => "Shift", "mod5" | "iso_level3_shift" => "AltGr", "none" => "",
         "return" => "Enter", "backspace" => "Backspace", "escape" => "Esc", "delete" => "Delete", "space" => "Space", "tab" => "Tab", "iso_left_tab" => "Tab", "print" => "Print",

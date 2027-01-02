@@ -622,7 +622,10 @@ impl Edit {
             Some(at) => at.iter().map(|(n, x, y)| (format!("lock.passwordAt.{}", n.replace('.', "_")), json!({ "x": x, "y": y }))).collect(),
         };
         // (none: on every screen. Left out, Reset showed it on all of them and it was back on the one after)
-        if !screen.is_empty() || crate::settings::get("lock.passwordScreen").as_str().is_some_and(|s| !s.is_empty()) { out.push(("lock.passwordScreen".into(), json!(screen))); }
+        // (a test has no settings of its own: it read the real ones, and failed on a PC whose lock
+        // screen has its box on one screen)
+        let one_kept = !cfg!(test) && crate::settings::get("lock.passwordScreen").as_str().is_some_and(|s| !s.is_empty());
+        if !screen.is_empty() || one_kept { out.push(("lock.passwordScreen".into(), json!(screen))); }
         out
     }
     pub fn touch(&mut self, i: usize) { if let Some(c) = self.cache.get_mut(i) { *c = None; } self.changed = true; }

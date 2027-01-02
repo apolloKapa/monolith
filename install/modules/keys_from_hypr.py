@@ -22,7 +22,8 @@ KEYS = {k.lower(): k for k in (
     "Comma Period Slash Backslash Semicolon Apostrophe Grave Minus Equal BracketLeft BracketRight "
     "KP_Enter KP_Add KP_Subtract Less Greater Plus").split()}
 KEYS.update({"enter": "Return", "esc": "Escape", "prior": "Page_Up", "next": "Page_Down", "mouse_down": "WheelScrollDown",
-             "mouse_up": "WheelScrollUp", "mouse:274": "MouseMiddle", "mouse:275": "MouseBack", "mouse:276": "MouseForward"})
+             "mouse_up": "WheelScrollUp", "mouse:274": "MouseMiddle", "mouse:275": "MouseBack", "mouse:276": "MouseForward",
+             **{"mouse:%d" % (271 + n): "Mouse%d" % n for n in range(6, 17)}})
 
 
 def key_of(words):

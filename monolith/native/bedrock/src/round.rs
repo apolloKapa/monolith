@@ -426,12 +426,106 @@ void main() {
 }
 "#;
 
+/// HDR's last step (hdr.rs): the screen's picture, in the desktop's own terms (gamma 2.2, white = 1,
+/// BT.709's colours, more than 1 = brighter than white), turned into what an HDR screen is sent:
+/// the PQ curve over BT.2020's colours, white at `sdr_nits`, nothing past `max_nits`
+const HDR_OUT: &str = r#"
+#version 100
+
+//_DEFINES_
+
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+
+precision highp float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+
+uniform float alpha;
+varying vec2 v_coords;
+
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+
+uniform float sdr_nits;
+uniform float max_nits;
+
+void main() {
+    vec3 c = texture2D(tex, v_coords).rgb;
+    vec3 l = sign(c) * pow(abs(c), vec3(2.2)) * sdr_nits;
+    l = mat3(0.627404, 0.069097, 0.016391, 0.329283, 0.919540, 0.088013, 0.043313, 0.011362, 0.895595) * l;
+    l = clamp(l, 0.0, max_nits) / 10000.0;
+    vec3 p = pow(l, vec3(0.1593017578125));
+    vec3 e = pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));
+    gl_FragColor = vec4(e, 1.0) * alpha;
+}
+"#;
+
+/// what the rounded corners' shader gets more to bring an app's HDR picture into the desktop's
+/// terms as it's drawn (hdr.rs's Grade): its curve undone, its colours turned, its light counted
+/// in desktop whites, and gamma 2.2 put on again (above 1 where it's brighter than white)
+const GRADE_UNIFORMS: &str = r#"
+uniform float hdr_tf;     // 0: gamma 2.2, 1: the PQ curve, 2: none (light itself)
+uniform mat3 hdr_mat;     // its colours -> BT.709's
+uniform float hdr_scale;  // light -> desktop whites
+
+"#;
+const GRADE_MAIN: &str = r#"
+    if (color.a > 0.0) {
+        vec3 c = color.rgb / color.a;
+        vec3 l;
+        if (hdr_tf > 1.5) {
+            l = c;
+        } else if (hdr_tf > 0.5) {
+            vec3 e = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 78.84375));
+            l = pow(max(e - 0.8359375, 0.0) / (18.8515625 - 18.6875 * e), vec3(1.0 / 0.1593017578125));
+        } else {
+            l = sign(c) * pow(abs(c), vec3(2.2));
+        }
+        l = hdr_mat * l * hdr_scale;
+        color.rgb = sign(l) * pow(abs(l), vec3(1.0 / 2.2)) * color.a;
+    }
+
+"#;
+const GRADE_AT: (&str, &str) = ("void main() {", "    // (this pixel, on the screen, from the drawn spot's corner)");
+
+/// the rounded corners' shader with the grading in it
+fn graded_source() -> String {
+    debug_assert!(SHADER.matches(GRADE_AT.0).count() == 1 && SHADER.matches(GRADE_AT.1).count() == 1);
+    SHADER.replacen(GRADE_AT.0, &format!("{GRADE_UNIFORMS}{}", GRADE_AT.0), 1).replacen(GRADE_AT.1, &format!("{GRADE_MAIN}{}", GRADE_AT.1), 1)
+}
+
+/// HDR's two: the last step, and the rounded corners' with the grading
+struct HdrProgram(Option<GlesTexProgram>, Option<GlesTexProgram>);
+
 /// the compiled shaders, kept with their GL context
 struct RoundProgram(Option<GlesTexProgram>, Option<GlesPixelProgram>, Option<GlesPixelProgram>, Option<GlesTexProgram>, Option<GlesTexProgram>, Option<GlesTexProgram>);
 
 fn prepare_gles(r: &mut GlesRenderer) {
     if r.egl_context().user_data().get::<RoundProgram>().is_some() {
         return;
+    }
+    {
+        let names = [UniformName::new("sdr_nits", UniformType::_1f), UniformName::new("max_nits", UniformType::_1f)];
+        let out = r.compile_custom_texture_shader(HDR_OUT, &names).map_err(|e| tracing::warn!("hdr: the last step's shader didn't compile: {e}")).ok();
+        let names = [
+            UniformName::new("tex_size", UniformType::_2f),
+            UniformName::new("src", UniformType::_4f),
+            UniformName::new("dst_size", UniformType::_2f),
+            UniformName::new("clip", UniformType::_4f),
+            UniformName::new("radius", UniformType::_1f),
+            UniformName::new("margin", UniformType::_1f),
+            UniformName::new("hdr_tf", UniformType::_1f),
+            UniformName::new("hdr_mat", UniformType::Matrix3x3),
+            UniformName::new("hdr_scale", UniformType::_1f),
+        ];
+        let graded = r.compile_custom_texture_shader(graded_source(), &names).map_err(|e| tracing::warn!("hdr: the grading shader didn't compile: {e}")).ok();
+        r.egl_context().user_data().insert_if_missing(|| HdrProgram(out, graded));
     }
     let names = [
         UniformName::new("tex_size", UniformType::_2f),
@@ -586,6 +680,27 @@ fn sample_read_gles(r: &mut GlesRenderer, job: &dyn std::any::Any) -> Option<(Ve
     r.map_texture(m).ok().map(|b| (b.to_vec(), *alpha))
 }
 
+/// a screen's picture through HDR's last step. The shader not there: as it is, its colours wrong
+/// on the screen but there to be seen (and said, once)
+fn hdr_gles(f: &mut GlesFrame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], u: &[Uniform<'_>]) -> Result<(), GlesError> {
+    match f.egl_context().user_data().get::<HdrProgram>().and_then(|p| p.0.clone()) {
+        Some(p) => f.render_texture_from_to(tex, src, dst, damage, &[], smithay::utils::Transform::Normal, 1.0, Some(&p), u),
+        None => {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| tracing::warn!("hdr: no shader for the last step: the screen's colours will be wrong, switch HDR off"));
+            f.render_texture_from_to(tex, src, dst, damage, &[], smithay::utils::Transform::Normal, 1.0, None, &[])
+        }
+    }
+}
+
+fn graded_gles(f: &mut GlesFrame<'_, '_>, u: Vec<Uniform<'static>>) -> bool {
+    let Some(p) = f.egl_context().user_data().get::<HdrProgram>().and_then(|p| p.1.clone()) else {
+        return false;
+    };
+    f.override_default_tex_program(p, u);
+    true
+}
+
 fn on_gles(f: &mut GlesFrame<'_, '_>, u: Vec<Uniform<'static>>) -> bool {
     let Some(p) = f.egl_context().user_data().get::<RoundProgram>().and_then(|p| p.0.clone()) else {
         return false;
@@ -607,6 +722,11 @@ pub trait RoundRenderer: Renderer {
     fn round_fill(frame: &mut Self::Frame<'_, '_>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: &[Uniform<'_>]) -> Result<bool, Self::Error>;
     /// the next textures drawn blurred (the title bar's glass; round_off after)
     fn glass_on(frame: &mut Self::Frame<'_, '_>, u: Vec<Uniform<'static>>) -> bool;
+    /// the next textures drawn rounded and brought into the desktop's terms (hdr.rs's Grade;
+    /// round_off after); false: not available
+    fn round_on_graded(frame: &mut Self::Frame<'_, '_>, u: Vec<Uniform<'static>>) -> bool;
+    /// a screen's picture through HDR's last step (hdr.rs)
+    fn hdr_texture(frame: &mut Self::Frame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], u: &[Uniform<'_>]) -> Result<(), Self::Error>;
     /// a texture of Bedrock's own drawn as it is (zoom.rs)
     fn plain_texture(frame: &mut Self::Frame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), Self::Error>;
     /// a part of one of Bedrock's own pictures through the glass's shader (behind.rs)
@@ -644,6 +764,12 @@ impl RoundRenderer for GlesRenderer {
     }
     fn glass_on(frame: &mut GlesFrame<'_, '_>, u: Vec<Uniform<'static>>) -> bool {
         glass_gles(frame, u)
+    }
+    fn round_on_graded(frame: &mut GlesFrame<'_, '_>, u: Vec<Uniform<'static>>) -> bool {
+        graded_gles(frame, u)
+    }
+    fn hdr_texture(frame: &mut GlesFrame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], u: &[Uniform<'_>]) -> Result<(), GlesError> {
+        hdr_gles(frame, tex, src, dst, damage, u)
     }
     fn plain_texture(frame: &mut GlesFrame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), GlesError> {
         frame.render_texture_from_to(tex, src, dst, damage, &[], smithay::utils::Transform::Normal, 1.0, None, &[])
@@ -688,6 +814,12 @@ impl<'render, 'target> RoundRenderer for MultiRenderer<'render, 'target, Gbm, Gb
     }
     fn glass_on(frame: &mut MultiFrame<'render, 'target, '_, '_, Gbm, Gbm>, u: Vec<Uniform<'static>>) -> bool {
         glass_gles(frame.as_mut(), u)
+    }
+    fn round_on_graded(frame: &mut MultiFrame<'render, 'target, '_, '_, Gbm, Gbm>, u: Vec<Uniform<'static>>) -> bool {
+        graded_gles(frame.as_mut(), u)
+    }
+    fn hdr_texture(frame: &mut MultiFrame<'render, 'target, '_, '_, Gbm, Gbm>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], u: &[Uniform<'_>]) -> Result<(), MultiError<Gbm, Gbm>> {
+        hdr_gles(frame.as_mut(), tex, src, dst, damage, u).map_err(MultiError::Render)
     }
     fn plain_texture(frame: &mut MultiFrame<'render, 'target, '_, '_, Gbm, Gbm>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), MultiError<Gbm, Gbm>> {
         frame.as_mut().render_texture_from_to(tex, src, dst, damage, &[], smithay::utils::Transform::Normal, 1.0, None, &[]).map_err(MultiError::Render)
@@ -961,7 +1093,26 @@ where
                 return Ok(());
             }
         }
+        // (an app's HDR picture: brought into the desktop's terms as it's drawn, hdr.rs)
+        let grade = crate::hdr::grade_of(self.inner.id());
         if self.radius <= 0.0 || dst.is_empty() || src.size.w <= 0.0 || src.size.h <= 0.0 || tex.is_none() {
+            if let Some(g) = grade.filter(|_| !dst.is_empty()) {
+                // (no corners to cut: a box far round it all)
+                let mut u = vec![
+                    Uniform::new("tex_size", (1.0f32, 1.0f32)),
+                    Uniform::new("src", (0.0f32, 0.0f32, 1.0f32, 1.0f32)),
+                    Uniform::new("dst_size", (1.0f32, 1.0f32)),
+                    Uniform::new("clip", (-8.0f32, -8.0f32, 16.0f32, 16.0f32)),
+                    Uniform::new("radius", 0.0f32),
+                    Uniform::new("margin", 0.0f32),
+                ];
+                u.extend(g.uniforms());
+                if R::round_on_graded(frame, u) {
+                    let r = self.inner.draw(frame, src, dst, damage, opaque_regions);
+                    R::round_off(frame);
+                    return r;
+                }
+            }
             return self.inner.draw(frame, src, dst, damage, opaque_regions);
         }
         let tex = tex.unwrap();
@@ -981,7 +1132,15 @@ where
             // (2 of the window's pixels, on this screen)
             Uniform::new("margin", (2.0 * self.scale.x as f32 * k).max(1.0)),
         ];
-        if !R::round_on(frame, u) {
+        let on = match grade {
+            Some(g) => {
+                let mut both = u.clone();
+                both.extend(g.uniforms());
+                R::round_on_graded(frame, both) || R::round_on(frame, u)
+            }
+            None => R::round_on(frame, u),
+        };
+        if !on {
             return self.inner.draw(frame, src, dst, damage, opaque_regions);
         }
         let r = self.inner.draw(frame, src, dst, damage, opaque_regions);
@@ -992,6 +1151,10 @@ where
     fn underlying_storage(&self, renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         // (put straight on a display plane, the shader would be skipped: square corners)
         if self.radius > 0.0 && self.touches_corner() {
+            return None;
+        }
+        // (nor an HDR picture: put there as it is, its curve would be shown as the desktop's)
+        if crate::hdr::grade_of(self.inner.id()).is_some() {
             return None;
         }
         self.inner.underlying_storage(renderer)

@@ -1,0 +1,37 @@
+# Bedrock's settings. Everything here is optional: a line that starts with "#: " is off, and shows
+# what you can write. Take the "#: " away to use it, save, then run:  bedrock msg reload-config
+#
+# Every setting, shortcut and action: https://monolith-shell.apollonkapa.workers.dev/bedrock
+# Your shortcuts right now:           bedrock keys
+
+[general]
+# How windows are arranged: "scrolling", "tiling" (as in Hyprland) or "canvas" (an endless one)
+#: mode = "scrolling"
+# What Super+Return opens. Without this line: the first terminal that's installed
+#: terminal = "foot"
+# What starts with Bedrock. A bar, notifications and a wallpaper, for example
+#: autostart = ["waybar", "mako", "swaybg -i ~/wallpaper.jpg -m fill"]
+
+[look]
+#: gap_in = 6
+#: gap_out = 10
+#: border = 2
+#: border_active = "#89b4fa"
+#: border_inactive = "#45475a"
+# Round corners, in pixels
+#: corner_radius = 12
+
+[input]
+# Keyboard languages, and what switches between them
+#: layout = "us,de"
+#: options = "grp:alt_shift_toggle"
+#: focus_follows_mouse = false
+
+[keybinds]
+#: "Super+D" = "spawn fuzzel"
+#: "Super+Shift+B" = "spawn firefox"
+#: "XF86AudioRaiseVolume" = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+"
+#: "XF86AudioLowerVolume" = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
+#: "XF86AudioMute" = "spawn wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+# "none" takes a shortcut away
+#: "Super+Shift+E" = "none"

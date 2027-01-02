@@ -344,7 +344,24 @@ fn profile_put(profile: &str) -> Result<(), String> {
     Err(why)
 }
 
+/// what's blurred behind a box as the style draws it: round corners, or Cyberpunk's: square, the
+/// bottom right one cut straight across (#144: round under it, the blur was missing in the corners)
 pub fn blur_rects(w: i32, h: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
+    let Some(cut) = crate::draw::cut_now(r as f32, w as f32, h as f32) else { return round_rects(w, h, r) };
+    cut_rects(w, h, cut)
+}
+
+/// a square box with its bottom right corner cut off, `cut` along each side
+fn cut_rects(w: i32, h: i32, cut: f32) -> Vec<(i32, i32, i32, i32)> {
+    let c = (cut.ceil() as i32).min(h).max(0);
+    let mut out = vec![(0, 0, w, h - c)];
+    // (a row at a time, under the cut's edge by a pixel, as the round ones are)
+    out.extend((0..c).filter_map(|y| { let wide = w - (cut - (c - y) as f32 + 0.5).ceil().max(0.0) as i32 - 1; (wide > 0).then_some((0, h - c + y, wide, 1)) }));
+    out
+}
+
+/// a box with round corners as rectangles, whatever the style (a dial, a ring)
+pub fn round_rects(w: i32, h: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
     // (continuous corners run just inside a circle of radius r towards the sides: the blur's own
     // round corner 2 px rounder stays under them, as the shell's SmoothRect.blurRadius)
     let r = if r >= 4 && crate::draw::look().smooth > 0.01 { r + 2 } else { r };
@@ -373,6 +390,24 @@ pub fn blur_rects(w: i32, h: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
 
 #[cfg(test)]
 mod tests {
+    /// Cyberpunk's menus are square with the bottom right corner cut: so is the blur behind them,
+    /// each row of it under the menu's own edge, never past it, and never more than 2 px short (#144)
+    #[test]
+    fn the_blur_has_the_cut_corner() {
+        for (w, h, cut) in [(900, 600, 18.0f32), (300, 48, 11.52), (120, 40, 9.0), (60, 30, 4.2)] {
+            let rects = super::cut_rects(w, h, cut);
+            for y in 0..h {
+                let row: Vec<_> = rects.iter().filter(|q| y >= q.1 && y < q.1 + q.3).collect();
+                let edge = (w as f32).min(w as f32 + h as f32 - cut - (y as f32 + 0.5));
+                assert_eq!((row.len(), row[0].0), (1, 0), "{w}x{h} row {y}");
+                let end = row[0].2 as f32;
+                assert!(end <= edge + 0.01 && end >= edge - 3.0, "{w}x{h} row {y}: {end} against {edge}");
+            }
+        }
+        assert_eq!(super::round_rects(40, 40, 20).iter().filter(|q| q.1 == 0).count(), 1);
+        assert!(super::round_rects(40, 40, 20).iter().any(|q| q.1 == 0 && q.0 > 8), "a dial stays round");
+    }
+
     /// a reading from before a click never puts the old profile back
     #[test]
     fn a_picked_profile_outlives_older_readings() {

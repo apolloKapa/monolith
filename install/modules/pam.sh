@@ -57,12 +57,13 @@ setup_pam_service() {
     local plain finger="-auth       sufficient   pam_fprintd.so" now
     plain="auth        include      $base"$'\n'"account     include      ${account:-$base}"
     now="$(cat "$target" 2>/dev/null)"
-    # (one you changed yourself (a security key, no fingerprint) stays as you have it, as long as it works:
-    # every update wrote over it. Only Monolith's own, asking for the finger twice, is made again)
-    if pam_works "$target" && ! { [ "$now" = "$finger"$'\n'"$plain" ] && grep -qs "pam_fprintd" "$pam_dir/$base"; }; then
+    # (the password alone. Monolith's own used to ask the fingerprint reader first (pam_fprintd): with a
+    # finger enrolled, a typed password then waited half a minute for a finger, or for ever (#145). The lock
+    # screen listens to the reader itself now (Settings → Lock screen → Unlock with your fingerprint). One you
+    # changed yourself (a security key, your own fingerprint line) stays as you have it, as long as it works)
+    if pam_works "$target" && [ "$now" != "$finger"$'\n'"$plain" ]; then
         return 0
     fi
-    grep -qs "pam_fprintd" "$pam_dir/$base" || plain="$finger"$'\n'"$plain"
     pam_put "$plain"
 }
 

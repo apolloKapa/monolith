@@ -1464,5 +1464,16 @@
  "←  →  the others": "",
  "←  →  the {} selected": "",
  "✓ It matches: this is the file they made ({})": "",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": ""
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "",
+ "The right-click menu": "Меню правої кнопки",
+ "Compress and extract in their own colour": "Стиснення й розпакування власним кольором",
+ "“{}” and “{}” in a colour that stands out, easier to spot": "«{}» і «{}» помітним кольором, їх легше знайти",
+ "Mount": "Під'єднати",
+ "Unmount": "Від'єднати",
+ "Safely remove": "Безпечно вилучити",
+ "{} free of {}": "Вільно {} з {}",
+ "Not mounted": "Не під'єднано",
+ "Switched off: the drive can be taken out": "Вимкнено: накопичувач можна вийняти",
+ "This drive holds the system": "На цьому накопичувачі міститься система",
+ "Lets go of every part of the drive and switches it off, so it can be pulled out": "Від'єднує всі розділи накопичувача й вимикає його, щоб його можна було вийняти"
 }

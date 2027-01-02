@@ -1464,5 +1464,16 @@
  "←  →  the others": "",
  "←  →  the {} selected": "",
  "✓ It matches: this is the file they made ({})": "",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": ""
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "",
+ "The right-click menu": "Sağ tık menüsü",
+ "Compress and extract in their own colour": "Sıkıştır ve çıkar kendi renginde",
+ "“{}” and “{}” in a colour that stands out, easier to spot": "“{}” ve “{}” göze çarpan bir renkte, bulması daha kolay",
+ "Mount": "Bağla",
+ "Unmount": "Ayır",
+ "Safely remove": "Güvenle kaldır",
+ "{} free of {}": "{} boş / {}",
+ "Not mounted": "Bağlı değil",
+ "Switched off: the drive can be taken out": "Kapatıldı: sürücü çıkarılabilir",
+ "This drive holds the system": "Bu sürücüde sistem bulunuyor",
+ "Lets go of every part of the drive and switches it off, so it can be pulled out": "Sürücünün tüm bölümlerini ayırır ve kapatır, böylece çıkarılabilir"
 }

@@ -135,6 +135,49 @@ pub fn set_mirror(name: &str, of: &str) -> Result<(), String> {
     }
 }
 
+/// Bedrock: variable refresh rate on each screen: {"DP-1": {"mode": "off|fullscreen|on", "can": true,
+/// "on": false}}. Nothing from a Bedrock from before it
+pub fn vrrs() -> Value { ask(&json!({"cmd": "vrrs"})).filter(|v| v.is_object()).unwrap_or_else(|| json!({})) }
+
+/// Bedrock: HDR on each screen: {"DP-1": {"on": true, "can": true, "live": true, "max": 604,
+/// "brightness": 203, "most": 277}}. Nothing from a Bedrock from before it
+pub fn hdrs() -> Value { ask(&json!({"cmd": "hdrs"})).filter(|v| v.is_object()).unwrap_or_else(|| json!({})) }
+
+/// Bedrock: `name` put in HDR, or out of it. On: to be tried, for 15 seconds; not kept by then
+/// (`hdr_keep`), Bedrock switches it off again by itself. Err: why not
+pub fn set_hdr(name: &str, on: bool) -> Result<(), String> {
+    told(if on { json!({"cmd": "hdr", "output": name, "on": true, "try": true, "seconds": 15}) } else { json!({"cmd": "hdr", "output": name, "on": false}) })
+}
+
+/// Bedrock: the HDR that's being tried on `name` stays (kept in its outputs.toml)
+pub fn hdr_keep(name: &str) -> Result<(), String> { told(json!({"cmd": "hdr-keep", "output": name})) }
+
+/// Bedrock: how bright the desktop's white is on `name` in HDR (cd/m²). One that's only being
+/// tried isn't written yet: kept for now, and with it when it's kept
+pub fn set_hdr_brightness(name: &str, nits: f64, trying: bool) -> Result<(), String> {
+    told(if trying { json!({"cmd": "hdr", "output": name, "on": true, "try": true, "seconds": 15, "brightness": nits}) } else { json!({"cmd": "hdr", "output": name, "brightness": nits}) })
+}
+
+/// Bedrock: when `name` follows the frames it's given ("off", "fullscreen", "on"); kept in its
+/// outputs.toml. Err: why not
+pub fn set_vrr(name: &str, mode: &str) -> Result<(), String> {
+    told(json!({"cmd": "vrr", "output": name, "mode": mode}))
+}
+
+/// Bedrock asked to do something: done, or what it said when it couldn't
+fn told(req: Value) -> Result<(), String> {
+    let mut s = UnixStream::connect(socket().ok_or_else(|| crate::i18n::tr("Bedrock isn't answering").to_string())?).map_err(|e| e.to_string())?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    s.write_all(format!("{req}\n").as_bytes()).map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(line.trim()).map_err(|_| crate::i18n::tr("Bedrock gave no answer (log out and in for the new Bedrock)").to_string())?;
+    match v.get("err").and_then(|e| e.as_str()) {
+        Some(e) => Err(e.to_string()),
+        None => Ok(()),
+    }
+}
+
 /// Bedrock: the screen the pointer is on, asked now. The focused workspace's screen is the one the
 /// keys work on, and in Desktop mode those stay with their window when the pointer goes over to
 /// the other screen: every menu opened there, away from the pointer

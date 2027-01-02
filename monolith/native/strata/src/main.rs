@@ -146,6 +146,8 @@ fn main() {
                         std::process::exit(1);
                     }
                 },
+                // (Monolith, at each login)
+                "refresh" => chosen::refresh(),
                 "status" => {
                     println!("{}", if chosen::is_on() { "on" } else { "off" });
                     if let Some(m) = chosen::missing() {

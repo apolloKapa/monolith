@@ -239,6 +239,14 @@ def options(props):
     return o
 
 
+def set_by_you(sig, got, theirs):
+    """A shortcut you gave a key yourself in Settings, not one Monolith comes with: in "own" it wins
+    over the desktop's own on that key (#143: Super + 1 was refused, whatever it was given)."""
+    if theirs is None:
+        return False
+    return not theirs.get(sig, "").startswith("spawn ") or not re.match(r"^spawn \S*monolith(\s|$)", got)
+
+
 def translate(path, monolith, mode, mine=None, kept=None, whole=True):
     """The keybinds as JSON has them.
 
@@ -252,6 +260,9 @@ def translate(path, monolith, mode, mine=None, kept=None, whole=True):
     # has them all) nor one starting Noctalia: those are Umbriel's, not yours)
     taken = {norm(k, mod_key) for k, v in yours.items() if not stock(k, v, defaults, mod_key)}
     out, seen = {}, set()
+    theirs = None
+    if mode == "own" and whole and shipped():
+        theirs = {norm(k, mod_key): v["action"] if isinstance(v, dict) else v for k, v in translate(shipped(), monolith, "monolith", None, None, False)["keybinds"].items()}
     for key, props, words, raw in niri_binds(path):
         name, args = words[0], words[1:]
         shell = False
@@ -272,8 +283,9 @@ def translate(path, monolith, mode, mine=None, kept=None, whole=True):
         if not got:
             continue
         chord = chord_of(key)
-        # (Umbriel takes wheel and mouse keys only with a modifier)
-        if re.search(r"(Wheel|Mouse)", chord) and "+" not in chord:
+        # (Umbriel takes wheel and mouse keys only with a modifier, and has no word for a mouse's 6th
+        # button and on)
+        if re.search(r"Mouse\d", chord) or re.search(r"(Wheel|Mouse)", chord) and "+" not in chord:
             continue
         sig = norm(chord, mod_key)
         if sig is None or sig in seen or sig in taken:
@@ -284,7 +296,7 @@ def translate(path, monolith, mode, mine=None, kept=None, whole=True):
             if not shell:
                 continue
             d = defaults.get(sig)
-            if d and not REPLACEABLE.match(d[1]):
+            if d and not REPLACEABLE.match(d[1]) and not set_by_you(sig, got, theirs):
                 continue
             if d:
                 chord = d[0]

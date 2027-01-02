@@ -66,8 +66,8 @@ DEFAULTS = {"Super+Return", "Super+Q", "Super+Alt+P", "Super+Shift+P", "Super+Sh
 WHEEL = {"Super+WheelScrollDown": "workspace next", "Super+WheelScrollUp": "workspace prev",
          "Super+WheelScrollLeft": "focus left", "Super+WheelScrollRight": "focus right"}
 WHEELS = {w.lower(): w for w in ("WheelScrollDown", "WheelScrollUp", "WheelScrollLeft", "WheelScrollRight")}
-# a mouse's other buttons (Bedrock 8.1.2)
-BUTTONS = {b.lower(): b for b in ("MouseMiddle", "MouseBack", "MouseForward")}
+# a mouse's other buttons (Bedrock 8.1.2; the ones with a number: 8.3.3)
+BUTTONS = {b.lower(): b for b in ("MouseMiddle", "MouseBack", "MouseForward", *("Mouse%d" % n for n in range(6, 17)))}
 
 MODS = {"mod": "Super", "super": "Super", "win": "Super", "logo": "Super", "ctrl": "Ctrl", "control": "Ctrl", "shift": "Shift", "alt": "Alt"}
 

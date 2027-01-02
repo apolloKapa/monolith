@@ -144,6 +144,7 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub output_manager_state: OutputManagerState,
     pub primary_selection_state: PrimarySelectionState,
     pub data_control_state: DataControlState,
+    pub ext_data_control_state: smithay::wayland::selection::ext_data_control::DataControlState,
     pub seat_state: SeatState<AnvilState<BackendData>>,
     pub keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
     pub shm_state: ShmState,
@@ -388,6 +389,26 @@ impl<BackendData: Backend> DataControlHandler for AnvilState<BackendData> {
 }
 
 delegate_data_control!(@<BackendData: Backend + 'static> AnvilState<BackendData>);
+
+// (ext-data-control: the clipboard for clipboard managers under its new, standard name; newer tools
+// ask for this one first. The same apps only as the wlr one)
+impl<BackendData: Backend> smithay::wayland::selection::ext_data_control::DataControlHandler for AnvilState<BackendData> {
+    fn data_control_state(&self) -> &smithay::wayland::selection::ext_data_control::DataControlState {
+        &self.ext_data_control_state
+    }
+}
+smithay::delegate_ext_data_control!(@<BackendData: Backend + 'static> AnvilState<BackendData>);
+
+// (content-type: a surface says it's a game, a video or a photo. Read by vrr.rs: a game alone on a
+// screen may have the screen follow its frames)
+smithay::delegate_content_type!(@<BackendData: Backend + 'static> AnvilState<BackendData>);
+
+// (alpha-modifier: an app fades a surface of its own without drawing it anew; the renderer reads it)
+smithay::delegate_alpha_modifier!(@<BackendData: Backend + 'static> AnvilState<BackendData>);
+
+// (xdg-dialog: a dialog says it's modal. Kept with the window; GTK 4 and Qt 6 ask for it)
+impl<BackendData: Backend> smithay::wayland::shell::xdg::dialog::XdgDialogHandler for AnvilState<BackendData> {}
+smithay::delegate_xdg_dialog!(@<BackendData: Backend + 'static> AnvilState<BackendData>);
 
 impl<BackendData: Backend> ShmHandler for AnvilState<BackendData> {
     fn shm_state(&self) -> &ShmState {
@@ -936,6 +957,11 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let data_control_state =
             DataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), crate::outman::trusted);
+        let ext_data_control_state =
+            smithay::wayland::selection::ext_data_control::DataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), crate::outman::trusted);
+        smithay::wayland::content_type::ContentTypeState::new::<Self>(&dh);
+        smithay::wayland::alpha_modifier::AlphaModifierState::new::<Self>(&dh);
+        smithay::wayland::shell::xdg::dialog::XdgDialogState::new::<Self>(&dh);
         let mut seat_state = SeatState::new();
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
@@ -950,6 +976,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         let commit_timing_manager_state = CommitTimingManagerState::new::<Self>(&dh);
         let extras = crate::lock::Extras::new(&dh, handle.clone());
         crate::screencopy::init::<BackendData>(&dh);
+        crate::colorman::init::<BackendData>(&dh);
         crate::vpointer::init::<BackendData>(&dh);
         let shares = crate::share::init::<BackendData>(&dh);
         crate::outman::init::<BackendData>(&dh);
@@ -1020,6 +1047,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             output_manager_state,
             primary_selection_state,
             data_control_state,
+            ext_data_control_state,
             seat_state,
             keyboard_shortcuts_inhibit_state,
             shm_state,
@@ -1970,6 +1998,41 @@ pub trait Backend {
     ) -> Result<(), String>
     where
         Self: Sized;
+    /// variable refresh rate on each screen: its name, whether the screen and card can, whether it
+    /// follows its frames right now
+    fn vrr_states(_state: &AnvilState<Self>) -> Vec<(String, bool, bool)>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
+    /// a picture an old app handed over through wl_drm (olddrm.rs): whether the card takes it
+    fn old_buffer(_state: &mut AnvilState<Self>, _dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+    /// HDR on each screen: its name, what it can (None: no HDR there), whether it's in HDR now
+    fn hdr_states(_state: &AnvilState<Self>) -> Vec<(String, Option<crate::hdr::Caps>, bool)>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
+    /// a screen drawn as it's seen straight onto an app's picture on the graphics card (share.rs);
+    /// the mark is passed once it's there
+    fn capture_card(
+        _state: &mut AnvilState<Self>,
+        _output: &Output,
+        _pointer: Option<crate::screencopy::PointerShot>,
+        _onto: &mut smithay::backend::allocator::dmabuf::Dmabuf,
+    ) -> Result<crate::screencopy::Mark, String>
+    where
+        Self: Sized,
+    {
+        Err("not here".into())
+    }
     /// what changed on a screen since `tracker` last looked (physical boxes; empty: nothing),
     /// found without drawing it: change-only screen captures wait on it
     fn capture_changed(

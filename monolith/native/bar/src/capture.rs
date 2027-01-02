@@ -74,10 +74,16 @@ pub enum Mode { Region, Screen }
 /// what a recording starts on: what was picked for the last one (capture.recordWhat), at first the
 /// whole screen
 pub fn record_mode() -> Mode { mode_of(&crate::settings::get("capture.recordWhat")) }
+/// what a recording hears: the PC's sound (on till it's switched off) and the microphone (off till
+/// it's switched on: nobody's voice is recorded unasked)
+pub fn hears() -> (bool, bool) { hears_of(&crate::settings::get("capture.recordSound"), &crate::settings::get("capture.recordMic")) }
+fn hears_of(sound: &serde_json::Value, mic: &serde_json::Value) -> (bool, bool) { (sound.as_bool().unwrap_or(true), mic.as_bool().unwrap_or(false)) }
 fn mode_of(v: &serde_json::Value) -> Mode { if v.as_str() == Some("area") { Mode::Region } else { Mode::Screen } }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Photo, Video, Region, Screen, Save, Copy, Edit, Pin, Text, Qr, Record, Close,
+    /// what a recording hears: the PC's sound, the microphone (on or off)
+    Sound, Mic,
     /// the text translated over the picture; that and the picture as it was, in turn; the list of
     /// languages, and one of them; the list's own box
     Translate, Flip, Langs, To(usize), Nothing }
@@ -139,6 +145,8 @@ pub struct Cap {
     pub tr_after: bool,
     /// drawn again and again by a timer just now (working, or coming in)
     pub ticking: bool,
+    /// what a recording hears: the PC's sound, the microphone
+    pub sound: bool, pub mic: bool,
 }
 
 impl Cap {
@@ -146,6 +154,13 @@ impl Cap {
     pub fn keep_mode(&self) {
         if self.kind != Kind::Video || record_mode() == self.mode { return; }
         crate::settings::write("capture.recordWhat", serde_json::json!(if self.mode == Mode::Region { "area" } else { "screen" }));
+    }
+
+    /// the PC's sound or the microphone switched on or off, kept for the next one
+    pub fn hear(&mut self, mic: bool) {
+        let (now, key) = if mic { (&mut self.mic, "capture.recordMic") } else { (&mut self.sound, "capture.recordSound") };
+        *now = !*now;
+        crate::settings::write(key, serde_json::json!(*now));
     }
 
     pub fn has_sel(&self) -> bool { self.sel.is_some_and(|s| s[2] >= 2.0 && s[3] >= 2.0) }
@@ -341,7 +356,7 @@ impl Cap {
         let bar_here = if self.screen.is_empty() { self.focused == name } else { here };
         if !here && !bar_here { return "idle".into(); }
         let tr = self.tr.as_ref().map(|t| format!("{} {:?} {} {} {}", t.id, t.state, t.shown, t.to, if t.moving() { t.since.elapsed().as_millis() } else { 0 }));
-        format!("{here} {bar_here} {:?} {:?} {:?} {:?} {:?} {} {} {tr:?} {}", self.sel, self.mode, self.kind, self.hover, self.drag.is_some(), self.edit, self.screen, self.langs)
+        format!("{here} {bar_here} {:?} {:?} {:?} {:?} {:?} {} {} {tr:?} {} {} {}", self.sel, self.mode, self.kind, self.hover, self.drag.is_some(), self.edit, self.screen, self.langs, self.sound, self.mic)
     }
 }
 
@@ -461,7 +476,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
         if !done && on("translate") && reads { t.push((Hit::Translate, "translate", "Translate", "L", false)); }
         if !done && on("qr") && which("zbarimg") { t.push((Hit::Qr, "qr_code_scanner", "QR code", "Q", false)); }
         t
-    } else { vec![(Hit::Record, "radio_button_checked", "Record", "Enter", true)] };
+    } else { vec![(Hit::Record, "radio_button_checked", "Record", "Enter", true), (Hit::Sound, if cap.sound { "volume_up" } else { "volume_off" }, "PC sound", "S", false), (Hit::Mic, if cap.mic { "mic" } else { "mic_off" }, "Microphone", "M", false)] };
     let seg_w = 200.0;
     let tool_ws: Vec<f32> = tools.iter().map(|t| (p.width(t.2, 11.0 * s) / s + 20.0).max(64.0)).collect();
     let bw = 10.0 + seg_w + 14.0 + 1.0 + 10.0 + tool_ws.iter().sum::<f32>() + 6.0 * tools.len() as f32 + 10.0 + 1.0 + 10.0 + 46.0 + 10.0;
@@ -469,7 +484,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
     let (bx, by) = ((lw - bw) / 2.0, lh - 36.0 - bh);
     // (the bar and the hint over it, across the screen: the hint's width goes with what it says)
     marks.bar = Some([0.0, by - 44.0, lw, bh + 48.0]);
-    marks.bar_key = format!("{:?} {:?} {:?} {} {} {} {}", cap.hover, cap.kind, cap.mode, cap.has_sel(), cap.screen, cap.edit, cap.tools.join(","));
+    marks.bar_key = format!("{:?} {:?} {:?} {} {} {} {} {} {}", cap.hover, cap.kind, cap.mode, cap.has_sel(), cap.screen, cap.edit, cap.tools.join(","), cap.sound, cap.mic);
     let glassy = crate::draw::look().liquid;
     if glassy { frost(&mut pm, bx * s, by * s, bw * s, bh * s, 20.0 * s, frame); }
     Painter::pill(&mut pm, bx * s, by * s, bw * s, bh * s, 20.0 * s, frame);
@@ -519,11 +534,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
     let live = cap.has_sel() || cap.mode == Mode::Screen && !cap.screen.is_empty();
     for ((hit, icon, label, key, primary), tw) in tools.iter().zip(&tool_ws) {
         let ty = by + 10.0;
-        let col_bg = if *primary { accent } else if cap.hover == Some(*hit) && live { high } else { tiny_skia::Color::TRANSPARENT };
+        // (the sound and the microphone: switches, there before an area is. On: filled)
+        let switch = match hit { Hit::Sound => Some(cap.sound), Hit::Mic => Some(cap.mic), _ => None };
+        let live = live || switch.is_some();
+        let col_bg = if *primary { accent } else if switch == Some(true) { if cap.hover == Some(*hit) { alpha(text, 0.24) } else { alpha(text, 0.15) } } else if cap.hover == Some(*hit) && live { high } else { tiny_skia::Color::TRANSPARENT };
         Painter::pill(&mut pm, x * s, ty * s, tw * s, 58.0 * s, 14.0 * s, if live { col_bg } else { alpha(col_bg, 0.4) });
-        let fg = if *primary { on_accent } else { text };
+        let fg = if *primary { on_accent } else if switch == Some(false) { sub } else { text };
         let fg = if live { fg } else { alpha(fg, 0.4) };
-        glyph_f(p, &mut pm, icon, x + tw / 2.0, ty + 16.0, 21.0, fg, s, *primary);
+        glyph_f(p, &mut pm, icon, x + tw / 2.0, ty + 16.0, 21.0, fg, s, *primary || switch == Some(true));
         let lw2 = p.width(label, 11.0 * s) / s;
         p.text_k(&mut pm, label, (x + (tw - lw2) / 2.0) * s, (ty + 36.0) * s, 11.0 * s, fg, if *primary { 5 } else { 0 });
         if !key.is_empty() {
@@ -843,6 +861,13 @@ mod save_tests {
         for (v, want) in [(serde_json::Value::Null, Mode::Screen), ("screen".into(), Mode::Screen), ("area".into(), Mode::Region), (7.into(), Mode::Screen)] { assert_eq!(mode_of(&v), want, "{v}"); }
     }
 
+    /// the PC's sound is recorded till it's switched off, the microphone only once it's switched on
+    #[test]
+    fn a_recording_hears_the_pc_and_never_the_microphone_unasked() {
+        use serde_json::Value::Null;
+        for (s, m, want) in [(Null, Null, (true, false)), (false.into(), Null, (false, false)), (Null, true.into(), (true, true)), (1.into(), "yes".into(), (true, false))] { assert_eq!(hears_of(&s, &m), want); }
+    }
+
     #[test]
     fn two_shots_of_one_second_are_two_files() {
         let d = std::env::temp_dir().join(format!("monolith-shots-test-{}", std::process::id()));
@@ -885,7 +910,7 @@ mod damage_tests {
         for s in [1u32, 2] {
             let (lw, lh) = (900u32, 600u32);
             let (w, h) = (lw * s, lh * s);
-            let mut cap = Cap { frozen: vec![screen(lw, lh, s)], screen: String::new(), sel: None, kind: Kind::Photo, mode: Mode::Region, edit: false, drag: None, hover: None, focused: "A".into(), tools: vec!["copy".into(), "edit".into(), "pin".into()], tr: None, langs: false, tr_after: false, ticking: false };
+            let mut cap = Cap { frozen: vec![screen(lw, lh, s)], screen: String::new(), sel: None, kind: Kind::Photo, mode: Mode::Region, edit: false, drag: None, hover: None, focused: "A".into(), tools: vec!["copy".into(), "edit".into(), "pin".into()], tr: None, langs: false, tr_after: false, ticking: false, sound: true, mic: false };
             let base = Base::of(&cap.frozen[0], w, h).unwrap();
             // (as it was: a whole copy, then the swap and halving one pixel at a time)
             let mut lit = cap.frozen[0].px.data().to_vec();

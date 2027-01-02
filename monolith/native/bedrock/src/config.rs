@@ -39,6 +39,21 @@ pub struct General {
     /// the screen the pointer starts on ("DP-1"); Settings → Displays keeps its pick in the
     /// main-screen file beside this one, which wins
     pub main_screen: Option<String>,
+    /// a fullscreen window's picture put straight on screen, not drawn into the screen's own:
+    /// "any" (as it is with nothing set: whatever its pixel format), "same" (only in the screen's
+    /// own format, as up to Monolith 8.3.2), "off" (never), "all" (overlay planes too: for trying)
+    pub direct_scanout: Option<String>,
+}
+
+/// [general] direct_scanout as the number `redraw::PLANES` holds; None: a word that isn't one
+pub fn planes_of(word: &str) -> Option<u8> {
+    Some(match word.trim().to_ascii_lowercase().as_str() {
+        "any" | "normal" | "on" => 1,
+        "same" => 3,
+        "off" | "none" => 0,
+        "all" => 2,
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -459,9 +474,51 @@ pub struct OutputConf {
     /// another screen's name: this one shows the same picture (scaled to fit), not a screen of
     /// its own in the layout. "" in a change: back to a screen of its own
     pub mirror: Option<String>,
+    /// variable refresh rate (FreeSync, G-Sync Compatible, Adaptive-Sync): the screen shows a frame
+    /// when it comes, not at its own fixed beat. "off" (as it was), "fullscreen" (only while a
+    /// fullscreen window is on it: games and video, and the desktop keeps its steady rate), "on"
+    pub vrr: Option<String>,
+    /// HDR: the screen driven with the PQ curve and BT.2020's colours (HDR10), for the games and
+    /// videos that draw in it; the desktop looks as it did, its white at `hdr_brightness`. For a
+    /// screen that takes it (and has it on in its own menu)
+    pub hdr: Option<bool>,
+    /// how bright the desktop's white is on a screen in HDR, in cd/m² (203 when not set; 80 to 500)
+    pub hdr_brightness: Option<f64>,
+}
+
+/// when a screen follows the frames it's given (OutputConf::vrr)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Vrr {
+    #[default]
+    Off,
+    Fullscreen,
+    On,
+}
+
+impl Vrr {
+    pub fn name(self) -> &'static str {
+        match self {
+            Vrr::Off => "off",
+            Vrr::Fullscreen => "fullscreen",
+            Vrr::On => "on",
+        }
+    }
+
+    /// as it's written in the settings (None: not a way there is)
+    pub fn from_name(s: &str) -> Option<Vrr> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "false" | "no" | "0" | "" => Some(Vrr::Off),
+            "fullscreen" | "games" | "auto" => Some(Vrr::Fullscreen),
+            "on" | "true" | "yes" | "1" | "always" => Some(Vrr::On),
+            _ => None,
+        }
+    }
 }
 
 impl OutputConf {
+    /// when it follows its frames (anything unknown: off)
+    pub fn vrr_mode(&self) -> Vrr { self.vrr.as_deref().and_then(Vrr::from_name).unwrap_or_default() }
+
     /// the screen it shows the same as (None: a screen of its own)
     pub fn mirror_of(&self) -> Option<&str> { self.mirror.as_deref().map(str::trim).filter(|m| !m.is_empty()) }
 
@@ -560,6 +617,18 @@ pub fn monolith_settings() -> Option<std::path::PathBuf> {
 }
 fn monolith_settings_of(home: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
     env_dir(home).map(|h| h.join(".config/monolith/next.json"))
+}
+
+/// Strata is the window apps open and save files in (Settings → Files): GTK 3 apps only ask for it
+/// when told to, and opened GTK's own instead (Lab Music, every Tauri app). Read at each start of a
+/// program, as it can be switched on and off meanwhile
+pub fn strata_picks() -> bool {
+    let Some(d) = xdg_home("XDG_CONFIG_HOME", ".config").map(|d| d.join("xdg-desktop-portal")) else { return false };
+    ["bedrock-portals.conf", "portals.conf"].iter().find_map(|f| std::fs::read_to_string(d.join(f)).ok()).is_some_and(|t| strata_picks_in(&t))
+}
+fn strata_picks_in(text: &str) -> bool {
+    text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim() == "org.freedesktop.impl.portal.FileChooser")
+        .last().is_some_and(|(_, v)| v.split(';').next().map(str::trim) == Some("strata"))
 }
 
 /// Settings → Animations → No animations (theme.still in Monolith's settings): windows and
@@ -798,8 +867,12 @@ fn lower(sym: u32) -> u32 {
 /// the wheel's four ways, as keys of their own past every keysym there is
 const WHEEL: [&str; 4] = ["wheelup", "wheeldown", "wheelleft", "wheelright"];
 const WHEEL_SYM: u32 = 0xffff_0000;
-/// a mouse's other buttons as a key (#85), in niri's and Umbriel's words
-const BUTTONS: [&str; 3] = ["mousemiddle", "mouseback", "mouseforward"];
+/// a mouse's other buttons as a key (#85), in niri's and Umbriel's words; the ones after those by
+/// their number (a mouse for games has up to 16)
+const BUTTONS: [&str; 14] = [
+    "mousemiddle", "mouseback", "mouseforward", "mouse6", "mouse7", "mouse8", "mouse9", "mouse10", "mouse11", "mouse12", "mouse13", "mouse14", "mouse15",
+    "mouse16",
+];
 const BUTTON_SYM: u32 = 0xffff_0010;
 
 /// a key with the modifiers held for it
@@ -864,8 +937,14 @@ impl Combo {
 
     /// a mouse button pressed with these held (its evdev code); None: the left and right ones
     pub fn button(m: &ModifiersState, code: u32) -> Option<Combo> {
-        let i = match code { 0x112 => 0, 0x113 | 0x116 => 1, 0x114 | 0x115 => 2, _ => return None };
+        let i = match code { 0x112..=0x11f => code - 0x112, _ => return None };
         Some(Combo { logo: m.logo, shift: m.shift, ctrl: m.ctrl, alt: m.alt, sym: BUTTON_SYM + i })
+    }
+
+    /// the back or forward button a mouse's 6th and 7th are on some mice (Linux calls those two
+    /// forward and back as well): what they do with no shortcut of their own
+    pub fn button_else(m: &ModifiersState, code: u32) -> Option<Combo> {
+        match code { 0x115 => Combo::button(m, 0x114), 0x116 => Combo::button(m, 0x113), _ => None }
     }
 
     /// the wheel turned that way (0 up, 1 down, 2 left, 3 right) with these held
@@ -914,6 +993,16 @@ pub fn default_binds(terminal: &str) -> Vec<(String, String)> {
     v
 }
 
+/// those, with the terminal set (else one that's installed), and an app launcher on Super+D where
+/// one is installed and Monolith's own isn't there
+fn own_binds(c: &Config) -> Vec<(String, String)> {
+    let mut all = default_binds(&crate::first::terminal(c));
+    if let Some(l) = crate::first::launcher(c) {
+        all.push(("Super+D".into(), format!("spawn {l}")));
+    }
+    all
+}
+
 /// "Super" alone in [keybinds]: what a tap of Super does (pressed and let go with nothing else)
 fn is_tap_key(k: &str) -> bool {
     matches!(k.trim().to_ascii_lowercase().as_str(), "super" | "mod" | "logo" | "win" | "meta" | "super_l")
@@ -938,8 +1027,7 @@ pub fn key_for(c: &Config, action: &str) -> Option<String> {
 
 /// every key in force and what it does, as written (the IPC's "binds": Monolith's shortcut sheet)
 pub fn binds_text(c: &Config) -> Vec<(String, String)> {
-    let terminal = c.general.terminal.clone().unwrap_or_else(|| "kitty".into());
-    let mut all: Vec<(String, String)> = default_binds(&terminal);
+    let mut all = own_binds(c);
     for (k, a) in c.monolith_keys.iter().chain(c.keybinds.iter()) {
         if is_tap_key(k) {
             continue;
@@ -962,8 +1050,7 @@ pub fn quit_key_taken(c: &Config) -> bool {
 
 /// the keys in force: the defaults, then the settings' own over them ("none" takes one away)
 pub fn binds(c: &Config) -> Vec<(Combo, String)> {
-    let terminal = c.general.terminal.clone().unwrap_or_else(|| "kitty".into());
-    let mut all: Vec<(String, String)> = default_binds(&terminal);
+    let mut all = own_binds(c);
     for (k, a) in c.monolith_keys.iter().chain(c.keybinds.iter()) {
         if is_tap_key(k) {
             continue;
@@ -990,6 +1077,16 @@ mod kept_tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn strata_is_asked_only_when_its_first() {
+        let k = "org.freedesktop.impl.portal.FileChooser";
+        assert!(strata_picks_in(&format!("[preferred]\ndefault=gtk\n{k}=strata;gtk;\n")));
+        assert!(!strata_picks_in(&format!("[preferred]\n{k}=gtk;strata\n")));
+        assert!(!strata_picks_in(&format!("# before Strata: {k}=strata\n{k}=gtk\n")));
+        assert!(!strata_picks_in(&format!("{k}=strata\n{k}=kde\n")), "the last one counts");
+        assert!(!strata_picks_in("default=strata"));
     }
 
     #[test]
@@ -1047,6 +1144,19 @@ mod kept_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_scanout_words() {
+        assert_eq!(planes_of("any"), Some(1));
+        assert_eq!(planes_of(" Same "), Some(3));
+        assert_eq!(planes_of("off"), Some(0));
+        assert_eq!(planes_of("all"), Some(2));
+        assert_eq!(planes_of("sometimes"), None);
+        let c: Config = toml::from_str("[general]\ndirect_scanout = \"same\"\n").unwrap();
+        assert_eq!(c.general.direct_scanout.as_deref().and_then(planes_of), Some(3));
+        let c: Config = toml::from_str("").unwrap();
+        assert!(c.general.direct_scanout.is_none());
+    }
 
     #[test]
     fn a_linked_settings_file_stays_a_link() {
@@ -1134,6 +1244,15 @@ mod tests {
         // (the middle one alone is every app's; the left and right ones never are a key)
         assert!(Combo::parse("MouseMiddle").is_none() && Combo::button(&none, 0x110).is_none());
         assert!(!Combo::parse("MouseBack").unwrap().is_wheel());
+        // (a mouse with more of them: each its own)
+        for n in 6..=16 {
+            assert_eq!(Combo::parse(&format!("Mouse{n}")), Combo::button(&none, 271 + n), "{n}");
+            assert!(!Combo::parse(&format!("Mouse{n}")).unwrap().is_wheel());
+        }
+        assert!(Combo::parse("Mouse17").is_none() && Combo::parse("Mouse5").is_none() && Combo::button(&none, 0x120).is_none());
+        assert_eq!(Combo::button_else(&none, 0x115), Combo::parse("MouseForward"));
+        assert_eq!(Combo::button_else(&none, 0x116), Combo::parse("MouseBack"));
+        assert!(Combo::button_else(&none, 0x117).is_none());
     }
 
     #[test]
@@ -1174,6 +1293,21 @@ mod tests {
 #[cfg(test)]
 mod round_tests {
     use super::*;
+
+    /// a screen's variable refresh rate as it's written: off unless it says otherwise, and a word
+    /// nobody knows is off, not an error that takes the whole file with it
+    #[test]
+    fn a_screens_variable_refresh_rate() {
+        let c: std::collections::BTreeMap<String, OutputConf> = toml::from_str("[DP-1]\nvrr = \"fullscreen\"\n[DP-2]\nscale = 1.0\n[DP-3]\nvrr = \"On\"\n[DP-4]\nvrr = \"sometimes\"\n").unwrap();
+        assert_eq!(c["DP-1"].vrr_mode(), Vrr::Fullscreen);
+        assert_eq!(c["DP-2"].vrr_mode(), Vrr::Off);
+        assert_eq!(c["DP-3"].vrr_mode(), Vrr::On);
+        assert_eq!(c["DP-4"].vrr_mode(), Vrr::Off);
+        for v in [Vrr::Off, Vrr::Fullscreen, Vrr::On] {
+            assert_eq!(Vrr::from_name(v.name()), Some(v));
+        }
+        assert_eq!(Vrr::from_name("maybe"), None);
+    }
 
     #[test]
     fn whole_number_radius_and_outputs() {

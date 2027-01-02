@@ -254,7 +254,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Effects", key: "theme.shadow.distance", def: Lit::N(6.0), icon: "vertical_align_bottom", title: "Distance", desc: "How far down it falls (0 is all around)", ctl: Ctl::Number { from: -20.0, to: 30.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Not("theme.shadow.on", Lit::B(true), Lit::B(false)) },
     Row { page: "Effects", key: "theme.shadow.sideways", def: Lit::N(0.0), icon: "east", title: "Sideways", desc: "", ctl: Ctl::Number { from: -20.0, to: 20.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Not("theme.shadow.on", Lit::B(true), Lit::B(false)) },
     Row { page: "Effects", key: "theme.shadow.colour", def: Lit::S("black"), icon: "format_color_fill", title: "Colour", desc: "Black, a glow in the accent colour, or the text colour", ctl: Ctl::Choice(&[(Lit::S("black"), "Black"), (Lit::S("accent"), "Accent"), (Lit::S("ink"), "Text")]), show: Show::Not("theme.shadow.on", Lit::B(true), Lit::B(false)) },
-    Row { page: "Wallpaper", key: "", def: Lit::Null, icon: "deployed_code", title: "Wallpapers with your system's logo", desc: "Five of them, made here in its own colours, into your wallpapers folder", ctl: Ctl::Button { label: "Make them", act: "wallpaper.logo" }, show: Show::Always },
+    Row { page: "Wallpaper", key: "", def: Lit::Null, icon: "deployed_code", title: "Wallpapers with your system's logo", desc: "Five made here in its own colours, and any others made for it, into your wallpapers folder", ctl: Ctl::Button { label: "Make them", act: "wallpaper.logo" }, show: Show::Always },
     Row { page: "Wallpaper", key: "wallpaper.dir", def: Lit::S(""), icon: "folder", title: "Wallpaper folder", desc: "Where the wallpaper picker looks", ctl: Ctl::Field { placeholder: "~/Pictures/Wallpapers" }, show: Show::Always },
     Row { page: "WallPlaylist", key: "wallpaper.playlist.on", def: Lit::B(false), icon: "slideshow", title: "Change the wallpaper by itself", desc: "A new wallpaper every few minutes, or at set times of day", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "WallPlaylist", key: "wallpaper.playlist.mode", def: Lit::S("every"), icon: "schedule", title: "When", desc: "Every few minutes, or at set times of day (a morning and an evening wallpaper)", ctl: Ctl::Choice(&[(Lit::S("every"), "Every few minutes"), (Lit::S("times"), "Times of day")]), show: Show::Is("wallpaper.playlist.on", Lit::B(false), Lit::B(true)) },
@@ -411,6 +411,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "sports_baseball", title: "Pokes", desc: "", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Fastfetch", key: "fastfetch.pokes", def: Lit::S(""), icon: "favorite", title: "Your favourite", desc: "A Pokémon's name, like pikachu. Empty: a random one in each new terminal", ctl: Ctl::Field { placeholder: "Random" }, show: Show::Always },
     Row { page: "Fastfetch", key: "fastfetch.pokesShiny", def: Lit::B(false), icon: "auto_awesome", title: "Shiny", desc: "Your favourite in its shiny colours", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Fastfetch", key: "fastfetch.pokesSize", def: Lit::S("normal"), icon: "aspect_ratio", title: "Pokémon size", desc: "How big it is in your terminal. One too wide for the window is made smaller till it fits", ctl: Ctl::Choice(&[(Lit::S("small"), "Small"), (Lit::S("normal"), "Normal"), (Lit::S("large"), "Large"), (Lit::S("huge"), "Huge")]), show: Show::Always },
     Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "download", title: "Get the Pokémon", desc: "Installs krabby, a sprite tool, with Rust's cargo (in a terminal, for you only: no password)", ctl: Ctl::Button { label: "Get", act: "pokes.get" }, show: Show::When(crate::pages::pokes_missing) },
     Row { page: "Fastfetch", key: "fastfetch.defaultColors", def: Lit::B(false), icon: "format_color_reset", title: "Fastfetch's own colours", desc: "Off: its logo in your colours", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "", def: Lit::Null, icon: "refresh", title: "Reapply colours", desc: "If an app lost its colours", ctl: Ctl::Button { label: "Reapply", act: "colours.apply" }, show: Show::Always },
@@ -592,6 +593,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "LockScreen", key: "lock.animOut", def: Lit::S("same"), icon: "lock_open", title: "Unlocking animation", desc: "Plays only after the right password or finger: the lock screen dissolves into your desktop", ctl: Ctl::Choice(LOCK_OUT), show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "LockScreen", key: "lock.animLength", def: Lit::N(1.0), icon: "timer", title: "Animation length", desc: "Longer or shorter than made (Animations → Speed counts too)", ctl: Ctl::Number { from: 0.3, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "LockScreen", key: "", def: Lit::Null, icon: "play_circle", title: "Try the lock animation", desc: "Plays the way in and out over your desktop; nothing is locked", ctl: Ctl::Button { label: "Preview", act: "lock.preview" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "LockScreen", key: "lock.finger", def: Lit::B(true), icon: "fingerprint", title: "Unlock with your fingerprint", desc: "A finger enrolled on this computer opens the lock screen", ctl: Ctl::Toggle, show: Show::When(has_reader_tools) },
+    Row { page: "General", key: "general.powerButtons", def: Lit::S("hold"), icon: "power_settings_new", title: "Power buttons", desc: "Sleep, log out, restart and power off, in the menus and on the lock screen", ctl: Ctl::Choice(&[(Lit::S("hold"), "Hold for a second"), (Lit::S("press"), "One press")]), show: Show::Always },
     Row { page: "LockScreen", key: "lock.passwordScreen", def: Lit::S(""), icon: "password", title: "Password box on", desc: "You can type on any screen: the others show the dots and point you to it", ctl: Ctl::DynChoice("screens"), show: Show::When(many_screens) },
     Row { page: "General", key: "weather:city", def: Lit::S(""), icon: "location_on", title: "Location", desc: "", ctl: Ctl::FieldBtn { placeholder: "Find a city", label: "From my connection", icon: "my_location" }, show: Show::Always },
     Row { page: "General", key: "", def: Lit::Null, icon: "visibility", title: "Show my location", desc: "Shows it for 3 seconds", ctl: Ctl::Button { label: "Show", act: "location.reveal" }, show: Show::When(crate::pages::place_set) },
@@ -690,8 +693,10 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Capture", key: "capture.translator", def: Lit::S("google"), icon: "language", title: "Translate with", desc: "Google: the text read (never the picture) goes to Google's translator. Ollama: a model on this PC, nothing leaves it", ctl: Ctl::Choice(&[(Lit::S("google"), "Google"), (Lit::S("ollama"), "Ollama, on this PC")]), show: Show::Always },
     Row { page: "Capture", key: "capture.translateModel", def: Lit::S(""), icon: "memory", title: "Ollama model", desc: "Which of its models translates", ctl: Ctl::DynChoice("ollama-models"), show: Show::Is("capture.translator", Lit::S("google"), Lit::S("ollama")) },
     Row { page: "Capture", key: "capture.scripts", def: Lit::Null, icon: "abc", title: "Text to look for", desc: "Latin letters, Chinese and Japanese are always read. Each of these is fetched once, when it's first needed (about 8 MB)", ctl: Ctl::Multi("scripts"), show: Show::Always },
+    Row { page: "Capture", key: "capture.recordSound", def: Lit::B(true), icon: "volume_up", title: "Record the PC's sound", desc: "What you hear goes into screen recordings. Also in the capture menu, set to Video", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Capture", key: "capture.recordMic", def: Lit::B(false), icon: "mic", title: "Record the microphone", desc: "Your voice goes into screen recordings, together with the PC's sound when that's on too. Also in the capture menu, set to Video", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Capture", key: "", def: Lit::Null, icon: "videocam", title: "Recordings", desc: "Screen recordings go to ~/Videos/Recordings. The capture menu's Video, or the Record tile, starts one; the tile stops it", ctl: Ctl::Info, show: Show::Always },
-    Row { page: "Capture", key: "", def: Lit::Null, icon: "ads_click", title: "In the capture menu", desc: "Drag: an area  ·  drag inside it: move  ·  corners: resize  ·  F: whole screen  ·  Tab: photo / video  ·  Enter: save (or record)  ·  Ctrl+C: copy  ·  E: edit  ·  P: pin  ·  T: text  ·  L: translate  ·  Q: QR code  ·  Esc: cancel", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Capture", key: "", def: Lit::Null, icon: "ads_click", title: "In the capture menu", desc: "Drag: an area  ·  drag inside it: move  ·  corners: resize  ·  F: whole screen  ·  Tab: photo / video  ·  Enter: save (or record)  ·  S, M: a recording's sound, microphone  ·  Ctrl+C: copy  ·  E: edit  ·  P: pin  ·  T: text  ·  L: translate  ·  Q: QR code  ·  Esc: cancel", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Night", key: "nightlight.from", def: Lit::S("21:00"), icon: "more_time", title: "Custom hours", desc: "24-hour times, like 21:00 and 07:00", ctl: Ctl::Field { placeholder: "21:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
     Row { page: "Night", key: "nightlight.to", def: Lit::S("07:00"), icon: "more_time", title: "Custom hours", desc: "24-hour times, like 21:00 and 07:00", ctl: Ctl::Field { placeholder: "07:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "edit", title: "Edit the dock", desc: "Reorder (drag), unpin (×) and add apps (+). Or hold an app in the dock for a moment", ctl: Ctl::Button { label: "Edit", act: "dock.edit" }, show: Show::Always },
@@ -843,7 +848,7 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
                 out.into_iter().map(|(c, n)| (Lit::S(leak(c)), leak(n))).collect()
             })
         }
-        _ if src == "displays" || ["sizes:", "rates:", "mirror:", "rot:"].iter().any(|p| src.starts_with(p)) => defapps().get(src).map_or(&[][..], |x| x.1),
+        _ if src == "displays" || ["sizes:", "rates:", "mirror:", "rot:", "vrr:"].iter().any(|p| src.starts_with(p)) => defapps().get(src).map_or(&[][..], |x| x.1),
         _ => match src.strip_prefix("defapp:").or_else(|| src.strip_prefix("modes:").map(|_| src)) { Some(role) => defapps().get(role).map_or(&[][..], |x| x.1), None => &[] },
     }
 }
@@ -1343,6 +1348,31 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
                 out.push(intern_row(Row { page: "Display", key: intern(&format!("swayhdr:{name}")), def: Lit::B(false), icon: "contrast", title: "HDR", desc: "Brighter highlights and more colours in games and videos made for it. The screen goes dark for a moment when it changes", ctl: Ctl::Toggle, show: Show::Always }));
             } else if crate::sway::edid_hdr(&name) {
                 out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "contrast", title: "HDR", desc: "This screen can show HDR, but sway only does it with its Vulkan renderer. Start sway with WLR_RENDERER=vulkan (in its login entry), and the switch is here", ctl: Ctl::Info, show: Show::Always }));
+            }
+        }
+        // (HDR, Bedrock's, on a screen that takes it and shows its own picture. Switched on, it's
+        // tried first: a notice asks to keep it, and Bedrock switches it off again by itself when
+        // nobody does (main.rs). A screen without HDR has no row: most have none)
+        if crate::umbriel::bedrock() && on && mirror.is_empty() && o["hdr"]["can"].as_bool() == Some(true) {
+            let live = o["hdr"]["live"].as_bool() == Some(true);
+            defapps().insert(format!("hdr:{name}"), (if live { "1" } else { "0" }.to_string(), &[]));
+            defapps().insert(format!("sdr:{name}"), (format!("{}", o["hdr"]["brightness"].as_f64().unwrap_or(203.0)), &[]));
+            out.push(intern_row(Row { page: "Display", key: intern(&format!("bedrockhdr:{name}")), def: Lit::B(false), icon: "contrast", title: "HDR", desc: "Brighter highlights and more colours in games and videos made for it. The screen goes dark for a moment when it changes", ctl: Ctl::Toggle, show: Show::Always }));
+            if live {
+                let most = o["hdr"]["most"].as_f64().unwrap_or(500.0).max(100.0);
+                out.push(intern_row(Row { page: "Display", key: intern(&format!("bedrocksdr:{name}")), def: Lit::N(203.0), icon: "brightness_medium", title: "Brightness of everything else", desc: "How bright what isn't HDR is while HDR is on: the desktop and most apps", ctl: Ctl::Number { from: 80.0, to: most, step: 5.0, scale: 1.0, unit: "nits", zero: "" }, show: Show::Always }));
+            }
+        }
+        // (variable refresh rate, Bedrock's: the screen follows a game's frames. Off as it always
+        // was, while a fullscreen window is there, or always. A screen that can't: said, so nobody
+        // looks for the switch)
+        if crate::umbriel::bedrock() && on && mirror.is_empty() && o["vrr"].is_object() {
+            if o["vrr"]["can"].as_bool() == Some(true) {
+                let opts = vec![("off".to_string(), "Off".to_string()), ("fullscreen".to_string(), "Fullscreen only".to_string()), ("on".to_string(), "Always".to_string())];
+                defapps().insert(format!("vrr:{name}"), (o["vrr"]["mode"].as_str().unwrap_or("off").to_string(), intern_opts(opts)));
+                out.push(intern_row(Row { page: "Display", key: intern(&format!("bedrockvrr:{name}")), def: Lit::S("off"), icon: "speed", title: "Variable refresh rate", desc: "The screen shows each frame of a game or video when it's ready, not at its own fixed rate (FreeSync, G-Sync Compatible). Smoother when a game runs below the screen's rate. Fullscreen only keeps the desktop at its steady rate", ctl: Ctl::DynChoice(intern(&format!("vrr:{name}"))), show: Show::Always }));
+            } else {
+                out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "speed", title: "Variable refresh rate", desc: "This screen doesn't offer it over this cable, or it's switched off in the screen's own menu (FreeSync, Adaptive-Sync)", ctl: Ctl::Info, show: Show::Always }));
             }
         }
         // (HDMI: the picture drawn smaller for a TV that zooms in; niri with Monolith's patch, Bedrock)
@@ -1935,6 +1965,9 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(n) = r.key.strip_prefix("bright:") { return num(defapps().get(&format!("bright:{n}")).and_then(|x| x.0.parse::<f64>().ok()).unwrap_or(50.0)); }
     if let Some(n) = r.key.strip_prefix("hyprsdr:") { return num(defapps().get(&format!("sdr:{n}")).and_then(|x| x.0.parse::<f64>().ok()).unwrap_or(1.0)); }
     if let Some(n) = r.key.strip_prefix("hyprmirror:") { return Value::String(defapps().get(&format!("mirror:{n}")).map_or(String::new(), |x| x.0.clone())); }
+    if let Some(n) = r.key.strip_prefix("bedrockhdr:") { return (defapps().get(&format!("hdr:{n}")).is_some_and(|x| x.0 == "1")).into(); }
+    if let Some(n) = r.key.strip_prefix("bedrocksdr:") { return num(defapps().get(&format!("sdr:{n}")).and_then(|x| x.0.parse::<f64>().ok()).unwrap_or(203.0)); }
+    if let Some(n) = r.key.strip_prefix("bedrockvrr:") { return Value::String(defapps().get(&format!("vrr:{n}")).map_or("off".to_string(), |x| x.0.clone())); }
     // (the keyboard languages in use, by code: shown as their names; the dropdown shows the first)
     if r.key == "dock:radiuspx" { return num(get(v, "dock.radius").as_f64().unwrap_or(24.0).max(0.0)); }
     if r.key == "bar:radiuspx" { return num(get(v, "bar.radius").as_f64().unwrap_or(14.0).max(0.0)); }
@@ -2609,6 +2642,11 @@ fn lock_has_lyrics(v: &Value) -> bool { crate::lockdesign::design_has(v, "lyrics
 fn lock_has_buttons(v: &Value) -> bool { crate::lockdesign::design_has(v, "buttons") }
 fn lock_has_song(v: &Value) -> bool { crate::lockdesign::design_has(v, "song") }
 fn lock_has_came(v: &Value) -> bool { crate::lockdesign::design_has(v, "came") }
+/// fprintd is installed here (its verify tool is what the lock's reader runs): looked for once
+fn has_reader_tools(_: &Value) -> bool {
+    static THERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *THERE.get_or_init(|| crate::clips::which("fprintd-verify").is_some())
+}
 fn lock_has_finger(v: &Value) -> bool { crate::lockdesign::design_has(v, "finger") }
 fn lock_has_seconds(v: &Value) -> bool { crate::lockdesign::design_has(v, "seconds") }
 fn lock_has_tiles(v: &Value) -> bool { crate::lockdesign::design_has(v, "tiles") }
@@ -3649,9 +3687,13 @@ impl Prefs {
             self.recording = None; self.bind_msg = None;
             return Some(Do::Write("pad:key", serde_json::json!({ "code": code, "label": label })));
         }
-        let n = match code { 0x112 => "MouseMiddle", 0x113 | 0x116 => "MouseBack", 0x114 | 0x115 => "MouseForward", _ => return None };
-        if self.rows.get(i).is_none_or(|r| r.key == "pad-add") || n == "MouseMiddle" && !(mods[0] || mods[1] || mods[2]) { return None; }
-        Some(self.record_key(i, Some(n), mods))
+        if code < 0x112 || self.rows.get(i).is_none_or(|r| r.key == "pad-add") { return None; }
+        let Some(n) = mouse_key(code, mouse_most()) else {
+            self.bind_msg = Some((i, String::new(), crate::i18n::tr("This desktop can't have that mouse button as a shortcut").to_string(), false));
+            return Some(Do::Nothing);
+        };
+        if n == "MouseMiddle" && !(mods[0] || mods[1] || mods[2]) { return None; }
+        Some(self.record_key(i, Some(&n), mods))
     }
 
     /// no longer recording; a new one picked but given no keys goes
@@ -5668,11 +5710,27 @@ fn rec_key(name: Option<&str>, mods: [bool; 4]) -> RecKey {
     RecKey::Keys(combo(mods, k))
 }
 
+/// how many of a mouse's buttons this desktop can have shortcuts on (keys.py's refused says the same)
+fn mouse_most() -> u32 { if crate::umbriel::bedrock() || crate::hypr::here() { 16 } else if crate::sway::here() || crate::mango::here() { 8 } else { 5 } }
+/// a mouse's button as a shortcut's key, in niri's words; the 6th and on by their number. (A
+/// desktop that knows back and forward alone takes the 6th and 7th for those, as Linux names them)
+fn mouse_key(code: u32, most: u32) -> Option<String> {
+    Some(match code {
+        0x112 => "MouseMiddle".into(),
+        0x113 => "MouseBack".into(),
+        0x114 => "MouseForward".into(),
+        0x115..=0x11f if code - 271 <= most => format!("Mouse{}", code - 271),
+        0x115 => "MouseForward".into(),
+        0x116 => "MouseBack".into(),
+        _ => return None,
+    })
+}
+
 /// a key that can be a shortcut by itself: F-keys, Print, Pause, media and other special keys
 /// (scripts/keys.py has the same rule)
 fn alone_ok(k: &str) -> bool {
     k.starts_with("XF86") || matches!(k, "Print" | "Pause" | "Scroll_Lock" | "Menu" | "Help" | "Cancel" | "MouseBack" | "MouseForward")
-        || k.strip_prefix('F').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        || k.strip_prefix('F').or(k.strip_prefix("Mouse")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// keys (as combo writes them) that are a single one used for typing
@@ -5883,6 +5941,14 @@ fn outputs_now() -> Value {
         if crate::umbriel::bedrock() {
             if let (Some(o), Value::Object(m)) = (v.as_object_mut(), crate::umbriel::mirrors()) {
                 for (n, of) in m { if let Some(x) = o.get_mut(&n) { x["mirror_of"] = of; } }
+            }
+            // (and whether each follows its frames: variable refresh rate)
+            if let (Some(o), Value::Object(m)) = (v.as_object_mut(), crate::umbriel::vrrs()) {
+                for (n, how) in m { if let Some(x) = o.get_mut(&n) { x["vrr"] = how; } }
+            }
+            // (and HDR: whether each can, is in it, and how bright the desktop is there)
+            if let (Some(o), Value::Object(m)) = (v.as_object_mut(), crate::umbriel::hdrs()) {
+                for (n, how) in m { if let Some(x) = o.get_mut(&n) { x["hdr"] = how; } }
             }
         }
         return v;
@@ -7533,6 +7599,14 @@ mod key_record_tests {
         assert_eq!(rec_key(Some("Find"), [false; 4]), RecKey::Bare("Find".into()));
         // (#85: the buttons at a mouse's side, by themselves too)
         assert_eq!(rec_key(Some("MouseBack"), [false; 4]), RecKey::Keys("MouseBack".into()));
+        assert_eq!(rec_key(Some("Mouse9"), [false; 4]), RecKey::Keys("Mouse9".into()));
+        assert!(matches!(rec_key(Some("MouseMiddle"), [false; 4]), RecKey::Bare(_)));
+        // (each of a mouse's buttons its own where the desktop can; else the 6th and 7th as Linux calls them)
+        for n in 6..=16 { assert_eq!(mouse_key(271 + n, 16), Some(format!("Mouse{n}"))); }
+        assert_eq!((6..=10).map(|n| mouse_key(271 + n, 8)).collect::<Vec<_>>(), [Some("Mouse6".into()), Some("Mouse7".into()), Some("Mouse8".into()), None, None]);
+        assert_eq!((5..=8).map(|n| mouse_key(271 + n, 5)).collect::<Vec<_>>(), [Some("MouseForward".into()), Some("MouseForward".into()), Some("MouseBack".into()), None]);
+        assert_eq!(crate::keyspage::nice("Mouse9"), crate::keyspage::nice("mouse:280"));
+        assert!(crate::keyspage::nice("Mouse9").contains('9') && crate::keyspage::nice("mouse:287").contains("16"));
         assert_eq!(crate::keyspage::nice("MouseBack"), crate::keyspage::nice("mouse:275"));
     }
 

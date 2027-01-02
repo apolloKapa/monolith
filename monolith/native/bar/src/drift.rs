@@ -27,6 +27,17 @@ fn socket() -> Option<String> {
     Some(format!("{rt}/driftwm/ipc-{name}.sock"))
 }
 
+/// DriftWM's own shortcuts off while the answer is kept (scripts/drift_conf.py hold): dropped, or the
+/// shell gone, they're back
+pub fn hold() -> Option<std::process::ChildStdin> {
+    let d = crate::makepal::shell_dir()?;
+    let mut c = std::process::Command::new("python3").arg(d.join("scripts/drift_conf.py")).arg("hold")
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let held = c.stdin.take();
+    crate::reap::bg(Ok(c));
+    held
+}
+
 /// whether the shell is running on DriftWM (it says so in XDG_CURRENT_DESKTOP, and its socket is there)
 pub fn here() -> bool {
     static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

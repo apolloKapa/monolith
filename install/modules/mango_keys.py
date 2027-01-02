@@ -21,8 +21,9 @@ KEYS = {"Slash": "slash", "Comma": "comma", "Period": "period", "Minus": "minus"
         "BracketLeft": "bracketleft", "BracketRight": "bracketright", "Space": "space", "Tab": "Tab",
         "Semicolon": "semicolon", "Apostrophe": "apostrophe", "Grave": "grave", "Backslash": "backslash"}
 WHEEL = {"WheelScrollDown": "DOWN", "WheelScrollUp": "UP", "WheelScrollLeft": "LEFT", "WheelScrollRight": "RIGHT"}
-# a mouse's other buttons (mousebind=)
-BUTTON = {"MouseMiddle": "btn_middle", "MouseBack": "btn_side", "MouseForward": "btn_extra"}
+# a mouse's other buttons (mousebind=): the ones mango has a word for
+BUTTON = {"MouseMiddle": "btn_middle", "MouseBack": "btn_side", "MouseForward": "btn_extra",
+          "Mouse6": "btn_forward", "Mouse7": "btn_back", "Mouse8": "btn_task"}
 
 
 def action(name, args):
@@ -173,6 +174,9 @@ def translate(path, monolith, mine=(), kept=None):
         if None in mods:
             continue
         k = parts[-1]
+        # (a mouse button it has no word for)
+        if re.fullmatch(r"Mouse\d+", k) and k not in BUTTON:
+            continue
         sig = (frozenset(mods), BUTTON.get(k, KEYS.get(k, k)).lower())
         if sig in seen:
             continue

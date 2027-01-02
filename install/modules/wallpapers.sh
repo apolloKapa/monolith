@@ -341,6 +341,20 @@ logo_wallpapers() {
     return 0
 }
 
+# Those made for your system that the pack has (Debian's on Debian...), all of them: distro_walls.sh.
+# What doesn't come is noted, and the next update tries again
+distro_wallpapers() {
+    local dir got why script="${BASH_SOURCE[0]%/*}/../../monolith/shell/scripts/distro_walls.sh"
+    [ -f "$script" ] || return 0
+    dir=$(get_wallpaper_dir)
+    why=$(mktemp "${TMPDIR:-/tmp}/monolith-walls.XXXXXX") || return 0
+    got=$(sh "$script" "$dir" 2> "$why") \
+        || wallpaper_warn "Some wallpapers couldn't be downloaded ({}). The next update (monolith install --update) tries them again." "$(sed -n 's/^distro_walls.sh: //p' "$why" | tail -n 1)"
+    rm -f "$why"
+    [ -z "$got" ] || echo -e "  wallpapers: $(printf '%s\n' "$got" | wc -l | tr -d ' ') made for your system"
+    return 0
+}
+
 # Live wallpapers: the videos listed in <clone>/live/files.tsv (name, size, sha256), downloaded
 # from the repo's `live` release (they're too big for the repository itself). What's already there
 # is kept (fetch_live_wallpapers). $3: "all", or how many random ones (only when the Live folder
@@ -463,5 +477,6 @@ retry_wallpapers() {
             [ "${#paths[@]}" -gt 0 ] && wallpaper_pictures "${XDG_CACHE_HOME:-"$HOME/.cache"}/monolith-wallpapers" "$dir" "${paths[@]}"
         done
     fi
+    [ ! -e "$dir/.monolith-distro" ] || distro_wallpapers
     retry_live_wallpapers "$dir/Live"
 }

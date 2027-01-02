@@ -537,6 +537,114 @@ fn settings_pages() {
     b.shot("sp-files-untinted");
 }
 
+/// a drive in the side bar has a menu (it had none): what each kind of drive gets in it. With a
+/// stand-in udisks on a scratch bus (DBUS_SYSTEM_BUS_ADDRESS), "Safely remove" is pressed too
+#[test]
+#[ignore]
+fn drive_menus() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let mut b = Bench::new(1040.0, 860.0, &out);
+    b.wait(200);
+    b.settled();
+    // (made up: the system, a second disk inside, a stick with a part mounted and one not, a phone)
+    let d = |name: &str, device: &str, mount: Option<PathBuf>, removable: bool| crate::places::Drive { name: name.into(), device: device.into(), mount, removable };
+    let drives = vec![
+        d("System", "/dev/standin-sys", Some(PathBuf::from("/")), false),
+        d("games", "/dev/standin-int", Some(home.join("Videos")), false),
+        d("KINGSTON", "/dev/standin-sdz1", Some(home.join("Music")), true),
+        d("8.0 GB drive", "/dev/standin-sdz3", None, true),
+        d("Pixel", "mtp:001,005", None, true),
+    ];
+    // (the side bar reads this computer's own drives as it opens: once that is in, the made-up ones)
+    b.wait(2500);
+    let menu_of = |b: &mut Bench, name: &str, shot: &str| -> Vec<bool> {
+        b.close_menus();
+        b.app(|a| a.sh.drives = drives.clone());
+        b.wait(120);
+        b.app(|a| a.sh.drives = drives.clone());
+        b.h.step();
+        let at = b.h.get_by_role_and_label(egui::Role::Link, name).rect().center();
+        b.right_click(at);
+        b.wait(350);
+        if !shot.is_empty() {
+            b.shot(shot);
+        }
+        assert_eq!(b.menus_inside(name), 1, "{name}: its menu is open");
+        ["Open", "Open in a new tab", "Mount", "Unmount", "Safely remove", "Properties"].iter().map(|l| b.h.query_by_label(l).is_some()).collect()
+    };
+    //                                                        Open   tab    Mount  Unmnt  Remove Props
+    assert_eq!(menu_of(&mut b, "System", "dm1-system"), [true, true, false, false, false, true], "the system's drive: nothing lets go of it");
+    assert_eq!(menu_of(&mut b, "games", "dm2-inside"), [true, true, false, true, false, true], "a disk inside: let go, not taken out");
+    assert_eq!(menu_of(&mut b, "KINGSTON", "dm3-stick"), [true, true, false, true, true, true], "a stick");
+    assert_eq!(menu_of(&mut b, "8.0 GB drive", "dm4-stick-not-mounted"), [false, false, true, false, true, false], "a stick's part that isn't mounted");
+    assert_eq!(menu_of(&mut b, "Pixel", "dm5-phone"), [true, false, false, false, false, false], "a phone: opened, nothing else");
+    // its path copied from the menu
+    menu_of(&mut b, "KINGSTON", "");
+    b.h.get_by_label("Open in a new tab").click();
+    b.wait(300);
+    assert_eq!(b.app(|a| a.tabs.len()), 2, "a tab of its own");
+    assert_eq!(b.here(), home.join("Music"));
+    b.shot("dm6-new-tab");
+    // (only with the stand-in: the real udisks is never asked to take anything out)
+    if std::env::var("DBUS_SYSTEM_BUS_ADDRESS").is_ok_and(|a| a.contains("/scratchpad/")) {
+        menu_of(&mut b, "KINGSTON", "");
+        b.h.get_by_label("Safely remove").click();
+        b.until("the drive is taken out", |a| a.sh.drive_busy.is_none());
+        b.wait(300);
+        b.shot("dm7-removed");
+        let said = b.app(|a| a.sh.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default());
+        println!("after Safely remove: {said:?}; now at {:?}", b.here());
+        assert_ne!(b.here(), home.join("Music"), "the tab that was inside the drive is moved out of it");
+    }
+}
+
+/// Settings → Menu items → Compress and extract in their own colour (#148): off, the rows are as
+/// every other; on, "Compress to" and "Extract here" are in the accent colour, and kept
+#[test]
+#[ignore]
+fn pack_colour() {
+    let Some((out, home)) = guard() else { panic!("STRATA_SHOTS is not set") };
+    let dir = home.join("Packing");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), "words").unwrap();
+    // (a zip with nothing in it: the end record alone)
+    let mut zip = vec![0x50, 0x4b, 0x05, 0x06];
+    zip.extend_from_slice(&[0; 18]);
+    std::fs::write(dir.join("old.zip"), zip).unwrap();
+    let mut b = Bench::new(1040.0, 860.0, &out);
+    b.wait(200);
+    b.settled();
+    b.app(|a| a.sh.settings.pack_colour = false);
+    let p = b.at("Packing");
+    b.click(p);
+    b.key(Modifiers::NONE, Key::Enter);
+    b.settled();
+    b.wait(300);
+    let menu_for = |b: &mut Bench, name: &str, shot: &str| {
+        b.close_menus();
+        let at = b.at(name);
+        b.right_click(at);
+        b.wait(300);
+        b.shot(shot);
+        b.close_menus();
+    };
+    menu_for(&mut b, "notes.txt", "pc1-off-file");
+    b.key(Modifiers::COMMAND, Key::Comma);
+    b.wait(300);
+    b.h.get_by_role_and_label(egui::accesskit::Role::Tab, "Menu items").click();
+    b.wait(250);
+    b.shot("pc2-settings-off");
+    b.h.get_by_label("Compress and extract in their own colour").click();
+    b.wait(300);
+    b.shot("pc3-settings-on");
+    assert!(b.app(|a| a.sh.settings.pack_colour), "the switch switches it on");
+    b.key(Modifiers::NONE, Key::Escape);
+    b.wait(300);
+    menu_for(&mut b, "notes.txt", "pc4-on-file");
+    menu_for(&mut b, "old.zip", "pc5-on-archive");
+    b.app(|a| a.sh.settings.pack_colour = false);
+}
+
 /// a highlight colours the file's own icon (not a box behind it); a picture with a preview gets
 /// a frame in the colour
 #[test]

@@ -359,7 +359,7 @@ fn status(v: &View) -> Option<(String, u8)> {
     use crate::i18n::tr;
     if !v.message.is_empty() { return Some((tr(v.message).to_string(), 1)); }
     if v.checking { return Some((tr("Checking…").to_string(), 0)); }
-    if let Some((id, _, _)) = v.hold { return Some((tr(match id { SLEEP => "Hold to sleep", REBOOT => "Hold to restart", _ => "Hold to power off" }).to_string(), 0)); }
+    if let Some((id, _, _)) = v.hold { return Some((tr(crate::power::word(match id { SLEEP => "Hold to sleep", REBOOT => "Hold to restart", _ => "Hold to power off" })).to_string(), 0)); }
     if v.fp.there {
         match v.fp.st { 2 if v.fp.t < 2.5 => return Some((tr("That finger isn't known").to_string(), 1)), 3 => return Some((tr("Welcome back").to_string(), 2)), _ => {} }
     }

@@ -572,6 +572,10 @@ pub enum Action {
     Bookmark(PathBuf, bool),
     Mount(String),
     Unmount(String),
+    /// the whole drive a part is on taken out safely: every part let go, then switched off
+    Remove(String),
+    /// a folder in a window of its own
+    WindowAt(PathBuf),
     Terminal(PathBuf),
     Properties(Vec<Entry>),
     /// text put on the clipboard, then the words said once it is there (and only then)
@@ -979,6 +983,8 @@ pub enum DriveDone {
     Mounted(Result<PathBuf, String>),
     /// let go: the other parts of the same drive still in use (None: can't be told)
     Unmounted(Result<Option<Vec<PathBuf>>, String>),
+    /// the whole drive taken out: switched off or ejected (true), or only let go (false)
+    Removed(Result<bool, String>),
 }
 
 /// a server connected or let go (in the background)
@@ -2699,6 +2705,35 @@ impl App {
                 });
                 self.drive_rx = Some(rx);
             }
+            Action::Remove(device) => {
+                if self.sh.drive_busy.is_some() {
+                    self.toast(tr("Wait a moment: another drive is being opened or let go"), true, ctx);
+                    return;
+                }
+                // (nothing of ours may stay inside any part of the drive: this one's and the others')
+                let mut inside: Vec<PathBuf> = self.sh.drives.iter().find(|d| d.device == device).and_then(|d| d.mount.clone()).into_iter().collect();
+                inside.extend(places::still_mounted_with(&device).unwrap_or_default());
+                let mut moved = Vec::new();
+                for at in &inside {
+                    moved.extend(self.move_out(at, ctx));
+                }
+                self.drive_moved = moved;
+                self.sh.drive_busy = Some(device.clone());
+                let (tx, rx) = channel();
+                let ctx2 = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(DriveDone::Removed(crate::udisks::remove(&device)));
+                    ctx2.request_repaint();
+                });
+                self.drive_rx = Some(rx);
+            }
+            Action::WindowAt(dir) => {
+                if let Ok(exe) = util::own_exe() {
+                    let mut c = std::process::Command::new(exe);
+                    c.arg(util::uri_of(&dir));
+                    let _ = util::spawn_detached(&mut c);
+                }
+            }
             Action::Terminal(dir) => {
                 if let Err(e) = open::terminal_here(&dir) {
                     self.toast(e, true, ctx);
@@ -3712,7 +3747,7 @@ impl App {
             if let Ok(done) = done {
                 self.drive_rx = None;
                 let device = self.sh.drive_busy.take().unwrap_or_default();
-                if matches!(done, DriveDone::Unmounted(Ok(_))) {
+                if matches!(done, DriveDone::Unmounted(Ok(_)) | DriveDone::Removed(Ok(_))) {
                     self.drive_moved.clear();
                 }
                 self.drives_at = -100.0;
@@ -3736,7 +3771,9 @@ impl App {
                     DriveDone::Unmounted(Ok(Some(others))) if others.is_empty() => self.toast(tr("The drive can be taken out"), false, ctx),
                     DriveDone::Unmounted(Ok(Some(others))) => self.toast(trf("Let go, but another part of the same drive is still in use ({}): let go of it too before taking the drive out", &[&others.iter().map(|p| util::tilde(p)).collect::<Vec<_>>().join(", ")]), true, ctx),
                     DriveDone::Unmounted(Ok(None)) => self.toast(tr("Let go. (Whether other parts of the same drive are in use can't be told here)"), false, ctx),
-                    DriveDone::Mounted(Err(e)) | DriveDone::Unmounted(Err(e)) => {
+                    DriveDone::Removed(Ok(true)) => self.toast(tr("Switched off: the drive can be taken out"), false, ctx),
+                    DriveDone::Removed(Ok(false)) => self.toast(tr("The drive can be taken out"), false, ctx),
+                    DriveDone::Mounted(Err(e)) | DriveDone::Unmounted(Err(e)) | DriveDone::Removed(Err(e)) => {
                         let moved = std::mem::take(&mut self.drive_moved);
                         self.move_back(moved, ctx);
                         if e != tr("Cancelled") {

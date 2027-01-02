@@ -1464,5 +1464,16 @@
  "←  →  the others": "",
  "←  →  the {} selected": "",
  "✓ It matches: this is the file they made ({})": "",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": ""
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "",
+ "The right-click menu": "右クリックメニュー",
+ "Compress and extract in their own colour": "圧縮と展開を専用の色で表示",
+ "“{}” and “{}” in a colour that stands out, easier to spot": "「{}」と「{}」を目立つ色で表示し、見つけやすくします",
+ "Mount": "マウント",
+ "Unmount": "アンマウント",
+ "Safely remove": "安全に取り外す",
+ "{} free of {}": "{} 空き / {}",
+ "Not mounted": "マウントされていません",
+ "Switched off: the drive can be taken out": "電源を切りました。ドライブを取り外せます",
+ "This drive holds the system": "このドライブにはシステムがあります",
+ "Lets go of every part of the drive and switches it off, so it can be pulled out": "ドライブのすべての部分をアンマウントして電源を切り、取り外せるようにします"
 }

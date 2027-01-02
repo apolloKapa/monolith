@@ -125,6 +125,14 @@ TOMLWM = (("DriftWM", DRIFT_DIR, "drift_conf.py", "drift_keys") if DRIFT
           else ("Umbriel", os.path.join(CONF, "umbriel"), "umbriel_conf.py", "umbriel_keys") if UMB else None)
 
 
+def toml_mode():
+    """Whose keys DriftWM (or Umbriel) has: "monolith" or "own"."""
+    try:
+        return open(os.path.join(TOMLWM[1], "monolith", "keys"), encoding="utf-8").read().strip() or "monolith"
+    except OSError:
+        return "monolith"
+
+
 def drift_keys():
     """DriftWM's (or Umbriel's) config made again with the keymap's keys. Its error when it
     couldn't be (the desktop didn't accept it), else None."""
@@ -191,13 +199,8 @@ def in_force(path, mine=True):
             import sway_keys as km
             km.translate(path, MONOLITH, sway_mode(), os.path.join(SWAY_DIR, "config") if mine else None, kept)
         else:
-            mode = "monolith"
-            try:
-                mode = open(os.path.join(TOMLWM[1], "monolith", "keys"), encoding="utf-8").read().strip() or mode
-            except OSError:
-                pass
             km = __import__(TOMLWM[3])
-            km.translate(path, MONOLITH, mode, os.path.join(TOMLWM[1], "monolith", "my-config.toml") if mine else None, kept)
+            km.translate(path, MONOLITH, toml_mode(), os.path.join(TOMLWM[1], "monolith", "my-config.toml") if mine else None, kept)
     except (ImportError, OSError, ValueError):
         return None
     return {(tuple(pk[0]), pk[1].lower()) for pk in map(parse_key, kept) if pk}
@@ -245,7 +248,8 @@ def drift_config_items(own=None):
     off = set()
     if hasattr(km, "norm"):
         try:
-            off = {km.norm(k, mod_key) for k in km.translate(NIRI_KEYS, MONOLITH, "monolith", os.path.join(wdir, "monolith", "my-config.toml"))["gone"]}
+            # (with the desktop's own keys kept nothing of its is off: they were missing from the list)
+            off = {km.norm(k, mod_key) for k in km.translate(NIRI_KEYS, MONOLITH, toml_mode(), os.path.join(wdir, "monolith", "my-config.toml"))["gone"]}
         except (OSError, KeyError):
             pass
     items = []
@@ -373,7 +377,8 @@ HYPR_KEY = {"Slash": "slash", "Comma": "comma", "Period": "period", "Minus": "mi
             "WheelScrollLeft": "mouse_left", "WheelScrollRight": "mouse_right", "Semicolon": "semicolon",
             "Apostrophe": "apostrophe", "Grave": "grave", "Backslash": "backslash",
             # (a mouse's other buttons (#85): the middle one, the two at its side)
-            "MouseMiddle": "mouse:274", "MouseBack": "mouse:275", "MouseForward": "mouse:276"}
+            "MouseMiddle": "mouse:274", "MouseBack": "mouse:275", "MouseForward": "mouse:276",
+            **{"Mouse%d" % n: "mouse:%d" % (271 + n) for n in range(6, 17)}}
 NIRI_KEY = {v.lower(): k for k, v in HYPR_KEY.items()}
 
 
@@ -399,7 +404,7 @@ def parse_key(text):
 def alone_ok(k):
     """A key that can be a shortcut by itself (F-keys, Print, media keys…): the Settings recorder
     has the same rule (prefs.rs alone_ok)."""
-    return k.startswith("XF86") or k in ("Print", "Pause", "Scroll_Lock", "Menu", "Help", "Cancel", "MouseBack", "MouseForward") or bool(re.fullmatch(r"F[0-9]+", k))
+    return k.startswith("XF86") or k in ("Print", "Pause", "Scroll_Lock", "Menu", "Help", "Cancel", "MouseBack", "MouseForward") or bool(re.fullmatch(r"(F|Mouse)[0-9]+", k))
 
 
 def typing_key(pk):
@@ -421,6 +426,10 @@ def refused(pk):
     if pk[1].startswith("Mouse"):
         if DRIFT:
             return "DriftWM can't have a mouse button as a shortcut"
+        # (niri refuses its whole config over a word it doesn't know)
+        n = re.fullmatch(r"Mouse(\d+)", pk[1])
+        if n and not 6 <= int(n.group(1)) <= (16 if ROCK or HYPR else 8 if MANGO or SWAY else 5):
+            return "%s can't have that mouse button as a shortcut" % DESKTOP
         if UMB and not any(m in pk[0] for m in ("Super", "Ctrl", "Alt")):
             return "Umbriel takes a mouse button only with Super, Ctrl or Alt held"
     if {"Ctrl", "Alt"} <= set(pk[0]) and re.fullmatch(r"F([1-9]|1[0-2])", pk[1]):
@@ -2135,8 +2144,7 @@ def main():
                 return put_in_binds(lines, "    // ── Added in Settings " + "─" * 41, ["    // none: " + niri_key(*parse_key(old)), "    %s { %s; }" % (niri_key(*pn), own["raw"])])
             if i is None or not m:
                 return "That key isn't in the keybinds file"
-            if other:
-                turn_off(lines, other["key"])
+            turn_off(lines, other["key"] if other else new)
             line = lines[i]
             if off_n(old) is not None:
                 o = OFF.match(line)
@@ -2194,8 +2202,9 @@ def main():
             out({"ok": False, "error": "Pick what it does"})
 
         def g(lines):
-            if other:
-                turn_off(lines, other["key"])
+            # (one that isn't shown, as this desktop leaves it out ("own" keys): off too, or it would
+            # be first on that key and the new one never made (#143))
+            turn_off(lines, other["key"] if other else key)
             return put_in_binds(lines, "    // ── Added in Settings " + "─" * 41, ["    %s%s { %s; }" % (niri_key(*pk), " " + action["props"] if action.get("props") else "", d)])
         niri_edit(g, key)
     if cmd == "restore":

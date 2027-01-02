@@ -3,6 +3,16 @@
 
 use std::process::{Command, Stdio};
 
+/// Settings → General → Power buttons: sleep, log out, restart and power off at one press (no
+/// holding for a second), wherever the shell has such a button (#146)
+pub fn press() -> bool { crate::settings::get("general.powerButtons").as_str() == Some("press") }
+
+/// a lock-screen power button's words: what holding it does, or just its name when a press does it
+pub fn word(hold: &'static str) -> &'static str {
+    if !press() { return hold; }
+    match hold { "Hold to sleep" => "Sleep", "Hold to restart" => "Restart", _ => "Power off" }
+}
+
 fn ran(cmd: &str, args: &[&str]) -> bool {
     Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }

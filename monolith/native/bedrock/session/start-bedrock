@@ -123,6 +123,9 @@ relay="$HOME/.local/share/monolith/shell/scripts/relay.sh"
 [ -n "${XCURSOR_THEME:-}${XCURSOR_SIZE:-}" ] || export BEDROCK_CURSOR=1
 export XCURSOR_THEME="${XCURSOR_THEME:-Breeze_Light}" XCURSOR_SIZE="${XCURSOR_SIZE:-22}"
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Bedrock XDG_SESSION_DESKTOP=Bedrock
+# (yours, where Monolith puts it, else the system's)
+bin="$HOME/.local/bin/bedrock"
+[ -x "$bin" ] || bin=$(command -v bedrock) || bin=/usr/local/bin/bedrock
 # Bedrock, waited for (a signal to end the session is passed on, and Bedrock waited for again).
 # Stopped with an error within seconds of starting: once more as it is (the screen or the seat not
 # let go of yet by what ran before), and if that stops the same way, once more in safe mode, drawn
@@ -163,7 +166,7 @@ run_bedrock() {
     once "$@"
 }
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
-    run_bedrock dbus-run-session -- "$HOME/.local/bin/bedrock" "$@"
+    run_bedrock dbus-run-session -- "$bin" "$@"
     leave "$code"
 fi
 # (systemd: the session's end told to the user manager, as Plasma and GNOME do through
@@ -185,9 +188,9 @@ if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
                 XDG_SESSION_TYPE BEDROCK_SOCKET ELECTRON_OZONE_PLATFORM_HINT XCURSOR_THEME XCURSOR_SIZE >/dev/null 2>&1
         fi
     }
-    run_bedrock "$HOME/.local/bin/bedrock" "$@"
+    run_bedrock "$bin" "$@"
     bye
     leave "$code"
 fi
-run_bedrock "$HOME/.local/bin/bedrock" "$@"
+run_bedrock "$bin" "$@"
 leave "$code"

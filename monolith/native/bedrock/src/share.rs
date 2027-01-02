@@ -9,6 +9,11 @@
 //!
 //! A frame is given when something changed since the one before (a second at most, so an app that
 //! joins late has a picture), never while the screen is locked.
+//!
+//! Where a frame is drawn: onto the app's own picture on the graphics card when it brings one (a
+//! dmabuf, as Hyprland's and niri's shares are given: nothing leaves the card), else off the screen
+//! and read back into its plain memory. `bedrock msg share-card off` (BEDROCK_SHARE_CARD=0) offers
+//! plain memory only, as it was.
 
 use std::{
     collections::HashMap,
@@ -56,7 +61,7 @@ use smithay::{
 
 use crate::{
     render::CustomRenderElements,
-    screencopy::{fetch, fill, later, Coming, FETCH, pointer_elements, pointer_shot, read_back, seen_size, served, PointerShot},
+    screencopy::{draw_on, fetch, fill, later, Coming, Mark, FETCH, pointer_elements, pointer_shot, read_back, seen_size, served, PointerShot},
     shell::WindowElement,
     state::{AnvilState, Backend, ClientState},
 };
@@ -68,6 +73,47 @@ const LONGEST: Duration = Duration::from_secs(1);
 /// a window's new size is told once it held this long: each step of a resize would have the app
 /// receiving the share set its video up anew
 const SETTLED: Duration = Duration::from_millis(150);
+
+/// frames drawn on the graphics card when the app brings a picture there (`bedrock msg share-card`)
+pub static ON_CARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// BEDROCK_SHARE_CARD=0: plain memory only, from the start
+pub fn card_from_env() {
+    if std::env::var("BEDROCK_SHARE_CARD").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "no" | "false")) {
+        ON_CARD.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// the graphics card captures are drawn with, and the kinds of picture it can draw on: what an
+/// app is told so it can bring one of them
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    dev: u64,
+    kinds: Vec<(u32, Vec<u64>)>,
+}
+
+/// which of the card's kinds are offered: the two the plain ones are (opaque first), each with
+/// the layouts the card draws on
+fn card_kinds(all: impl Iterator<Item = (u32, u64)>) -> Vec<(u32, Vec<u64>)> {
+    use smithay::backend::allocator::Fourcc;
+    let mut kinds: Vec<(u32, Vec<u64>)> = vec![(Fourcc::Xrgb8888 as u32, Vec::new()), (Fourcc::Argb8888 as u32, Vec::new())];
+    for (code, layout) in all {
+        if let Some(k) = kinds.iter_mut().find(|k| k.0 == code) {
+            if !k.1.contains(&layout) {
+                k.1.push(layout);
+            }
+        }
+    }
+    kinds.retain(|k| !k.1.is_empty());
+    kinds
+}
+
+fn card_of(renderer: &mut GlesRenderer) -> Option<Card> {
+    use smithay::backend::egl::EGLDevice;
+    let dev = EGLDevice::device_for_display(renderer.egl_context().display()).ok()?.try_get_render_node().ok()??.dev_id();
+    let kinds = card_kinds(renderer.egl_context().dmabuf_render_formats().iter().map(|f| (f.code as u32, u64::from(f.modifier))));
+    (!kinds.is_empty()).then_some(Card { dev: dev as u64, kinds })
+}
 
 /// what is shared
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +144,12 @@ struct Session {
     pending: Option<Pending>,
     /// its picture, asked for and not there yet, and what changed in it
     coming: Option<(Coming, Vec<Rectangle<i32, BufferCoords>>)>,
+    /// its picture, being drawn onto its own buffer on the card, and what changed in it
+    drawing: Option<(Mark, Vec<Rectangle<i32, BufferCoords>>)>,
+    /// drawing on the card failed for it: plain memory from then on
+    plain: bool,
+    /// frames given on the card (ipc `shares`)
+    on_card: bool,
     /// what redraw::changes said at the last look, and when that was
     looked: (u64, Instant),
     /// a hidden window told to draw on
@@ -116,6 +168,8 @@ pub struct Shares {
     tops: HashMap<u64, ForeignToplevelHandle>,
     sessions: Vec<Session>,
     ticking: bool,
+    /// the card and its kinds, asked once (None inside: none to offer)
+    card: Option<Option<Card>>,
 }
 
 impl std::fmt::Debug for Shares {
@@ -140,6 +194,7 @@ pub fn init<B: Backend + 'static>(dh: &DisplayHandle) -> Shares {
         tops: HashMap::new(),
         sessions: Vec::new(),
         ticking: false,
+        card: None,
     }
 }
 
@@ -206,16 +261,24 @@ impl Session {
         self.res.stopped();
     }
 
-    /// the size (and kinds of buffer) its frames must have
-    fn tell(&mut self, size: Size<i32, BufferCoords>) {
+    /// the size (and kinds of buffer) its frames must have. `card`: pictures on the graphics card
+    /// are taken too
+    fn tell(&mut self, size: Size<i32, BufferCoords>, card: Option<&Card>) {
         self.told = size;
         self.turning = None;
         self.tracker = None;
         self.coming = None;
+        self.drawing = None;
         self.res.buffer_size(size.w as u32, size.h as u32);
         // (the first: no see-through parts, as most who receive a share want it)
         self.res.shm_format(wl_shm::Format::Xrgb8888);
         self.res.shm_format(wl_shm::Format::Argb8888);
+        if let Some(c) = card.filter(|_| !self.plain) {
+            self.res.dmabuf_device(c.dev.to_ne_bytes().to_vec());
+            for (kind, layouts) in &c.kinds {
+                self.res.dmabuf_format(*kind, layouts.iter().flat_map(|l| l.to_ne_bytes()).collect());
+            }
+        }
         self.res.done();
     }
 
@@ -384,6 +447,8 @@ impl<B: Backend + 'static> AnvilState<B> {
         if s.pending.as_ref().is_some_and(|p| !p.frame.is_alive()) {
             s.pending = None;
         }
+        let card = self.share_card();
+        let card = card.as_ref();
         let size = match self.share_size(&s.src) {
             Err(()) => return s.stop(),
             // (no picture of its own yet, or minimised by an app that draws nothing then: it waits)
@@ -393,11 +458,11 @@ impl<B: Backend + 'static> AnvilState<B> {
         if size == s.told {
             s.turning = None;
         } else if s.told.w == 0 {
-            s.tell(size);
+            s.tell(size, card);
         } else if matches!(s.src, Source::Screen(_)) {
             // (a screen turned, or at another mode: told at once, nothing drawn at the old size)
             s.turning = None;
-            s.tell(size);
+            s.tell(size, card);
             if let Some(p) = s.pending.take() {
                 p.frame.failed(FailureReason::BufferConstraints);
             }
@@ -405,7 +470,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             match s.turning {
                 Some((to, since)) if to == size => {
                     if since.elapsed() >= SETTLED {
-                        s.tell(size);
+                        s.tell(size, card);
                         // (its buffer has the size from before: a new one is asked for)
                         if let Some(p) = s.pending.take() {
                             p.frame.failed(FailureReason::BufferConstraints);
@@ -417,10 +482,12 @@ impl<B: Backend + 'static> AnvilState<B> {
         }
         let Some(since) = s.pending.as_ref().map(|p| p.since) else {
             s.coming = None;
+            s.drawing = None;
             return;
         };
         if self.is_locked() {
             s.coming = None;
+            s.drawing = None;
             // (nothing of the desktop is given while it's locked. A share that was going on waits
             // and goes on after; a picture asked for now is refused, as before (screencopy.rs))
             if !s.given {
@@ -440,6 +507,43 @@ impl<B: Backend + 'static> AnvilState<B> {
                 Some(r) => self.share_given(s, boxes, r.and(filled)),
             }
             return;
+        }
+        // (being drawn on the card: done by now?)
+        if let Some((mark, boxes)) = s.drawing.take() {
+            let mut there = false;
+            let r = B::gles(self, &mut |renderer| {
+                there = mark.there(renderer);
+                Ok(())
+            });
+            match r {
+                Ok(()) if !there => s.drawing = Some((mark, boxes)),
+                r => self.share_given(s, boxes, r),
+            }
+            return;
+        }
+        // (the app's own picture on the card, when that's what it brought: drawn on straight away)
+        let mut onto = s.pending.as_ref().and_then(|p| smithay::wayland::dmabuf::get_dmabuf(&p.buffer).ok().cloned());
+        if let Some(d) = &onto {
+            use smithay::backend::allocator::Buffer;
+            let fits = d.size().w == s.told.w && d.size().h == s.told.h;
+            // (one on the card where none is taken (any more: switched off meanwhile): refused, and
+            // the kinds told anew without the card's, or the app would bring the same again for ever)
+            if s.plain || card.is_none() {
+                if let Some(p) = s.pending.take() {
+                    p.frame.failed(FailureReason::BufferConstraints);
+                }
+                s.plain = true;
+                s.on_card = false;
+                let told = s.told;
+                s.tell(told, None);
+                return;
+            }
+            if !fits {
+                if let Some(p) = s.pending.take() {
+                    p.frame.failed(FailureReason::BufferConstraints);
+                }
+                return;
+            }
         }
         let window = match &s.src {
             Source::Window(id) => self.wm.windows.get(id).cloned().map(|w| (*id, w)),
@@ -476,6 +580,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             Ok(())
         };
         // what changed, in the buffer's pixels (empty: nothing), and then the picture
+        let mut mark: Option<Mark> = None;
         let (drawn, coming) = later(|| -> Option<Result<Vec<Rectangle<i32, BufferCoords>>, String>> { Some(match (&window, &screen) {
             (Some((id, w)), screen) => {
                 let k = screen.as_ref().map_or(1.0, |o| o.current_scale().fractional_scale());
@@ -494,7 +599,10 @@ impl<B: Backend + 'static> AnvilState<B> {
                         return Ok(());
                     }
                     let mut fresh = OutputDamageTracker::new(psize, k, Transform::Normal);
-                    read_back(renderer, told, &parts, [0.0; 4].into(), &mut fresh, &mut into)
+                    match onto.as_mut() {
+                        Some(d) => draw_on(renderer, d, &parts, [0.0; 4].into(), &mut fresh).map(|m| mark = Some(m)),
+                        None => read_back(renderer, told, &parts, [0.0; 4].into(), &mut fresh, &mut into),
+                    }
                 });
                 r.map(|()| boxes)
             }
@@ -508,7 +616,13 @@ impl<B: Backend + 'static> AnvilState<B> {
                     Ok(c) if c.is_empty() && !late => Ok(c),
                     Ok(c) => {
                         let p = if s.cursor { pointer_shot(self, o) } else { None };
-                        B::capture(self, o, p, true, &mut into).map(|()| c)
+                        match onto.as_mut() {
+                            Some(d) => B::capture_card(self, o, p, d).map(|m| {
+                                mark = Some(m);
+                                c
+                            }),
+                            None => B::capture(self, o, p, true, &mut into).map(|()| c),
+                        }
                     }
                     Err(e) => Err(e),
                 }
@@ -518,6 +632,19 @@ impl<B: Backend + 'static> AnvilState<B> {
         let Some(drawn) = drawn else { return s.stop() };
         let boxes = match drawn {
             Ok(b) => b,
+            // (on the card it couldn't be: plain memory for this one from now on, told anew. The
+            // frame fails as one whose buffer is of the wrong kind, and the app brings another)
+            Err(e) if onto.is_some() => {
+                tracing::warn!("share: couldn't draw {} on the card ({e}): plain memory from now on", self.share_label(&s.src));
+                s.plain = true;
+                s.on_card = false;
+                if let Some(p) = s.pending.take() {
+                    p.frame.failed(FailureReason::BufferConstraints);
+                }
+                let told = s.told;
+                s.tell(told, None);
+                return;
+            }
             Err(e) => {
                 tracing::warn!("share: couldn't draw {}: {e}", self.share_label(&s.src));
                 s.tracker = None;
@@ -527,6 +654,14 @@ impl<B: Backend + 'static> AnvilState<B> {
                 return;
             }
         };
+        if let Some(m) = mark {
+            s.on_card = true;
+            s.drawing = Some((m, boxes));
+            return;
+        }
+        if onto.is_some() {
+            return; // (nothing new: it goes on waiting)
+        }
         if let Some(c) = coming {
             s.coming = Some((c, boxes));
             return;
@@ -588,7 +723,7 @@ impl<B: Backend + 'static> AnvilState<B> {
 
     /// how often: soon again while a picture is on its way
     fn shares_every(&self) -> Duration {
-        if self.shares.sessions.iter().any(|s| s.coming.is_some()) { FETCH } else { LOOK }
+        if self.shares.sessions.iter().any(|s| s.coming.is_some() || s.drawing.is_some()) { FETCH } else { LOOK }
     }
 
     /// looked at now, and again and again while one waits (no timer goes while none does)
@@ -613,7 +748,33 @@ impl<B: Backend + 'static> AnvilState<B> {
 
     /// the captures going on (ipc `shares`)
     pub fn ipc_shares(&self) -> serde_json::Value {
-        serde_json::Value::Array(self.shares.sessions.iter().filter(|s| !s.stopped).map(|s| serde_json::json!({ "of": self.share_label(&s.src), "w": s.told.w, "h": s.told.h, "pointer": s.cursor })).collect())
+        serde_json::Value::Array(self.shares.sessions.iter().filter(|s| !s.stopped).map(|s| serde_json::json!({ "of": self.share_label(&s.src), "w": s.told.w, "h": s.told.h, "pointer": s.cursor, "on_card": s.on_card })).collect())
+    }
+
+    /// the card frames can be drawn on, when that's on and there is one (asked once)
+    fn share_card(&mut self) -> Option<Card> {
+        if !ON_CARD.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        if self.shares.card.is_none() {
+            let mut c = None;
+            let _ = B::gles(self, &mut |renderer| {
+                c = card_of(renderer);
+                Ok(())
+            });
+            match &c {
+                Some(c) => tracing::info!("share: frames can be drawn on the graphics card ({} kinds)", c.kinds.len()),
+                None => tracing::info!("share: frames in plain memory only (the card gives no kind to draw on)"),
+            }
+            self.shares.card = Some(c);
+        }
+        self.shares.card.clone().flatten()
+    }
+
+    /// `bedrock msg share-card on|off`. Off: one going on moves to plain memory at its next frame;
+    /// on: new shares only (one told plain memory stays there)
+    pub fn share_card_set(&mut self, on: bool) {
+        ON_CARD.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -677,6 +838,9 @@ impl<B: Backend + 'static> Dispatch<ExtImageCopyCaptureManagerV1, ()> for AnvilS
                     frame: None,
                     pending: None,
                     coming: None,
+                    drawing: None,
+                    plain: false,
+                    on_card: false,
                     looked: (0, now),
                     nudged: now,
                 });
@@ -785,6 +949,18 @@ impl<B: Backend + 'static> Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// the card's kinds as an app is told them: the two the plain ones are, opaque first, each
+    /// layout once; one the card has no layout for isn't offered, nor any other kind
+    #[test]
+    fn the_cards_kinds_are_the_plain_ones() {
+        use smithay::backend::allocator::Fourcc;
+        let (x, a, other) = (Fourcc::Xrgb8888 as u32, Fourcc::Argb8888 as u32, Fourcc::Nv12 as u32);
+        let k = card_kinds([(a, 7), (x, 1), (other, 1), (x, 2), (x, 1)].into_iter());
+        assert_eq!(k, vec![(x, vec![1, 2]), (a, vec![7])]);
+        assert_eq!(card_kinds([(a, 7), (other, 1)].into_iter()), vec![(a, vec![7])]);
+        assert!(card_kinds([(other, 1)].into_iter()).is_empty());
+    }
 
     #[test]
     fn titles_are_one_line() {

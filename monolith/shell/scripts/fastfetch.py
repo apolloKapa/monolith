@@ -66,6 +66,8 @@ EARLIER = {
     # (Side before 8.0.6: no GPU line, #57)
     "Side.jsonc": {"b0fd34371977cce9e23f688c80e7a34269c31da9d8511e3788d09f208646de92"},
 }
+# one that isn't among them any more: its copy goes too, while nobody changed it and it isn't in use
+RETIRED = {"modOS.jsonc": "51f1b245e1dde7bc3da1cb67adfa01291eae1c6e7fb25219d99f05f39d9f2a5b"}
 # the fallback when the bundled ones can't be found and there are no presets at all
 FALLBACK = """// Monolith: a short list in your theme colours (built in: the bundled presets were missing)
 {
@@ -83,6 +85,12 @@ def seed():
         done = set(open(SEEDED).read().split("\n"))
     except OSError:
         done = set()
+    for f, was in RETIRED.items():
+        try:
+            if active() != f[:-6] and hashlib.sha256(open(os.path.join(DIR, f), "rb").read()).hexdigest() == was:
+                os.remove(os.path.join(DIR, f))
+        except OSError:
+            pass
     added = []
     try:
         bundled = sorted(f for f in os.listdir(BUNDLED) if f.endswith(".jsonc"))
@@ -652,7 +660,8 @@ def sprites(many=12):
     """the Pokémon the preset's card goes through: your favourite alone, else random ones"""
     def one(_):
         try:
-            out = subprocess.run(["monolith", "pokes"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL).stdout
+            out = subprocess.run(["monolith", "pokes"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
+                                 env=dict(os.environ, MONOLITH_POKES_PLAIN="1")).stdout
             return sprite(out)
         except (OSError, ValueError, subprocess.SubprocessError):
             return None

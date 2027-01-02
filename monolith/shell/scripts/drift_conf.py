@@ -8,6 +8,8 @@
     drift_conf.py screen NAME FIELD VALUE […]   a screen's mode ("2560x1440@144"), scale, transform or
                                                 position ([x, y]) kept, then build ([[outputs]])
     drift_conf.py keys                          the keys mode in use: monolith or own
+    drift_conf.py hold                          no shortcuts at all till stdin closes (20 s at most): Settings
+                                                is waiting for keys to be pressed
     drift_conf.py keep-edited                   a config.toml changed by hand copied aside (before `off`)
 
 DriftWM reads one file, ~/.config/driftwm/config.toml, with nothing like an include, and reads it
@@ -23,11 +25,14 @@ hand since it was made is kept beside it (monolith/config.toml.edited) before it
 Every answer is JSON: {"ok": true} (with "kept": that copy, when one was just made) or {"ok": false, "error": "..."}; read prints the values.
 """
 import copy
+import fcntl
 import hashlib
 import json
 import os
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -473,18 +478,77 @@ def keep_edited():
     return to
 
 
+class one_at_a_time:
+    """config.toml written by one of these at a time."""
+    def __enter__(self):
+        self.f = open(os.path.join(MINE, "lock"), "w")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+
+    def __exit__(self, *_):
+        self.f.close()
+
+
+HELD = "# (no shortcuts for a moment: Settings waits for keys to be pressed)"
+
+
+def hold():
+    """DriftWM's shortcuts out of the way while Settings waits for a shortcut's keys. It gives an app
+    that asks for every key (keyboard-shortcuts-inhibit) a yes and keeps them all the same, so the
+    keys of a shortcut there is never reached Settings (#143). config.toml without any, and as it was
+    again once stdin closes: the keys came, Settings was closed, or the shell is gone."""
+    sys.path.insert(0, MODULES or "")
+    from drift_keys import DEFAULTS, LATER, norm
+
+    def put(text):
+        with open(CONFIG + ".monolith-tmp", "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(CONFIG + ".monolith-tmp", CONFIG)
+        with open(BUILT, "w") as f:
+            f.write(hashlib.sha256(text.encode()).hexdigest() + "\n")
+
+    def done(*_):
+        raise KeyboardInterrupt
+    with one_at_a_time():
+        was = open(CONFIG, encoding="utf-8").read()
+        # (only a file Monolith made, as it made it)
+        if not made_here(was.encode()) or HELD in was or hashlib.sha256(was.encode()).hexdigest() != open(BUILT).read().strip():
+            return
+        c = load_toml(CONFIG)
+        mod = c.get("mod_key") if isinstance(c.get("mod_key"), str) else "super"
+        keys = {norm(k, mod): k for k in [*DEFAULTS, *LATER, *(c.get("keybindings") or {})]}
+        # (modifiers alone have no spelling in common: as they're written)
+        keys.update({k: k for k in (c.get("keybindings") or {}) if norm(k, mod) is None})
+        c["keybindings"] = {k: "none" for k in keys.values()}
+        head = [x for x in was.split("\n\n", 1)[0].split("\n") if x.startswith("#")]
+        quiet = "\n".join(head + [HELD, ""] + dump(c)).rstrip("\n") + "\n"
+        for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(s, done)
+        put(quiet)
+    try:
+        select.select([sys.stdin], [], [], 20)
+    except KeyboardInterrupt:
+        pass
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(s, signal.SIG_IGN)
+    with one_at_a_time():
+        # (made again meanwhile, with the new shortcut in it: that one stays)
+        if open(CONFIG, encoding="utf-8").read() == quiet:
+            put(was)
+
+
 def put_config(text, mode):
     """config.toml and the keys mode it was made with, together: both only once the config was
     accepted (the mode was written first, and a refused one came back with the next update)."""
     try:
-        kept = keep_edited()
-        for path, body in ((CONFIG + ".monolith-tmp", text), (KEYS + ".new", mode + "\n")):
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(body)
-        os.replace(CONFIG + ".monolith-tmp", CONFIG)
-        os.replace(KEYS + ".new", KEYS)
-        with open(BUILT, "w") as f:
-            f.write(hashlib.sha256(text.encode()).hexdigest() + "\n")
+        with one_at_a_time():
+            kept = keep_edited()
+            for path, body in ((CONFIG + ".monolith-tmp", text), (KEYS + ".new", mode + "\n")):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(body)
+            os.replace(CONFIG + ".monolith-tmp", CONFIG)
+            os.replace(KEYS + ".new", KEYS)
+            with open(BUILT, "w") as f:
+                f.write(hashlib.sha256(text.encode()).hexdigest() + "\n")
     except OSError as e:
         return {"ok": False, "error": str(e)}
     return {"ok": True, "kept": kept} if kept else {"ok": True}
@@ -537,6 +601,11 @@ def main():
         return out(build(mode))
     if cmd == "keys":
         return print(mode_now())
+    if cmd == "hold":
+        try:
+            return hold()
+        except (OSError, ImportError, ValueError) as e:
+            return out({"ok": False, "error": str(e)})
     if cmd == "keep-edited":
         keep_edited()
         return out({"ok": True})

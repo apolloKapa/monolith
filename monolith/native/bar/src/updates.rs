@@ -167,6 +167,29 @@ mod tests {
         assert_eq!(answer("@new abc1234\n"), (Some(vec!["new".to_string(), "abc1234".to_string()]), Vec::new()));
     }
 
+    /// OpenBSD's sh (pdksh) reads an apostrophe in a comment inside `$( … )` as an open quote:
+    /// updates.sh stopped with "no closing quote" there, and the update menu never found anything
+    /// (2 January 2027). No comment lines inside a command block, in any script run by plain sh
+    #[test]
+    fn plain_sh_scripts_keep_comments_out_of_command_blocks() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shell/scripts");
+        let mut seen = 0;
+        for f in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = f.path();
+            if p.extension().is_none_or(|e| e != "sh") { continue; }
+            let text = std::fs::read_to_string(&p).unwrap();
+            if !text.starts_with("#!/bin/sh") { continue; }
+            seen += 1;
+            let mut open = false;
+            for (n, line) in text.lines().enumerate() {
+                let l = line.trim();
+                assert!(!(open && l.starts_with('#')), "{}:{}: a comment inside $( ), which OpenBSD's sh can't read", p.display(), n + 1);
+                if l.ends_with("$(") { open = true; } else if open && l.starts_with(')') { open = false; }
+            }
+        }
+        assert!(seen > 0, "no plain sh scripts found in {}", dir.display());
+    }
+
     /// (#927)
     #[test]
     fn a_changed_interval_counts_from_the_last_look_both_ways() {

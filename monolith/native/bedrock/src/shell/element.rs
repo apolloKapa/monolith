@@ -735,7 +735,7 @@ where
         // (a see-through window that asks for it: the wallpaper under it, blurred. Not where the
         // processor does the drawing: too much for it)
         if let WindowSurface::Wayland(t) = self.0.underlying_surface() {
-            let parts = if glass.is_some() || crate::udev::SOFTWARE.load(std::sync::atomic::Ordering::Relaxed) { Vec::new() } else { crate::blur::parts(t.wl_surface(), geo) };
+            let parts = if glass.is_some() || crate::udev::SOFTWARE.load(std::sync::atomic::Ordering::Relaxed) { Vec::new() } else { crate::blur::parts(t.wl_surface(), geo, false) };
             let mut st = self.decoration_state();
             if let Some(asked) = glass {
                 let st = &mut *st;
@@ -764,6 +764,7 @@ where
             st.lens.resize_with(parts.len() + 1, Default::default);
             let st = &mut *st;
             for (i, (part, mine)) in parts.iter().zip(st.behind.iter_mut()).enumerate() {
+                let (part, round) = (&part.at, part.r);
                 let at = part.to_physical_precise_round(scale);
                 let mut at = Rectangle::<i32, Physical>::new(at.loc + location, at.size);
                 if cut.is_some() {
@@ -779,14 +780,15 @@ where
                     }
                 }
                 // (all of the window: its corners too, the top ones only without a title bar over them)
-                let corners = if *part == geo { (if top > 0 { 0.0 } else { rad }, rad) } else { (0.0, 0.0) };
+                let of = round * scale.x as f32;
+                let corners = if *part == geo { (if top > 0 { 0.0 } else { rad.max(of) }, rad.max(of)) } else { (of, of) };
                 // (what's really behind it: all of the window one rounded pane, shown under its
                 // title bar; a part of it square)
                 let whole = Rectangle::<f64, Physical>::new(clip.loc.to_f64(), clip.size.to_f64());
                 let real = if *part == geo {
-                    crate::behind::window_lens(renderer, &mut st.lens[i + 1], whole, None, Some((top as f32 - cut_y, cut_h + 1.0)), rad / scale.x as f32, far / scale.x as f32, scale.x, alpha)
+                    crate::behind::window_lens(renderer, &mut st.lens[i + 1], whole, None, Some((top as f32 - cut_y, cut_h + 1.0)), rad.max(of) / scale.x as f32, far / scale.x as f32, scale.x, alpha)
                 } else {
-                    crate::behind::window_lens(renderer, &mut st.lens[i + 1], whole, Some(Rectangle::new(at.loc.to_f64(), at.size.to_f64())), None, 0.0, far / scale.x as f32, scale.x, alpha)
+                    crate::behind::window_lens(renderer, &mut st.lens[i + 1], whole, Some((Rectangle::new(at.loc.to_f64(), at.size.to_f64()), round)), None, 0.0, far / scale.x as f32, scale.x, alpha)
                 };
                 if let Some(l) = real {
                     v.push(C::from(WindowRenderElement::Lens(l)));

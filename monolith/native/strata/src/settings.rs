@@ -112,6 +112,8 @@ pub struct Settings {
     pub deep_search: bool,
     /// an archive opens like a folder (else in the app set for it)
     pub archives_as_folders: bool,
+    /// the right-click menu's compress and extract rows in the accent colour (#148)
+    pub pack_colour: bool,
     /// the list says how much each folder holds (added up all the way down)
     pub folder_sizes: bool,
     /// the side bar shows the folders as a tree, not the places
@@ -157,7 +159,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: View::Icons, zoom: 64.0, hidden: false, sort: SortBy::Name, descending: false, folders_first: true, previews: true, colours: Colours::Auto, round_follow: true, roundness: crate::theme::ROUND_OWN, sidebar: 190.0, sidebar_shown: true, info: false, quality: 1, smaller: Default::default(), rest: true, single_click: false, automount: false, automount_internal: false, automount_open: false, automount_pick: false, automount_only: BTreeMap::new(), deep_search: true, archives_as_folders: true, folder_sizes: true, side_tree: false, per_folder: false, restore_tabs: false, tools: TOOLS_SHOWN.iter().map(|s| s.to_string()).collect(), status_size: true, status_bytes: false, status_type: true, status_date: false, status_folder: false, date_style: 0, icon_tint: 2, side_icons: crate::side_icons::Style::Set, close_button: false, autorun_photos: true, autorun_video: false, autorun_program: true, look_checker: false, look_keep_zoom: false, job_details: false, keys: BTreeMap::new(), saved_look: None }
+        Settings { view: View::Icons, zoom: 64.0, hidden: false, sort: SortBy::Name, descending: false, folders_first: true, previews: true, colours: Colours::Auto, round_follow: true, roundness: crate::theme::ROUND_OWN, sidebar: 190.0, sidebar_shown: true, info: false, quality: 1, smaller: Default::default(), rest: true, single_click: false, automount: false, automount_internal: false, automount_open: false, automount_pick: false, automount_only: BTreeMap::new(), deep_search: true, archives_as_folders: true, pack_colour: false, folder_sizes: true, side_tree: false, per_folder: false, restore_tabs: false, tools: TOOLS_SHOWN.iter().map(|s| s.to_string()).collect(), status_size: true, status_bytes: false, status_type: true, status_date: false, status_folder: false, date_style: 0, icon_tint: 2, side_icons: crate::side_icons::Style::Set, close_button: false, autorun_photos: true, autorun_video: false, autorun_program: true, look_checker: false, look_keep_zoom: false, job_details: false, keys: BTreeMap::new(), saved_look: None }
     }
 }
 
@@ -236,6 +238,7 @@ impl Settings {
             automount_only: j["automountOnly"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
             deep_search: b("deepSearch", d.deep_search),
             archives_as_folders: b("archivesAsFolders", d.archives_as_folders),
+            pack_colour: b("packColour", d.pack_colour),
             folder_sizes: b("folderSizes", d.folder_sizes),
             side_tree: b("sideTree", d.side_tree),
             per_folder: b("perFolder", d.per_folder),
@@ -330,6 +333,7 @@ impl Settings {
             "automountOnly": self.automount_only,
             "deepSearch": self.deep_search,
             "archivesAsFolders": self.archives_as_folders,
+            "packColour": self.pack_colour,
             "folderSizes": self.folder_sizes,
             "sideTree": self.side_tree,
             "perFolder": self.per_folder,
@@ -359,6 +363,15 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pack_colour_is_kept() {
+        let mut s = Settings::default();
+        assert!(!s.pack_colour, "off as it comes");
+        assert!(!Settings::from_json(&s.to_json()).pack_colour);
+        s.pack_colour = true;
+        assert!(Settings::from_json(&s.to_json()).pack_colour, "written and read again");
+    }
 
     /// Refresh comes once to buttons left as they were, never to ones chosen, and stays off once turned off
     #[test]

@@ -38,6 +38,11 @@ def opt(name, default=None):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
 
 
+# a mouse's buttons (evdev codes), and how many of them each desktop can have shortcuts on
+BUTTONS = {"mouseback": 275, "mouseforward": 276, **{"mouse%d" % n: 271 + n for n in range(6, 17)}}
+MOST = {"bedrock": 16, "hyprland": 16, "hyprland-conf": 16, "mango": 8, "sway": 8, "niri": 5}
+
+
 class Live(Desk):
     def __init__(self, name):
         super().__init__(name)
@@ -70,6 +75,9 @@ class Live(Desk):
         head = dict(WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="gles2")
         n = self.name
         if n in ("mango", "sway", "driftwm", "umbriel"):
+            # (a reset with nothing to reset writes nothing: one added and taken away again)
+            self.do("add", "Super+Ctrl+F9", json.dumps({"type": "app", "cmd": "foot"}))
+            self.do("remove", "Super+Ctrl+F9")
             self.do("reset")
         if n == "sway":
             self.start(["sway", "-c", self.conf + "/sway/config"], **head)
@@ -125,7 +133,7 @@ class Live(Desk):
         if live:
             subprocess.run([self.rock, "msg", "reload-config"], env=self.env, capture_output=True)
 
-    def press(self, keys):
+    def press(self, keys, straight=False):
         """Pressed in turn; what each started. (niri, Bedrock and mango give a test keyboard's keys straight to
         the window: pressed on the desktop they're a window of, they come as a real keyboard's do)"""
         text, sent = ["sleep 400", "move 900 500", "sleep 60", "keys 42", "sleep 60"], []
@@ -134,6 +142,8 @@ class Live(Desk):
             m = [MOD[x] for x in mods if x in MOD]
             if last in WHEEL:
                 t = ["hold %d" % c for c in m] + [WHEEL[last]] + ["free %d" % c for c in reversed(m)]
+            elif last in BUTTONS:
+                t = ["hold %d" % c for c in m] + ["btn %d" % BUTTONS[last]] + ["free %d" % c for c in reversed(m)]
             elif last in CODES:
                 t = ["keys " + " ".join(str(c) for c in m + [CODES[last]])]
             else:
@@ -141,7 +151,7 @@ class Live(Desk):
             sent.append(k)
             text += t + ["sleep 110"]
         before = len(open(self.log).read().splitlines())
-        r = subprocess.run([opt("--vptr")], input="\n".join(text) + "\nsleep 300\n", text=True, capture_output=True, env=dict(self.env, WAYLAND_DISPLAY="wayland-0" if self.name in ("niri", "bedrock", "mango") else self.wl, VPTR_KEYMAP=opt("--keymap")), timeout=90)
+        r = subprocess.run([opt("--vptr")], input="\n".join(text) + "\nsleep 300\n", text=True, capture_output=True, env=dict(self.env, WAYLAND_DISPLAY="wayland-0" if self.name in ("niri", "bedrock", "mango") and not straight else self.wl, VPTR_KEYMAP=opt("--keymap")), timeout=90)
         if r.returncode:
             self.say("the test keyboard: " + r.stderr[-300:])
         time.sleep(0.4)
@@ -173,6 +183,9 @@ class Live(Desk):
         want = [(k["key"], self.starts(k, g)) for g in groups for k in g["keys"] if not k["fixed"] and self.starts(k, g)]
         # (Alt+Tab holds the keyboard while Alt is down; Bedrock does the wheel by itself)
         want = [w for w in want if w[1] and "alttab" not in w[1]]
+        # (the zoom: Bedrock's own)
+        if self.name == "bedrock":
+            want = [w for w in want if not w[1].startswith("zoom")]
         sent, got = self.press([k for k, _ in want])
         want = [w for w in want if w[0] in sent]
         self.tell(want, got, "as it comes")
@@ -196,6 +209,35 @@ class Live(Desk):
         self.tell([(k, self.starts(None, g)) for g, k in zip(some, news)] + [("Super+Alt+F8", "an app of yours")], got, "after a change")
         _, got = self.press(olds)
         self.tell([], got, "the old keys")
+        self.mouse()
+
+    def mouse(self):
+        """Each of a mouse's buttons given something to start, then pressed."""
+        most = MOST.get(self.name, 0)
+        if not most:
+            return
+        have = ["MouseBack", "MouseForward"] + ["Mouse%d" % n for n in range(6, most + 1)] + (["Super+Mouse6"] if most > 5 else [])
+        for k in have:
+            self.do("add", k, json.dumps({"type": "app", "cmd": self.mono + " button " + k}), "--replace")
+        if most < 16:
+            self.do("add", "Mouse%d" % max(most + 1, 6), json.dumps({"type": "app", "cmd": "foot"}), want=False)
+        if self.name == "bedrock":
+            self.rekey()
+        time.sleep(1.2)
+        # (Bedrock in a window: the window's library takes the 6th and 7th for forward and back. Given to
+        # Bedrock itself they come as the mouse says them, as on a real screen)
+        straight = self.name == "bedrock"
+        _, got = self.press([k for k in have if not straight or "+" not in k], straight)
+        self.tell([(k, "button " + k) for k in have if not straight or "+" not in k], got, "the mouse's buttons")
+        self.buttons = len(have)
+        if self.name == "bedrock":
+            # (with no shortcut of their own, the 6th and 7th are forward and back)
+            self.do("remove", "Mouse6")
+            self.do("remove", "Mouse7")
+            self.rekey()
+            time.sleep(0.6)
+            _, got = self.press(["Mouse6", "Mouse7", "Mouse9"], True)
+            self.tell([("Mouse6", "button MouseForward"), ("Mouse7", "button MouseBack"), ("Mouse9", "button Mouse9")], got, "the 6th and 7th alone")
 
     def end(self):
         for p in reversed(self.procs):
@@ -222,7 +264,7 @@ def main():
             d.say(str(e))
         finally:
             d.end()
-        print("%s: %s pressed%s" % (n, getattr(d, "count", 0), "" if d.bad else ", all fine"))
+        print("%s: %s pressed, %d of the mouse's buttons%s" % (n, getattr(d, "count", 0), getattr(d, "buttons", 0), "" if d.bad else ", all fine"))
         for b in d.bad:
             print("   BAD", b[:900])
         bad += len(d.bad)

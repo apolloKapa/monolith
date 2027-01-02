@@ -336,9 +336,13 @@ impl App {
             surfaces.push(LockSurf { design, ..LockSurf::new(b.output.clone(), ls, b.scale, shot, back) });
         }
         let (fp_stop, fp_child) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
-        // (the reader listens while a Fingerprint widget is on the lock screen to show it)
+        // (the reader listens whenever a finger is enrolled, with a Fingerprint widget to show it
+        // or without: the lock's own reader is the only way a finger unlocks. It was PAM's too
+        // once (pam_fprintd in the lock's service), and a typed password then waited for a
+        // finger first: half a minute of "Checking…", or for ever (#145). Off in Settings →
+        // Lock screen → Unlock with your fingerprint)
         let mut fp_token = None;
-        if design.is_some() || widgets::load_lock(None).0.iter().any(|i| i.kind == "fingerprint") {
+        if crate::settings::get("lock.finger").as_bool() != Some(false) {
             let (tx, rx) = calloop::channel::channel::<lock::FpEvent>();
             fp_token = self.handle.insert_source(rx, |e, _, app: &mut App| { if let calloop::channel::Event::Msg(ev) = e { app.fp_event(ev); } }).ok();
             let (stop, child) = (fp_stop.clone(), fp_child.clone());
@@ -1296,7 +1300,8 @@ impl App {
                 }
                 Some(id) if (crate::lockdesign::TAB..crate::lockdesign::TAB + 5).contains(&id) => { l.tab = id - crate::lockdesign::TAB; self.redraw_lock(); return; }
                 Some(id @ (lock::SLEEP | lock::REBOOT | lock::OFF)) => {
-                    let base = l.hold.as_ref().filter(|h| h.id == id && !h.done).map_or(0.0, |h| h.level());
+                    // (Settings → General → Power buttons, one press: full at once)
+                    let base = if crate::power::press() { 1.0 } else { l.hold.as_ref().filter(|h| h.id == id && !h.done).map_or(0.0, |h| h.level()) };
                     if l.hold.as_ref().is_some_and(|h| h.done) { return; }
                     l.hold = Some(Hold { id, pressed: true, base, at: Instant::now(), done: false });
                     self.lock_tick();

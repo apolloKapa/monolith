@@ -45,6 +45,9 @@ DEFAULTS = {
     "Print": "spawn grim - | wl-copy", "shift+Print": 'spawn grim -g "$(slurp -d)" - | wl-copy',
 }
 
+# Ones 0.25 has as well (drift_conf.py hold)
+LATER = ("ctrl+Print", "mod+ctrl+shift+up", "mod+ctrl+shift+down", "mod+ctrl+shift+left", "mod+ctrl+shift+right")
+
 # DriftWM's keys that start a program Monolith has its own of: Monolith's takes them over in "own".
 # (Its launcher key stays its own: $LAUNCHER makes it open Monolith's launcher)
 REPLACEABLE = re.compile(r"^spawn (swaylock|wpctl|brightnessctl|playerctl|grim)\b")
@@ -133,6 +136,14 @@ def user_keys(path):
     return {k: v for k, v in keys.items() if isinstance(v, str)}, str(conf.get("mod_key", "super"))
 
 
+def set_by_you(sig, got, theirs):
+    """A shortcut you gave a key yourself in Settings, not one Monolith comes with: in "own" it wins
+    over the desktop's own on that key (#143: Super + 1 was refused, whatever it was given)."""
+    if theirs is None:
+        return False
+    return not theirs.get(sig, "").startswith("spawn ") or not re.match(r"^spawn \S*monolith(\s|$)", got)
+
+
 def translate(path, monolith, mode, mine=None, kept=None, whole=True):
     """The keybindings as JSON has them.
 
@@ -144,6 +155,9 @@ def translate(path, monolith, mode, mine=None, kept=None, whole=True):
     taken = {norm(k, mod_key) for k in yours}
     defaults = {norm(k, mod_key): (k, v) for k, v in DEFAULTS.items()}
     out, seen = {}, set()
+    theirs = None
+    if mode == "own" and whole and shipped():
+        theirs = {norm(k, mod_key): v for k, v in translate(shipped(), monolith, "monolith", None, None, False)["keybindings"].items()}
     for key, props, words, raw in niri_binds(path):
         name, args = words[0], words[1:]
         shell = False
@@ -181,7 +195,7 @@ def translate(path, monolith, mode, mine=None, kept=None, whole=True):
             if not shell:
                 continue
             d = defaults.get(sig)
-            if d and not REPLACEABLE.match(d[1]):
+            if d and not REPLACEABLE.match(d[1]) and not set_by_you(sig, got, theirs):
                 continue
             if d:
                 trigger = d[0]

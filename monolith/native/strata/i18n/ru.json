@@ -1464,5 +1464,16 @@
  "←  →  the others": "",
  "←  →  the {} selected": "",
  "✓ It matches: this is the file they made ({})": "",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": ""
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "",
+ "The right-click menu": "Меню правой кнопки",
+ "Compress and extract in their own colour": "Сжатие и распаковка своим цветом",
+ "“{}” and “{}” in a colour that stands out, easier to spot": "«{}» и «{}» заметным цветом, их проще найти",
+ "Mount": "Подключить",
+ "Unmount": "Отключить",
+ "Safely remove": "Безопасно извлечь",
+ "{} free of {}": "Свободно {} из {}",
+ "Not mounted": "Не подключён",
+ "Switched off: the drive can be taken out": "Отключено: накопитель можно вынуть",
+ "This drive holds the system": "На этом накопителе находится система",
+ "Lets go of every part of the drive and switches it off, so it can be pulled out": "Отключает все разделы накопителя и выключает его, чтобы его можно было вынуть"
 }

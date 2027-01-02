@@ -354,6 +354,17 @@ impl<B: Backend + 'static> AnvilState<B> {
             if c.mirror.is_some() {
                 new.mirror = c.mirror_of().map(String::from);
             }
+            // ("off" kept as nothing: the file stays as it was for who never sets it)
+            if c.vrr.is_some() {
+                new.vrr = Some(c.vrr_mode()).filter(|v| *v != crate::config::Vrr::Off).map(|v| v.name().to_string());
+            }
+            // (off kept as nothing, and 203 as nothing: the file stays as it was for who never sets them)
+            if c.hdr.is_some() {
+                new.hdr = c.hdr.filter(|on| *on);
+            }
+            if c.hdr_brightness.is_some() {
+                new.hdr_brightness = c.hdr_brightness.map(|v| v.clamp(80.0, 500.0)).filter(|v| (*v - crate::hdr::SDR_NITS as f64).abs() > 0.5);
+            }
             self.wm.config.output.insert(name.clone(), new.clone());
             saved.insert(name.clone(), new.clone());
             if let Err(e) = B::reconfigure(self, name, &old, &new) {

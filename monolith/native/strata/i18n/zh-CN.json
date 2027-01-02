@@ -1464,5 +1464,16 @@
  "←  →  the others": "",
  "←  →  the {} selected": "",
  "✓ It matches: this is the file they made ({})": "",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": ""
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "",
+ "The right-click menu": "右键菜单",
+ "Compress and extract in their own colour": "压缩和解压用单独的颜色",
+ "“{}” and “{}” in a colour that stands out, easier to spot": "“{}”和“{}”使用醒目的颜色,更容易找到",
+ "Mount": "挂载",
+ "Unmount": "卸载",
+ "Safely remove": "安全移除",
+ "{} free of {}": "可用 {},共 {}",
+ "Not mounted": "未挂载",
+ "Switched off: the drive can be taken out": "已断电:可以拔出驱动器",
+ "This drive holds the system": "系统在这个驱动器上",
+ "Lets go of every part of the drive and switches it off, so it can be pulled out": "卸载驱动器的所有分区并断电,以便拔出"
 }

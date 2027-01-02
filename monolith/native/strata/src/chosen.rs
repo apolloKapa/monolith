@@ -21,6 +21,13 @@ const PREF_WAS: &str = "// before Strata: ";
 /// over a line put where there was none; what the browser had by itself after it
 const PREF_ADDED: &str = "// added by Strata, before it: "; // (not words)
 
+/// Qt apps (qt6ct's and qt5ct's settings): their file windows by way of the portal, and what was
+/// there before, in a key of its own (qt6ct writes its file anew without the comments in it)
+const QT: [&str; 2] = ["qt6ct", "qt5ct"];
+const DIALOGS: &str = "standard_dialogs";
+const PORTAL: &str = "xdgdesktopportal";
+const DIALOGS_WAS: &str = "strata_dialogs_before";
+
 /// where the Firefox family keeps its profiles, under the home folder
 const BROWSERS: [&str; 10] = [
     ".mozilla/firefox", ".config/mozilla/firefox", ".librewolf", ".config/librewolf/librewolf", ".zen", ".config/zen", ".waterfox", ".floorp",
@@ -172,6 +179,59 @@ fn pref_off(text: &str) -> String {
     joined(out)
 }
 
+/// the value of one of qt6ct's [Appearance] keys
+fn look<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut inside = false;
+    text.lines().filter_map(|l| {
+        let l = l.trim();
+        if l.starts_with('[') {
+            inside = l == "[Appearance]";
+        }
+        l.split_once('=').filter(|(k, _)| inside && k.trim() == key).map(|(_, v)| v.trim())
+    }).last() // (from the top: which part a line is in is known only then)
+}
+/// that key with another value (None: without it); the rest of the file as it is
+fn with_look(text: &str, key: &str, value: Option<&str>) -> String {
+    let (mut out, mut inside, mut done): (Vec<String>, bool, bool) = (Vec::new(), false, value.is_none());
+    let line = || format!("{key}={}", value.unwrap_or_default());
+    for l in text.lines() {
+        if l.trim().starts_with('[') {
+            inside = l.trim() == "[Appearance]";
+            out.push(l.into());
+            if inside && !done {
+                out.push(line());
+                done = true;
+            }
+        } else if !(inside && l.split_once('=').is_some_and(|(k, _)| k.trim() == key)) {
+            out.push(l.into());
+        }
+    }
+    if !done {
+        if !out.is_empty() {
+            out.push(String::new());
+        }
+        out.extend(["[Appearance]".into(), line()]);
+    }
+    joined(out)
+}
+/// Qt's file windows through the portal. Changed by you since it was turned on: yours stays
+fn qt_on(text: &str) -> String {
+    let had = look(text, DIALOGS);
+    if had == Some(PORTAL) || look(text, DIALOGS_WAS).is_some() {
+        return text.to_string();
+    }
+    with_look(&with_look(text, DIALOGS_WAS, Some(had.unwrap_or("nothing"))), DIALOGS, Some(PORTAL))
+}
+/// as it was
+fn qt_off(text: &str) -> String {
+    let Some(was) = look(text, DIALOGS_WAS) else { return text.to_string() };
+    let out = with_look(text, DIALOGS_WAS, None);
+    if look(text, DIALOGS) != Some(PORTAL) {
+        return out;
+    }
+    with_look(&out, DIALOGS, Some(was).filter(|w| *w != "nothing"))
+}
+
 /// the folders all this is in
 struct At {
     home: PathBuf,
@@ -246,6 +306,11 @@ impl At {
         (not > 0).then(|| if not == 1 { tr("One browser profile isn't set to use it.").into() } else { trf("{} browser profiles aren't set to use it.", &[&not]) })
     }
 
+    /// the settings of the Qt there is (one that isn't installed has no file, and gets none)
+    fn qt_confs(&self) -> Vec<PathBuf> {
+        QT.iter().map(|q| self.config.join(q).join(format!("{q}.conf"))).filter(|p| p.is_file()).collect()
+    }
+
     /// what turning it on writes
     fn steps_on(&self, bin: &str) -> Vec<Step> {
         let mut steps: Vec<Step> = Vec::new();
@@ -262,6 +327,7 @@ impl At {
             steps.push(Step { path: self.conf_dir().join(name), how: Box::new(move |_| text.clone()) });
         }
         steps.extend(self.own_confs().into_iter().map(|path| Step { path, how: Box::new(conf_on) }));
+        steps.extend(self.qt_confs().into_iter().map(|path| Step { path, how: Box::new(qt_on) }));
         steps.extend(self.profiles().into_iter().map(|p| {
             let has = std::fs::read_to_string(p.join("prefs.js")).ok().and_then(|t| pref_in(&t).map(String::from));
             Step { path: p.join("user.js"), how: Box::new(move |t| pref_on(t, has.as_deref())) }
@@ -288,6 +354,11 @@ impl At {
         }
         for p in self.profiles().iter().map(|p| p.join("user.js")).filter(|p| p.is_file()) {
             if let Err(e) = change(&p, &pref_off) {
+                bad.push(e);
+            }
+        }
+        for p in self.qt_confs() {
+            if let Err(e) = change(&p, &qt_off) {
                 bad.push(e);
             }
         }
@@ -413,6 +484,17 @@ pub fn missing() -> Option<String> {
     At::here().missing()
 }
 
+/// on since before Strata knew of Qt's file windows, or qt6ct's settings came later: those too
+/// (at each login; whatever can't be written is left for the switch itself to say)
+pub fn refresh() {
+    let at = At::here();
+    if at.is_on() {
+        for p in at.qt_confs() {
+            let _ = change(&p, &qt_on);
+        }
+    }
+}
+
 /// turned on or off; what there is to say about it, when there is something
 pub fn set(on: bool) -> Result<String, String> {
     // (the Strata that is installed, by a path that stays: not a package's versioned folder)
@@ -483,6 +565,29 @@ mod tests {
         assert_eq!(pref_off(&pref_on(&two, None)), two);
         // (changed by you since)
         assert_eq!(pref_off(&on.replace(", 1)", ", 0)")), format!("// the save dialog\nuser_pref(\"a.b\", true);\n{}\n", says("0")));
+    }
+
+    #[test]
+    fn qts_file_windows_there_and_back() {
+        let mine = "[Appearance]\nicon_theme=YAMIS\ncustom_palette=true\n\n[Fonts]\nfixed=\"Mono\"\nstandard_dialogs=not this one\n";
+        let on = qt_on(mine);
+        assert_eq!((look(&on, DIALOGS), look(&on, "icon_theme")), (Some(PORTAL), Some("YAMIS")), "{on}");
+        assert_eq!(qt_on(&on), on, "twice is once");
+        assert_eq!(qt_off(&on), mine);
+        // (one that was set: back to that)
+        let gtk = mine.replace("icon_theme", "standard_dialogs=gtk3\nicon_theme");
+        assert_eq!(look(&qt_on(&gtk), DIALOGS), Some(PORTAL));
+        assert_eq!(look(&qt_off(&qt_on(&gtk)), DIALOGS), Some("gtk3"));
+        // (set to the portal by yourself: nothing of ours, on or off)
+        let yours = mine.replace("icon_theme", "standard_dialogs=xdgdesktopportal\nicon_theme");
+        assert_eq!((qt_on(&yours), qt_off(&yours)), (yours.clone(), yours));
+        // (another picked since: kept, by the next login and by off)
+        let since = on.replace("standard_dialogs=xdgdesktopportal", "standard_dialogs=kde");
+        assert_eq!(qt_on(&since), since);
+        assert_eq!(look(&qt_off(&since), DIALOGS), Some("kde"));
+        assert!(!qt_off(&since).contains(DIALOGS_WAS));
+        assert_eq!(look(&qt_on(""), DIALOGS), Some(PORTAL));
+        assert_eq!(look(&qt_on("[Fonts]\na=b\n"), DIALOGS), Some(PORTAL));
     }
 
     fn scratch(name: &str) -> (PathBuf, At) {

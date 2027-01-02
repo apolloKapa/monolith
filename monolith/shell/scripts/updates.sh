@@ -79,8 +79,11 @@ case "$1" in
         cache="${XDG_CACHE_HOME:-$HOME/.cache}/monolith/update-check"
         # (the "+": kept with the changes' whole messages; one kept before that is asked again)
         if [ -f "$cache" ] && [ "$(head -n 1 "$cache")" = "$have $remote +" ]; then tail -n +2 "$cache"; exit 0; fi
+        # what changed: the version, then GitHub's list of commits between yours and the newest.
+        # (No comment inside the $( ) below: OpenBSD's sh reads an apostrophe in one there as an
+        # open quote, said "no closing quote" and never checked at all. A test in the shell's
+        # updates.rs keeps them out)
         out="$(
-        # what changed: GitHub's list of commits between yours and the newest
         ver=$(curl -fsSL --max-time 15 "https://raw.githubusercontent.com/$REPO_SLUG/$remote/monolith/version.txt" 2>/dev/null | head -1)
         echo "@${ver:-new} $(printf %s "$remote" | cut -c1-7)"
         if [ -n "$have" ]; then

@@ -139,6 +139,9 @@ class Desk:
     def check(self, every):
         # (what's made from the keymap made the first time)
         if self.name in ("mango", "sway", "driftwm", "umbriel"):
+            # (a reset with nothing to reset writes nothing: one added and taken away again)
+            self.do("add", "Super+Ctrl+F9", json.dumps({"type": "app", "cmd": "foot"}))
+            self.do("remove", "Super+Ctrl+F9")
             self.do("reset")
         first = self.list()
         if not first:

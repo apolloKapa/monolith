@@ -492,6 +492,12 @@ pub(crate) fn served(what: &str) {
 pub(crate) struct Coming {
     map: smithay::backend::renderer::gles::GlesMapping,
     size: Size<i32, BufferCoords>,
+    mark: Mark,
+}
+
+/// A mark set in what the graphics card was told to do: passed once all before it is done. Looked
+/// for from afar, never waited for on the spot
+pub(crate) struct Mark {
     /// passed once the picture is there
     fence: usize,
     /// whose fence it is (`LIFE`)
@@ -524,6 +530,17 @@ pub(crate) fn forget() {
 
 impl Coming {
     fn new(renderer: &mut GlesRenderer, map: smithay::backend::renderer::gles::GlesMapping, size: Size<i32, BufferCoords>) -> Option<Coming> {
+        Some(Coming { map, size, mark: Mark::new(renderer)? })
+    }
+
+    /// there now (or given up waiting for from afar)?
+    fn there(&self, renderer: &mut GlesRenderer) -> bool {
+        self.mark.there(renderer)
+    }
+}
+
+impl Mark {
+    pub(crate) fn new(renderer: &mut GlesRenderer) -> Option<Mark> {
         use smithay::backend::renderer::gles::ffi;
         let old = DONE.with(|d| std::mem::take(&mut *d.borrow_mut()));
         let fence = renderer
@@ -537,18 +554,21 @@ impl Coming {
             })
             .ok()
             .filter(|f| *f != 0)?;
-        Some(Coming { map, size, fence, life: LIFE.with(|l| l.get()), since: std::time::Instant::now() })
+        Some(Mark { fence, life: LIFE.with(|l| l.get()), since: std::time::Instant::now() })
     }
 
-    /// there now (or given up waiting for from afar)?
-    fn there(&self, renderer: &mut GlesRenderer) -> bool {
+    /// passed by now (or given up waiting for from afar)? One of a renderer that's gone never is: said passed
+    pub(crate) fn there(&self, renderer: &mut GlesRenderer) -> bool {
+        if self.life != LIFE.with(|l| l.get()) {
+            return true;
+        }
         use smithay::backend::renderer::gles::ffi;
         self.since.elapsed() >= COMING
             || renderer.with_context(|gl| unsafe { gl.ClientWaitSync(self.fence as *const _, 0, 0) } != ffi::TIMEOUT_EXPIRED).unwrap_or(true)
     }
 }
 
-impl Drop for Coming {
+impl Drop for Mark {
     fn drop(&mut self) {
         // (an earlier renderer's went with it)
         if LIFE.try_with(|l| l.get()) == Ok(self.life) {
@@ -576,7 +596,7 @@ pub(crate) fn later<T>(draw: impl FnOnce() -> T) -> (T, Option<Coming>) {
 
 /// what was coming handed to `into`, if it's there; None: not yet, look again
 pub(crate) fn fetch<B: Backend + 'static>(state: &mut AnvilState<B>, c: &Coming, into: &mut dyn FnMut(&[u8], Size<i32, BufferCoords>) -> Result<(), String>) -> Option<Result<(), String>> {
-    if c.life != LIFE.with(|l| l.get()) {
+    if c.mark.life != LIFE.with(|l| l.get()) {
         return Some(Err("the graphics card was set up anew meanwhile".into()));
     }
     let mut there = false;
@@ -758,6 +778,43 @@ pub(crate) fn read_back<E: smithay::backend::renderer::element::RenderElement<Gl
         p.swap(0, 2);
     }
     into(&bytes, size)
+}
+
+/// `elements` drawn straight onto an app's own picture on the graphics card (a dmabuf), `size` big:
+/// nothing is read back and nothing copied, as it is for plain memory, where each frame of a shared
+/// screen goes from the card into main memory and then into the app's. The mark is passed once the
+/// card has drawn it: the app is told only then, or it would read half a picture
+pub(crate) fn draw_on<E: smithay::backend::renderer::element::RenderElement<GlesRenderer>>(
+    renderer: &mut GlesRenderer,
+    onto: &mut smithay::backend::allocator::dmabuf::Dmabuf,
+    elements: &[E],
+    clear: smithay::backend::renderer::Color32F,
+    tracker: &mut OutputDamageTracker,
+) -> Result<Mark, String> {
+    let mut cost = Cost::start();
+    {
+        let mut fb = renderer.bind(onto).map_err(|e| e.to_string())?;
+        cost.part(0);
+        tracker.render_output(renderer, &mut fb, 0, elements, clear).map_err(|e| format!("{e:?}"))?;
+    }
+    let mark = Mark::new(renderer).ok_or("couldn't mark when the picture is there")?;
+    cost.part(1);
+    Ok(mark)
+}
+
+/// a screen drawn as it's seen (upright) straight onto an app's picture on the graphics card
+pub fn capture_card_gles(
+    renderer: &mut GlesRenderer,
+    space: &Space<WindowElement>,
+    output: &Output,
+    pointer: Option<PointerShot>,
+    onto: &mut smithay::backend::allocator::dmabuf::Dmabuf,
+) -> Result<Mark, String> {
+    let seen = seen_size(output).ok_or("no mode")?;
+    let over = pointer.map(|p| pointer_elements(renderer, output, p)).unwrap_or_default();
+    let (elements, clear) = crate::render::output_elements::<GlesRenderer>(output, space, over, renderer, false);
+    let mut tracker = OutputDamageTracker::new(seen, output.current_scale().fractional_scale(), Transform::Normal);
+    draw_on(renderer, onto, &elements, clear, &mut tracker)
 }
 
 /// one window drawn alone, off the screen, at most `max` pixels across and down (Monolith's

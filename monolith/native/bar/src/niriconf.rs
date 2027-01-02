@@ -48,6 +48,8 @@ pub fn text(v: &Value) -> String {
     if on && v["desktop"]["titlebars"].as_bool() != Some(false) && qt_adwaita() { env.push("    QT_WAYLAND_DECORATION \"adwaita\"\n"); }
     // (Qt apps take qt6ct's look, Monolith's colours, in this session)
     if qt_theme_unset() { env.push("    QT_QPA_PLATFORMTHEME \"qt6ct\"\n"); }
+    // (Strata as the window apps open files in: GTK 3 apps ask for it only with this)
+    if crate::launcher::picker_env().is_some() { env.push("    GTK_USE_PORTAL \"1\"\n"); }
     if !env.is_empty() { t += &format!("\nenvironment {{\n{}}}\n", env.concat()); }
     // (No animations: over your own `animations`, which stay as they are for when it's off)
     if crate::settings::is_still(v) { t += "\n// Animations → No animations\nanimations {\n    off\n}\n"; }

@@ -997,7 +997,7 @@ pub fn blur_rects(hs: &[f32]) -> Vec<(i32, i32, i32, i32)> {
     let mut out = Vec::new();
     let mut y = gap();
     for h in hs {
-        for (x, ry, w, rh) in crate::hub::blur_rects(W as i32, *h as i32, 16) { out.push((x + x0() as i32, ry + y as i32, w, rh)); }
+        for (x, ry, w, rh) in crate::hub::blur_rects(W as i32, *h as i32, corner(W as f32, *h as f32).round() as i32) { out.push((x + x0() as i32, ry + y as i32, w, rh)); }
         y += h + GAP;
     }
     out

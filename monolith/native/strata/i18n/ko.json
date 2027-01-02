@@ -1464,5 +1464,16 @@
  "←  →  the others": "",
  "←  →  the {} selected": "",
  "✓ It matches: this is the file they made ({})": "",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": ""
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "",
+ "The right-click menu": "오른쪽 클릭 메뉴",
+ "Compress and extract in their own colour": "압축과 압축 풀기를 고유한 색으로",
+ "“{}” and “{}” in a colour that stands out, easier to spot": "“{}”, “{}”: 눈에 띄는 색으로 표시해 찾기 쉽게 합니다",
+ "Mount": "마운트",
+ "Unmount": "마운트 해제",
+ "Safely remove": "안전하게 제거",
+ "{} free of {}": "{} 사용 가능 / {}",
+ "Not mounted": "마운트되지 않음",
+ "Switched off: the drive can be taken out": "전원이 꺼졌습니다. 드라이브를 뽑아도 됩니다",
+ "This drive holds the system": "이 드라이브에는 시스템이 있습니다",
+ "Lets go of every part of the drive and switches it off, so it can be pulled out": "드라이브의 모든 부분을 마운트 해제하고 전원을 꺼서 뽑을 수 있게 합니다"
 }

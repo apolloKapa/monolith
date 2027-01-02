@@ -1464,5 +1464,16 @@
  "←  →  the others": "←  →  las demás",
  "←  →  the {} selected": "←  →  los {} seleccionados",
  "✓ It matches: this is the file they made ({})": "✓ Coincide: es el archivo que publicaron ({})",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "✗ No coincide con ninguna: el archivo es distinto (una descarga rota o cambiada), o es la suma de otro archivo"
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "✗ No coincide con ninguna: el archivo es distinto (una descarga rota o cambiada), o es la suma de otro archivo",
+ "The right-click menu": "El menú del clic derecho",
+ "Compress and extract in their own colour": "Comprimir y extraer con su propio color",
+ "“{}” and “{}” in a colour that stands out, easier to spot": "«{}» y «{}» en un color que destaca, más fáciles de encontrar",
+ "Mount": "Montar",
+ "Unmount": "Desmontar",
+ "Safely remove": "Extraer de forma segura",
+ "{} free of {}": "{} libres de {}",
+ "Not mounted": "Sin montar",
+ "Switched off: the drive can be taken out": "Apagada: ya puedes sacar la unidad",
+ "This drive holds the system": "Esta unidad contiene el sistema",
+ "Lets go of every part of the drive and switches it off, so it can be pulled out": "Desmonta todas las partes de la unidad y la apaga, para poder sacarla"
 }

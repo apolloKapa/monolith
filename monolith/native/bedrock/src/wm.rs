@@ -784,6 +784,27 @@ impl Wm {
             _ => {}
         }
         self.own = c.layouts.each();
+        // ([general] direct_scanout; taken out of the file again: as with nothing set. What
+        // `bedrock msg planes` set stays until then)
+        {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static FROM_FILE: AtomicBool = AtomicBool::new(false);
+            match c.general.direct_scanout.as_deref().map(config::planes_of) {
+                Some(Some(v)) => {
+                    FROM_FILE.store(true, Ordering::Relaxed);
+                    if crate::redraw::PLANES.swap(v, Ordering::Relaxed) != v {
+                        crate::redraw::dirty();
+                    }
+                }
+                Some(None) => tracing::warn!("config: direct_scanout is \"any\", \"same\", \"off\" or \"all\""),
+                None => {
+                    if FROM_FILE.swap(false, Ordering::Relaxed) {
+                        crate::redraw::PLANES.store(1, Ordering::Relaxed);
+                        crate::redraw::dirty();
+                    }
+                }
+            }
+        }
         // (as wide as a gap can be and still leave a window between two on a small screen)
         self.look = Look { gap_in: c.look.gap_in.clamp(0, 300), gap_out: c.look.gap_out.clamp(0, 300), border: c.look.border.clamp(0, 20) };
         self.active_color = config::color(&c.look.border_active, [0.54, 0.71, 0.98, 1.0]);
@@ -2533,6 +2554,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if let Some(p) = self.wm.ipc.path.as_ref() {
             c.env("BEDROCK_SOCKET", p);
         }
+        if std::env::var_os("GTK_USE_PORTAL").is_none() && config::strata_picks() {
+            c.env("GTK_USE_PORTAL", "1");
+        }
         c.stdin(std::process::Stdio::null());
         // (on its own: a program started here isn't a child left to wait for)
         unsafe {
@@ -2684,7 +2708,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             } else if let Some(m) = home.filter(|m| m.is_file()) {
                 vec![format!("'{}' start --login", m.display().to_string().replace('\'', "'\\''"))]
             } else {
-                Vec::new()
+                // (Bedrock on its own: the first time a settings file to start from and the keys on
+                // screen, as an empty screen said nothing. After that what the file says)
+                crate::first::begin(&self.wm.config).into_iter().collect()
             }
         });
         for cmd in list {
@@ -3278,10 +3304,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     "all" => 2,
                     "normal" | "" => 1,
                     "none" => 0,
-                    _ => return Err("planes: all, normal or none".into()),
+                    "same" => 3,
+                    _ => return Err("planes: all, normal, same or none".into()),
                 };
                 crate::redraw::PLANES.store(v, std::sync::atomic::Ordering::Relaxed);
-                tracing::info!("planes {}", ["none: everything drawn into each screen's picture", "normal: a fullscreen window and the pointer straight on screen", "all: overlay planes too"][v as usize]);
+                tracing::info!("planes {}", ["none: everything drawn into each screen's picture", "normal: a fullscreen window and the pointer straight on screen", "all: overlay planes too", "same: as normal, but only a window whose picture has the screen's own pixel format"][v as usize]);
                 // (every screen drawn whole again, so what sat on a plane is in the picture at once)
                 self.wm.ipc_dirty = true;
                 for o in self.outputs() { self.backend_data.reset_buffers(&o); }
@@ -3292,6 +3319,17 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let n: u32 = arg.trim().parse().map_err(|_| "repaint-delay: a number from 0 to 900 (thousandths of the time between two refreshes)".to_string())?;
                 crate::redraw::DELAY.store(n.min(900), std::sync::atomic::Ordering::Relaxed);
                 tracing::info!("repaint-delay {}: the next picture is drawn {}", n.min(900), if n == 0 { "as soon as a refresh has come".to_string() } else { format!("{:.0} % of the way to the next refresh", n.min(900) as f64 / 10.0) });
+            }
+            // (screen-share frames drawn on the graphics card when the app brings a picture there, or
+            // plain memory only as it was: for telling apart what a broken share comes from)
+            "share-card" => {
+                let on = match arg.trim() {
+                    "on" | "1" => true,
+                    "off" | "0" => false,
+                    _ => return Err("share-card: on or off".into()),
+                };
+                self.share_card_set(on);
+                tracing::info!("share-card {}: {}", if on { "on" } else { "off" }, if on { "frames of new shares are drawn on the graphics card when the app can take them" } else { "shares get plain memory only (one going on moves over at its next frame)" });
             }
             "debug-frames" => {
                 let t = &crate::redraw::FRAME_TRACE;
@@ -4397,8 +4435,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
     /// a mouse button with a shortcut on it (#85): done. false: none on it, or "none": the app's click
     pub fn wm_button_key(&mut self, m: &smithay::input::keyboard::ModifiersState, code: u32) -> bool {
-        let Some(combo) = Combo::button(m, code) else { return false };
-        let Some(act) = self.wm.binds.iter().find(|(c, _)| *c == combo).map(|b| b.1.clone()) else { return false };
+        let on = |c: Option<Combo>| self.wm.binds.iter().find(|b| Some(b.0) == c).map(|b| b.1.clone());
+        let Some(act) = on(Combo::button(m, code)).or_else(|| Combo::button_else(m, code).and_then(|c| on(Some(c)))) else { return false };
         if act.trim() == "none" {
             return false;
         }

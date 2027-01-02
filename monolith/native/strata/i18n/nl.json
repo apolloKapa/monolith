@@ -1464,5 +1464,16 @@
  "←  →  the others": "",
  "←  →  the {} selected": "",
  "✓ It matches: this is the file they made ({})": "",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": ""
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "",
+ "The right-click menu": "Het rechtsklikmenu",
+ "Compress and extract in their own colour": "Comprimeren en uitpakken in een eigen kleur",
+ "“{}” and “{}” in a colour that stands out, easier to spot": "“{}” en “{}” in een opvallende kleur, makkelijker te vinden",
+ "Mount": "Koppelen",
+ "Unmount": "Ontkoppelen",
+ "Safely remove": "Veilig verwijderen",
+ "{} free of {}": "{} vrij van {}",
+ "Not mounted": "Niet gekoppeld",
+ "Switched off: the drive can be taken out": "Uitgeschakeld: de schijf kan eruit",
+ "This drive holds the system": "Op deze schijf staat het systeem",
+ "Lets go of every part of the drive and switches it off, so it can be pulled out": "Ontkoppelt elk deel van de schijf en schakelt hem uit, zodat hij eruit kan"
 }

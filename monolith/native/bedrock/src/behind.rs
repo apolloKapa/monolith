@@ -282,11 +282,11 @@ pub fn placed(output: &Output, base: usize) {
 /// screen (its title bar too), rounded `r`, shown in `rows` of it (logical, from its top). None:
 /// not asked for now, or no picture to be had (the wallpaper's own is used then, as before)
 #[allow(clippy::too_many_arguments)]
-pub fn window_lens<R: RoundRenderer>(renderer: &mut R, mine: &mut Mine, whole: Rectangle<f64, Physical>, part: Option<Rectangle<f64, Physical>>, rows: Option<(f32, f32)>, r: f32, far: f32, scale: f64, alpha: f32) -> Option<Lens> {
+pub fn window_lens<R: RoundRenderer>(renderer: &mut R, mine: &mut Mine, whole: Rectangle<f64, Physical>, part: Option<(Rectangle<f64, Physical>, f32)>, rows: Option<(f32, f32)>, r: f32, far: f32, scale: f64, alpha: f32) -> Option<Lens> {
     let (output, level, grown) = WINDOWS.with_borrow(|w| Some((w.output.clone()?, w.now?, w.grown)))?;
-    // (a part of the window alone: square, its own box)
+    // (a part of the window alone: its own box and corners)
     let (at, r, rows) = match part {
-        Some(p) => (p, 0.0, None),
+        Some((p, r)) => (p, r, None),
         None => (whole, r, rows),
     };
     // (the glass lies where the window is seen, and shows what's there: it isn't made smaller with the rest)

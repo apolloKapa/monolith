@@ -544,7 +544,7 @@ pub fn who(p: &mut Painter, pm: &mut PixmapMut, s: f32, v: &Who) -> Vec<(f32, f3
     hits.push((gx, mid - 24.0, 48.0, 48.0, GO));
     // sleep, restart, power off: held, a button opens up with its name and fills red from the left
     let by = top + fh + 14.0;
-    let items = [("bedtime", "Hold to sleep", SLEEP), ("restart_alt", "Hold to restart", REBOOT), ("power_settings_new", "Hold to power off", OFF)];
+    let items = [("bedtime", crate::power::word("Hold to sleep"), SLEEP), ("restart_alt", crate::power::word("Hold to restart"), REBOOT), ("power_settings_new", crate::power::word("Hold to power off"), OFF)];
     let widths: Vec<f32> = items.iter().map(|(_, name, id)| match v.hold { Some((h, open, _)) if h == *id => 44.0 + (p.width_k(name, 13.0 * s, 3) / s + 56.0 - 44.0) * open, _ => 44.0 }).collect();
     let mut bx = cx - (widths.iter().sum::<f32>() + 2.0 * 10.0) / 2.0;
     let on_err = p.colors.m("on_error", (255, 255, 255), 1.0);

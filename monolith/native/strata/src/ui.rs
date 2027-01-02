@@ -1006,14 +1006,14 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         };
         match crate::smaller::missing(&small) {
             Some(why) => { menu::Item::new(ic::COMPRESS, name).on(false).show(ui, sh).on_disabled_hover_text(why); }
-            None => if menu::item(ui, sh, ic::COMPRESS, name).on_hover_text(tr("Takes less room, or fits a size you choose")).clicked() {
+            None => if menu::Item::new(ic::COMPRESS, name).accent(sh.settings.pack_colour).show(ui, sh).on_hover_text(tr("Takes less room, or fits a size you choose")).clicked() {
                 sh.act(Action::CompressAsk(small, dir.clone()));
                 ui.close();
             }
         }
     }
     if !pack.is_empty() {
-        menu::sub(ui, sh, ic::COMPRESS, tr("Compress to"), |ui, sh| {
+        menu::sub_of(ui, sh, menu::Item::new(ic::COMPRESS, tr("Compress to")).accent(sh.settings.pack_colour), |ui, sh| {
             menu::bare(ui);
             ui.set_min_width(130.0);
             for t in &pack {
@@ -1026,7 +1026,7 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
             quality_menu(ui, sh);
         });
     }
-    if sel.iter().all(|e| e.kind == Kind::Archive && !e.is_dir) && menu::item(ui, sh, ic::EXTRACT, tr("Extract here")).clicked() {
+    if sel.iter().all(|e| e.kind == Kind::Archive && !e.is_dir) && menu::Item::new(ic::EXTRACT, tr("Extract here")).accent(sh.settings.pack_colour).show(ui, sh).clicked() {
         sh.act(Action::Extract(paths.clone(), dir.clone()));
         ui.close();
     }
@@ -1117,13 +1117,84 @@ fn folder_more(ui: &mut Ui, sh: &mut Sh, dir: &Path, here: bool) {
     });
 }
 
+/// a drive's menu in the side bar: open it, mount it or let it go, take the whole drive out
+/// safely, and what it is
+fn drive_menu(ui: &mut Ui, sh: &mut Sh, id: PaneId, d: &places::Drive, can_eject: bool, busy: bool) {
+    ui.set_min_width(210.0);
+    let phone = places::is_phone(&d.device);
+    // (how full it is, over the rows)
+    match &d.mount {
+        Some(m) => {
+            if let Some((free, whole)) = places::space_soon(m, ui.ctx()) {
+                menu::title(ui, sh, &trf("{} free of {}", &[&(util::size_text(free)), &(util::size_text(whole))]));
+            }
+        }
+        None if phone => {}
+        None => menu::title(ui, sh, tr("Not mounted")),
+    }
+    match &d.mount {
+        Some(m) => {
+            if menu::item(ui, sh, ic::OPEN, tr("Open")).clicked() {
+                sh.act(Action::Go(id, Place::Dir(m.clone())));
+                ui.close();
+            }
+            if menu::item(ui, sh, ic::TAB, tr("Open in a new tab")).clicked() {
+                sh.act(Action::NewTab(Place::Dir(m.clone())));
+                ui.close();
+            }
+            if menu::item(ui, sh, ic::WINDOW, tr("Open in a new window")).clicked() {
+                sh.act(Action::WindowAt(m.clone()));
+                ui.close();
+            }
+            menu::sep(ui);
+            if menu::item(ui, sh, ic::TERMINAL, tr("Open a terminal here")).clicked() {
+                sh.act(Action::Terminal(m.clone()));
+                ui.close();
+            }
+            if menu::item(ui, sh, ic::PATH, tr("Copy path")).clicked() {
+                sh.act(Action::CopyText(m.to_string_lossy().into_owned(), crate::app::paths_said(1)));
+                ui.close();
+            }
+        }
+        None => {
+            // (a phone is opened, not mounted, in the words its row's tip has)
+            if menu::Item::new(ic::OPEN, if phone { tr("Open") } else { tr("Mount") }).on(!busy).show(ui, sh).clicked() {
+                sh.act(Action::Mount(d.device.clone()));
+                ui.close();
+            }
+        }
+    }
+    // (the system's own drive stays where it is: nothing to let go of)
+    let removable = d.removable && !phone && !d.device.is_empty() && d.mount.as_deref() != Some(Path::new("/"));
+    if can_eject || removable {
+        menu::sep(ui);
+    }
+    if can_eject && menu::Item::new(ic::EJECT, tr("Unmount")).on(!busy).show(ui, sh).clicked() {
+        sh.act(Action::Unmount(d.device.clone()));
+        ui.close();
+    }
+    if removable && menu::Item::new(ic::DRIVE, tr("Safely remove")).on(!busy).show(ui, sh).on_hover_text(tr("Lets go of every part of the drive and switches it off, so it can be pulled out")).clicked() {
+        sh.act(Action::Remove(d.device.clone()));
+        ui.close();
+    }
+    if let Some(m) = &d.mount {
+        menu::sep(ui);
+        if menu::item(ui, sh, ic::PROPERTIES, tr("Properties")).clicked() {
+            if let Some(e) = crate::dir::entry_of(m) {
+                sh.act(Action::Properties(vec![e]));
+            }
+            ui.close();
+        }
+    }
+}
+
 /// what can be done with all of the collection: in its menu in the side bar and on its empty part
 fn collection_menu(ui: &mut Ui, sh: &mut Sh) {
     if menu::item(ui, sh, ic::COPY, tr("Copy all of it to…")).clicked() {
         sh.act(Action::CollectionAsk(false));
         ui.close();
     }
-    if menu::item(ui, sh, ic::COMPRESS, tr("Compress all of it…")).clicked() {
+    if menu::Item::new(ic::COMPRESS, tr("Compress all of it…")).accent(sh.settings.pack_colour).show(ui, sh).clicked() {
         sh.act(Action::CollectionAsk(true));
         ui.close();
     }
@@ -3166,6 +3237,11 @@ fn settings_body(ui: &mut Ui, sh: &mut Sh, t: &Theme, page: usize) {
             });
         }
         "Menu items" => {
+            section(ui, &t, tr("The right-click menu"), |ui| {
+                if switch(ui, &t, &mut s.pack_colour, tr("Compress and extract in their own colour"), &trf("“{}” and “{}” in a colour that stands out, easier to spot", &[&tr("Compress to"), &tr("Extract here")]), true) {
+                    acts.push(Action::Save);
+                }
+            });
             section(ui, &t, tr("Your own menu items"), |ui| {
                 customs_editor(ui, &t, &mut sh.customs, &mut sh.editing, &mut acts);
             });
@@ -3684,6 +3760,11 @@ impl App {
                 if let (Some(m), Some(p)) = (&d.mount, resp.dnd_release_payload::<DragFiles>()) {
                     drop_files(ui, sh, p.0.clone(), m.clone());
                 }
+                if let (Some(m), true) = (&d.mount, resp.middle_clicked()) {
+                    sh.act(Action::NewTab(Place::Dir(m.clone())));
+                }
+                // (what can be done with a drive; it had no menu at all)
+                menu::on(&resp, sh, |ui, sh| drive_menu(ui, sh, id, &d, can_eject, busy));
                 if resp.hovered() {
                     let tip = match &d.mount {
                         Some(m) => match places::space_soon(m, ui.ctx()) {

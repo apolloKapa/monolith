@@ -638,6 +638,7 @@ if [ "$WALLPAPERS" != none ]; then
     esac
     # (after them: a random pick is only for a folder with no pictures in it yet)
     logo_wallpapers
+    distro_wallpapers
 elif [ "$UPDATE_ONLY" = true ]; then
     # (an update: wallpapers that couldn't be downloaded before. Not when None was picked in the
     # installer: they stay noted for the next update)

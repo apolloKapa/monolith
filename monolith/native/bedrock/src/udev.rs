@@ -282,6 +282,56 @@ impl Backend for UdevData {
         crate::screencopy::capture_gles(r.as_mut(), &state.space, output, pointer, upright, into)
     }
 
+    fn old_buffer(state: &mut AnvilState<UdevData>, dmabuf: &Dmabuf) -> bool {
+        // (as a linux-dmabuf picture is tried: on the main card, and marked as its)
+        if !state.card_ok() {
+            return false;
+        }
+        let primary = state.backend_data.primary_gpu;
+        let ok = state.backend_data.gpus.single_renderer(&primary).and_then(|mut r| r.import_dmabuf(dmabuf, None)).is_ok();
+        if ok {
+            dmabuf.set_node(primary);
+        }
+        ok
+    }
+
+    fn hdr_states(state: &AnvilState<UdevData>) -> Vec<(String, Option<crate::hdr::Caps>, bool)> {
+        let mut l = Vec::new();
+        for o in state.space.outputs() {
+            let Some(id) = o.user_data().get::<UdevOutputId>() else { continue };
+            let Some(s) = state.backend_data.backends.get(&id.device_id).and_then(|d| d.surfaces.get(&id.crtc)) else { continue };
+            l.push((o.name(), s.hdr_caps.filter(|c| c.can()), s.hdr));
+        }
+        l
+    }
+
+    fn vrr_states(state: &AnvilState<UdevData>) -> Vec<(String, bool, bool)> {
+        use smithay::backend::drm::VrrSupport;
+        let mut l = Vec::new();
+        for o in state.space.outputs() {
+            let Some(id) = o.user_data().get::<UdevOutputId>() else { continue };
+            let Some(s) = state.backend_data.backends.get(&id.device_id).and_then(|d| d.surfaces.get(&id.crtc)) else { continue };
+            let conn = s.connector;
+            let (can, on) = s.drm_output.with_compositor(|c| (!matches!(c.vrr_supported(conn), Ok(VrrSupport::NotSupported) | Err(_)), c.vrr_enabled()));
+            l.push((o.name(), can, on));
+        }
+        l
+    }
+
+    fn capture_card(
+        state: &mut AnvilState<UdevData>,
+        output: &Output,
+        pointer: Option<crate::screencopy::PointerShot>,
+        onto: &mut smithay::backend::allocator::dmabuf::Dmabuf,
+    ) -> Result<crate::screencopy::Mark, String> {
+        if !state.card_ok() {
+            return Err("the graphics card is being set up anew".into());
+        }
+        let primary = state.backend_data.primary_gpu;
+        let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
+        crate::screencopy::capture_card_gles(r.as_mut(), &state.space, output, pointer, onto)
+    }
+
     fn capture_changed(
         state: &mut AnvilState<UdevData>,
         output: &Output,
@@ -367,59 +417,84 @@ impl Backend for UdevData {
     }
 
     fn reconfigure(state: &mut AnvilState<UdevData>, name: &str, old: &crate::config::OutputConf, new: &crate::config::OutputConf) -> Result<(), String> {
-        let on_now = state.space.outputs().any(|o| o.name() == name) || state.backend_data.mirrors.iter().any(|(o, _)| o.name() == name);
-        let want_on = new.enabled != Some(false);
-        let backends = &state.backend_data.backends;
-        let found = backends.iter().find_map(|(node, d)| {
-            d.drm_scanner
-                .crtcs()
-                .find(|(info, _)| port_name(backends, *node, info) == name)
-                .map(|(info, crtc)| (*node, info.clone(), crtc))
-        });
-        // (the mode asked for as setting the screen up picks it: a size alone is its fastest rate.
-        // A slower one in use was taken as it, and the fastest came only at the next plug-in (#502))
-        let want = new.mode_wanted().map(|(w, h, r)| {
-            let fastest = found.as_ref().and_then(|(_, info, _)| info.modes().iter().map(|m| WlMode::from(*m)).filter(|m| m.size.w == w && m.size.h == h).map(|m| m.refresh).max());
-            (w, h, r.or(fastest))
-        });
-        let fits = |c: WlMode, (w, h, r): (i32, i32, Option<i32>)| c.size.w == w && c.size.h == h && r.is_none_or(|r| (c.refresh - r).abs() <= 5);
-        let live = state.space.outputs().find(|o| o.name() == name).or_else(|| state.backend_data.mirrors.iter().map(|(o, _)| o).find(|o| o.name() == name)).and_then(|o| o.current_mode());
-        // (by the mode in use, not by the settings before: a reload had them say the new one
-        // already, and the screen was only moved, never switched to it (#504))
-        let mode_changed = match (want, live) {
-            (Some(want), Some(c)) => !fits(c, want),
-            (Some(_), None) => true,
-            (None, _) => old.mode_wanted().is_some(),
-        };
-        // (showing another screen, or back to a screen of its own: set up again as that)
-        let mode_changed = mode_changed || old.mirror_of() != new.mirror_of();
-        if on_now && want_on && !mode_changed {
-            // (one showing another has no place of its own to move to)
-            // (but for one whose other screen is unplugged: it's a desktop of its own for now)
-            if state.backend_data.mirrors.iter().any(|(o, _)| o.name() == name) {
-                return Ok(());
-            }
-            return crate::outman::place_live(state, name, new);
-        }
-        // (switched on or off, or a new mode: the screen set up again, as when it's plugged in)
-        let Some((node, info, crtc)) = found else { return Err(format!("{name}: not connected")) };
-        if on_now {
-            state.connector_disconnected(node, info.clone(), crtc);
-        }
-        if want_on {
-            state.connector_connected(node, info, crtc);
-            let Some(now) = state.space.outputs().find(|o| o.name() == name).or_else(|| state.backend_data.mirrors.iter().map(|(o, _)| o).find(|o| o.name() == name)).cloned() else {
-                return Err(format!("{name}: couldn't be set up"));
+        /// its mode, place, scale, turn, what it shows, when it follows its frames
+        fn screen(state: &mut AnvilState<UdevData>, name: &str, old: &crate::config::OutputConf, new: &crate::config::OutputConf) -> Result<(), String> {
+            let on_now = state.space.outputs().any(|o| o.name() == name) || state.backend_data.mirrors.iter().any(|(o, _)| o.name() == name);
+            let want_on = new.enabled != Some(false);
+            let backends = &state.backend_data.backends;
+            let found = backends.iter().find_map(|(node, d)| {
+                d.drm_scanner
+                    .crtcs()
+                    .find(|(info, _)| port_name(backends, *node, info) == name)
+                    .map(|(info, crtc)| (*node, info.clone(), crtc))
+            });
+            // (the mode asked for as setting the screen up picks it: a size alone is its fastest rate.
+            // A slower one in use was taken as it, and the fastest came only at the next plug-in (#502))
+            let want = new.mode_wanted().map(|(w, h, r)| {
+                let fastest = found.as_ref().and_then(|(_, info, _)| info.modes().iter().map(|m| WlMode::from(*m)).filter(|m| m.size.w == w && m.size.h == h).map(|m| m.refresh).max());
+                (w, h, r.or(fastest))
+            });
+            let fits = |c: WlMode, (w, h, r): (i32, i32, Option<i32>)| c.size.w == w && c.size.h == h && r.is_none_or(|r| (c.refresh - r).abs() <= 5);
+            let live = state.space.outputs().find(|o| o.name() == name).or_else(|| state.backend_data.mirrors.iter().map(|(o, _)| o).find(|o| o.name() == name)).and_then(|o| o.current_mode());
+            // (by the mode in use, not by the settings before: a reload had them say the new one
+            // already, and the screen was only moved, never switched to it (#504))
+            let mode_changed = match (want, live) {
+                (Some(want), Some(c)) => !fits(c, want),
+                (Some(_), None) => true,
+                (None, _) => old.mode_wanted().is_some(),
             };
-            // (on, but at another mode than the one asked for (the screen's own, as it hasn't
-            // that one): said, not saved as done (#501))
-            if let (Some(want), Some(c)) = (want, now.current_mode()) {
-                if !fits(c, want) {
-                    return Err(format!("{name}: {}x{} isn't available ({}x{}@{:.3} in use)", want.0, want.1, c.size.w, c.size.h, c.refresh as f64 / 1000.0));
+            // (showing another screen, or back to a screen of its own: set up again as that)
+            let mode_changed = mode_changed || old.mirror_of() != new.mirror_of();
+            // (when it follows its frames: for the screen as it is, from its next picture)
+            if let Some((node, _, crtc)) = &found {
+                if let Some(s) = state.backend_data.backends.get_mut(node).and_then(|d| d.surfaces.get_mut(crtc)) {
+                    if s.vrr != new.vrr_mode() {
+                        s.vrr = new.vrr_mode();
+                        s.vrr_can = None;
+                        crate::redraw::dirty();
+                    }
                 }
             }
+            if on_now && want_on && !mode_changed {
+                // (one showing another has no place of its own to move to)
+                // (but for one whose other screen is unplugged: it's a desktop of its own for now)
+                if state.backend_data.mirrors.iter().any(|(o, _)| o.name() == name) {
+                    return Ok(());
+                }
+                return crate::outman::place_live(state, name, new);
+            }
+            // (switched on or off, or a new mode: the screen set up again, as when it's plugged in)
+            let Some((node, info, crtc)) = found else { return Err(format!("{name}: not connected")) };
+            if on_now {
+                state.connector_disconnected(node, info.clone(), crtc);
+            }
+            if want_on {
+                state.connector_connected(node, info, crtc);
+                let Some(now) = state.space.outputs().find(|o| o.name() == name).or_else(|| state.backend_data.mirrors.iter().map(|(o, _)| o).find(|o| o.name() == name)).cloned() else {
+                    return Err(format!("{name}: couldn't be set up"));
+                };
+                // (on, but at another mode than the one asked for (the screen's own, as it hasn't
+                // that one): said, not saved as done (#501))
+                if let (Some(want), Some(c)) = (want, now.current_mode()) {
+                    if !fits(c, want) {
+                        return Err(format!("{name}: {}x{} isn't available ({}x{}@{:.3} in use)", want.0, want.1, c.size.w, c.size.h, c.refresh as f64 / 1000.0));
+                    }
+                }
+            }
+            Ok(())
         }
-        Ok(())
+        screen(state, name, old, new)?;
+        // (HDR as the new settings have it, for the screen as it is now. That it can't be is only
+        // a failure of this change when this change asked for it: a screen whose HDR went away
+        // (switched off in its own menu) must still take a new scale or place)
+        match state.hdr_sync(name, new, false) {
+            Err(e) if new.hdr == Some(true) && old.hdr != Some(true) => Err(e),
+            Err(e) => {
+                warn!("{e}");
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
     }
 
     fn underscan(state: &mut AnvilState<UdevData>) -> serde_json::Value {
@@ -522,6 +597,7 @@ impl Backend for UdevData {
 
 pub fn run_udev() {
     crate::redraw::delay_from_env();
+    crate::share::card_from_env();
     let mut event_loop = EventLoop::try_new().unwrap();
     let mut display = Display::new().unwrap();
     // (libwayland keeps 4 KB for an app that's busy and drops it when that fills: the shell
@@ -704,6 +780,8 @@ pub fn run_udev() {
                 });
                 // (the night light's colours: another desktop may have set its own)
                 data.handle.insert_idle(|data| data.gamma_again());
+                // (and HDR: told again, whatever was done to the screens meanwhile)
+                data.handle.insert_idle(|data| data.hdr_again());
             }
         })
         .unwrap();
@@ -811,6 +889,7 @@ pub fn run_udev() {
 
     // init dmabuf support with format list from our primary gpu
     let dmabuf_formats = renderer.dmabuf_formats();
+    let old_formats = crate::olddrm::formats(dmabuf_formats.iter().copied());
     let default_feedback = DmabufFeedbackBuilder::new(primary_gpu.dev_id(), dmabuf_formats)
         .build()
         .unwrap();
@@ -818,6 +897,15 @@ pub fn run_udev() {
     let global = dmabuf_state
         .create_global_with_default_feedback::<AnvilState<UdevData>>(&display_handle, &default_feedback);
     state.backend_data.dmabuf_state = Some((dmabuf_state, global));
+    // (wl_drm for apps older than that, on the same card: the graphics library offers none now)
+    if let Some(path) = primary_gpu
+        .node_with_type(NodeType::Render)
+        .and_then(|n| n.ok())
+        .and_then(|n| n.dev_path())
+        .or_else(|| primary_gpu.dev_path())
+    {
+        crate::olddrm::init::<UdevData>(&display_handle, path.to_string_lossy().into_owned(), old_formats);
+    }
 
     let gpus = &mut state.backend_data.gpus;
     state
@@ -964,6 +1052,92 @@ pub fn run_udev() {
     }
     // (what follows is leaving: not a stuck loop)
     crate::watchdog::done();
+    // (the screens in HDR told they're plain again: the login screen after this draws as one)
+    state.hdr_leave();
+}
+
+impl AnvilState<UdevData> {
+    /// HDR as a screen's settings have it: the screen told (or told it's plain again), and drawn
+    /// that way from its next picture. `force`: told even when nothing changed here (set up anew,
+    /// back from another session). Err: it was wanted and can't be
+    fn hdr_sync(&mut self, name: &str, conf: &crate::config::OutputConf, force: bool) -> Result<(), String> {
+        let Some(id) = self.space.outputs().find(|o| o.name() == name).and_then(|o| o.user_data().get::<UdevOutputId>().cloned()) else {
+            // (off, or showing another screen's picture: no HDR of its own)
+            if crate::hdr::on(name) {
+                crate::hdr::set(name, None);
+                crate::colorman::changed();
+            }
+            return Ok(());
+        };
+        let primary = self.backend_data.primary_gpu;
+        let Some(d) = self.backend_data.backends.get_mut(&id.device_id) else { return Ok(()) };
+        let Some(s) = d.surfaces.get_mut(&id.crtc) else { return Ok(()) };
+        let dev = d.drm_output_manager.device().device_fd();
+        let caps = s.hdr_caps.filter(|c| c.can());
+        let asked = conf.hdr == Some(true);
+        // (drawn by the card that shows it: the picture of its own is that card's)
+        let own_card = s.render_node.is_none_or(|n| n == primary);
+        let want = asked && caps.is_some() && own_card;
+        let was = crate::hdr::shown(name);
+        let told = if want == s.hdr && !force {
+            Ok(())
+        } else if !want && !s.hdr && !crate::hdr::sent(dev, s.connector) {
+            Ok(())
+        } else {
+            crate::hdr::send(dev, s.connector, caps.as_ref().filter(|_| want))
+        };
+        let r = match told {
+            Ok(()) => {
+                if s.hdr != want {
+                    info!("{name}: HDR {}", if want { "on" } else { "off" });
+                }
+                s.hdr = want;
+                Ok(())
+            }
+            Err(e) => {
+                s.hdr = false;
+                Err(format!("{name}: HDR couldn't be switched: {e}"))
+            }
+        };
+        let now = caps.filter(|_| s.hdr).map(|c| (c, crate::hdr::white(conf.hdr_brightness, &c)));
+        if now != was {
+            crate::hdr::set(name, now);
+            crate::colorman::changed();
+            crate::redraw::dirty();
+        }
+        r?;
+        if asked && caps.is_none() {
+            return Err(format!("{name}: this screen doesn't take HDR (or HDR is off in the screen's own menu)"));
+        }
+        if asked && !own_card {
+            return Err(format!("{name}: no HDR on a screen that another graphics card draws for"));
+        }
+        Ok(())
+    }
+
+    /// back from another session: the screens in HDR told again
+    fn hdr_again(&mut self) {
+        let names: Vec<String> = self.space.outputs().map(|o| o.name()).filter(|n| crate::hdr::on(n)).collect();
+        for n in names {
+            let conf = self.wm.config.output.get(&n).cloned().unwrap_or_default();
+            if let Err(e) = self.hdr_sync(&n, &conf, true) {
+                warn!("{e}");
+            }
+        }
+    }
+
+    /// leaving: every screen in HDR told it's plain again
+    fn hdr_leave(&mut self) {
+        for d in self.backend_data.backends.values_mut() {
+            let dev = d.drm_output_manager.device().device_fd();
+            for s in d.surfaces.values_mut().filter(|s| s.hdr) {
+                if let Err(e) = crate::hdr::send(dev, s.connector, None) {
+                    warn!("hdr: a screen couldn't be told it's plain again: {e}");
+                }
+                s.hdr = false;
+            }
+        }
+    }
 }
 
 impl DrmLeaseHandler for AnvilState<UdevData> {
@@ -1106,9 +1280,63 @@ struct SurfaceData {
     last_vblank: Option<(Instant, u64)>,
     /// frames turned down one after the other (frame_refused)
     refused: u32,
+    /// the screen's plug, and when the screen follows its frames (variable refresh rate)
+    connector: connector::Handle,
+    vrr: crate::config::Vrr,
+    /// whether screen and card can at all, asked once (None: not asked yet)
+    vrr_can: Option<bool>,
+    /// what the screen says it can in HDR (None: nothing), and that it's been put in it
+    hdr_caps: Option<crate::hdr::Caps>,
+    hdr: bool,
 }
 
 impl SurfaceData {
+    /// Variable refresh rate as the settings have it for what's on the screen now: on while a
+    /// fullscreen window is there ("fullscreen"), always ("on"), or never. Takes effect with the
+    /// next picture. A screen or card that can't is asked once and left alone after
+    fn vrr_sync(&mut self, output: &Output) {
+        use crate::config::Vrr;
+        use smithay::backend::drm::VrrSupport;
+        let want = match self.vrr {
+            Vrr::Off => false,
+            Vrr::On => true,
+            Vrr::Fullscreen => output.user_data().get::<crate::shell::FullscreenSurface>().and_then(|f| f.get()).is_some(),
+        };
+        let now = self.drm_output.with_compositor(|c| c.vrr_enabled());
+        if want == now || (want && self.vrr_can == Some(false)) {
+            return;
+        }
+        let conn = self.connector;
+        let always = self.vrr == Vrr::On;
+        let r = self.drm_output.with_compositor(|c| {
+            if !want {
+                return c.use_vrr(false).map(|()| true).map_err(|e| e.to_string());
+            }
+            match c.vrr_supported(conn) {
+                Ok(VrrSupport::Supported) => c.use_vrr(true).map(|()| true).map_err(|e| e.to_string()),
+                // (HDMI: switching it blanks the screen for a moment. Done for "on", once; not each
+                // time a game goes fullscreen)
+                Ok(VrrSupport::RequiresModeset) if always => c.use_vrr(true).map(|()| true).map_err(|e| e.to_string()),
+                Ok(_) => Ok(false),
+                Err(e) => Err(e.to_string()),
+            }
+        });
+        match r {
+            Ok(true) => {
+                self.vrr_can = Some(true);
+                info!("{}: variable refresh rate {}", output.name(), if want { "on" } else { "off" });
+            }
+            Ok(false) => {
+                self.vrr_can = Some(false);
+                info!("{}: no variable refresh rate here (the screen or its cable can't, or it's off in the screen's own menu)", output.name());
+            }
+            Err(e) => {
+                self.vrr_can = Some(false);
+                warn!("{}: variable refresh rate couldn't be switched: {e}", output.name());
+            }
+        }
+    }
+
     /// A picture was handed to the screen and its refresh was never told of (a driver that lost
     /// it, a card that was reset): the library goes on taking that picture for "on its way", every
     /// later one waits behind it, and nothing says so: the screen stood still on its last picture
@@ -1774,9 +2002,23 @@ impl AnvilState<UdevData> {
                 queued: false,
                 last_vblank: None,
                 refused: 0,
+                connector: connector.handle(),
+                vrr: self.wm.config.output.get(&output.name()).map(|c| c.vrr_mode()).unwrap_or_default(),
+                vrr_can: None,
+                hdr_caps: crate::hdr::caps_of(device.drm_output_manager.device().device_fd(), connector.handle()),
+                hdr: false,
             };
 
             device.surfaces.insert(crtc, surface);
+            // (HDR as its settings have it; and a screen left in HDR by a session before this
+            // one, with none set here, told it's plain again)
+            let name = output.name();
+            self.handle.insert_idle(move |state| {
+                let conf = state.wm.config.output.get(&name).cloned().unwrap_or_default();
+                if let Err(e) = state.hdr_sync(&name, &conf, false) {
+                    warn!("{e}");
+                }
+            });
             // kick-off rendering
             self.handle.insert_idle(move |state| {
                 state.render_surface(node, crtc, state.clock.now());
@@ -1832,6 +2074,11 @@ impl AnvilState<UdevData> {
                 self.gamma.ramps.remove(&output.name());
                 if let Some(c) = self.gamma.active.remove(&output.name()) {
                     c.failed();
+                }
+                // (and its HDR picture: apps are told what's left to draw for)
+                if crate::hdr::on(&output.name()) {
+                    crate::hdr::set(&output.name(), None);
+                    crate::colorman::changed();
                 }
                 self.space.unmap_output(&output);
             }
@@ -2169,7 +2416,9 @@ impl AnvilState<UdevData> {
         let schedule_render = match submit_result {
             Ok(user_data) => {
                 if let Some(mut feedback) = user_data.flatten() {
-                    feedback.presented(clock, Refresh::fixed(frame_duration), seq as u64, flags);
+                    // (a screen following its frames: its fastest beat, said as that)
+                    let beat = if surface.drm_output.with_compositor(|c| c.vrr_enabled()) { Refresh::Variable(frame_duration) } else { Refresh::fixed(frame_duration) };
+                    feedback.presented(clock, beat, seq as u64, flags);
                 }
 
                 true
@@ -2318,6 +2567,7 @@ impl AnvilState<UdevData> {
     fn card_anew(&mut self) -> bool {
         crate::behind::forget();
         crate::zoom::forget();
+        crate::hdr::forget_pictures();
         crate::screencopy::forget();
         #[cfg(feature = "egl")]
         let main = self.backend_data.primary_gpu;
@@ -2967,13 +3217,38 @@ fn render_surface<'a>(
         _ => output_elements(output, space, custom_elements, renderer, show_window_preview),
     };
 
-    let frame_mode = if surface.disable_direct_scanout {
+    // (a screen in HDR: all of it, the pointer too, drawn into a picture of its own and shown
+    // through the last step (hdr.rs). Nothing on the display's planes: what they'd show isn't in
+    // the screen's terms)
+    let mut in_hdr = false;
+    let (elements, clear_color) = if mirror.is_none() && renderer.is_single() && crate::hdr::on(&output.name()) {
+        match crate::hdr::picture(renderer, output, &elements, clear_color) {
+            Some((el, states)) => {
+                in_hdr = true;
+                match scene_states.as_mut() {
+                    Some(s) => s.states.extend(states.states),
+                    None => scene_states = Some(states),
+                }
+                (vec![OutputRenderElements::Hdr(el)], clear_color)
+            }
+            None => (elements, clear_color),
+        }
+    } else {
+        (elements, clear_color)
+    };
+    let frame_mode = if surface.disable_direct_scanout || in_hdr {
         FrameFlags::empty()
     } else {
         match crate::redraw::PLANES.load(Ordering::Relaxed) {
             0 => FrameFlags::empty(),
-            1 => FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT,
-            _ => FrameFlags::DEFAULT,
+            // (a fullscreen window's picture goes straight on screen whatever its pixel format:
+            // the screen's own picture is 10-bit, nearly every game's is 8-bit, and held to
+            // "the same format only" no game ever got there (#147). The kernel is asked first
+            // each time; a no means it is drawn as before)
+            1 => FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT,
+            // (as it was up to 8.3.2, to compare with or to go back to: `bedrock msg planes same`)
+            3 => FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT,
+            _ => FrameFlags::DEFAULT | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY,
         }
     };
     if let Some(m) = mirror {
@@ -2982,6 +3257,7 @@ fn render_surface<'a>(
     if let Some(p) = part.filter(|_| !renderer.is_single()) {
         return render_scaled(surface, renderer, elements, clear_color, output, dnd_icon, cursor_status, space, p);
     }
+    surface.vrr_sync(output);
     let _part = crate::part::span(4);
     let (rendered, mut states) = surface
         .drm_output

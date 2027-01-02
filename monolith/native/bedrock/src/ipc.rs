@@ -463,6 +463,94 @@ fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, S
             state.apply_screens(vec![(name, c)])?;
             Ok(Value::Bool(true))
         }
+        // (variable refresh rate: {"DP-1": {"mode": "fullscreen", "can": true, "on": false}}; and a
+        // screen's way set, kept in outputs.toml: "off", "fullscreen", "on")
+        "vrrs" => Ok(Value::Object(
+            B::vrr_states(state)
+                .into_iter()
+                .map(|(name, can, on)| {
+                    let mode = state.wm.config.output.get(&name).map(|c| c.vrr_mode()).unwrap_or_default().name();
+                    (name, serde_json::json!({ "mode": mode, "can": can, "on": on }))
+                })
+                .collect(),
+        )),
+        "vrr" => {
+            let name = req["output"].as_str().ok_or("vrr: which screen (\"output\")?")?.to_string();
+            let mode = req["mode"].as_str().and_then(crate::config::Vrr::from_name).ok_or("vrr: \"mode\" is off, fullscreen or on")?;
+            let c = crate::config::OutputConf { vrr: Some(mode.name().to_string()), ..Default::default() };
+            state.apply_screens(vec![(name, c)])?;
+            Ok(Value::Bool(true))
+        }
+        // (HDR: {"DP-1": {"on": true, "can": true, "live": true, "max": 604, "brightness": 203, "most": 277}}.
+        // "on": as set; "live": the screen is in HDR right now; "most": the brightest the desktop's
+        // white can be set. And a screen's set: "on", "brightness" (cd/m²), kept in outputs.toml.
+        // With "try": on now but kept only once "hdr-keep" comes; not within "seconds" (15), it goes
+        // off again by itself, so a screen that went black with it comes back)
+        "hdrs" => Ok(Value::Object(
+            B::hdr_states(state)
+                .into_iter()
+                .map(|(name, caps, live)| {
+                    let c = state.wm.config.output.get(&name).cloned().unwrap_or_default();
+                    let v = match caps {
+                        Some(k) => serde_json::json!({ "on": c.hdr == Some(true), "can": true, "live": live, "max": k.max.round(), "brightness": crate::hdr::white(c.hdr_brightness, &k).round(), "most": crate::hdr::white(Some(1e9), &k).round() }),
+                        None => serde_json::json!({ "on": false, "can": false, "live": false }),
+                    };
+                    (name, v)
+                })
+                .collect(),
+        )),
+        "hdr" => {
+            let name = req["output"].as_str().ok_or("hdr: which screen (\"output\")?")?.to_string();
+            let (on, bright) = (req["on"].as_bool(), req["brightness"].as_f64());
+            if on.is_none() && bright.is_none() {
+                return Err("hdr: \"on\" (true or false) or \"brightness\" (cd/m²)".into());
+            }
+            crate::hdr::trial_end();
+            if on == Some(true) && req["try"].as_bool() == Some(true) {
+                // (for now only, nothing written: a PC restarted on a black screen logs in plain)
+                let old = state.wm.config.output.get(&name).cloned().unwrap_or_default();
+                let mut new = old.clone();
+                new.hdr = Some(true);
+                if let Some(b) = bright {
+                    new.hdr_brightness = Some(b.clamp(80.0, 500.0));
+                }
+                state.wm.config.output.insert(name.clone(), new.clone());
+                if let Err(e) = B::reconfigure(state, &name, &old, &new) {
+                    state.wm.config.output.insert(name.clone(), old.clone());
+                    let _ = B::reconfigure(state, &name, &new, &old);
+                    return Err(e);
+                }
+                let n = crate::hdr::trial_start(&name);
+                let secs = req["seconds"].as_u64().unwrap_or(15).clamp(2, 120);
+                let _ = state.handle.insert_source(smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_secs(secs)), move |_, _, state| {
+                    if let Some(name) = crate::hdr::trial_over(n) {
+                        tracing::info!("{name}: HDR wasn't kept: off again");
+                        let now = state.wm.config.output.get(&name).cloned().unwrap_or_default();
+                        let mut back = now.clone();
+                        back.hdr = None;
+                        state.wm.config.output.insert(name.clone(), back.clone());
+                        if let Err(e) = B::reconfigure(state, &name, &now, &back) {
+                            tracing::warn!("{e}");
+                        }
+                    }
+                    smithay::reexports::calloop::timer::TimeoutAction::Drop
+                });
+                return Ok(Value::Bool(true));
+            }
+            let c = crate::config::OutputConf { hdr: on, hdr_brightness: bright, ..Default::default() };
+            state.apply_screens(vec![(name, c)])?;
+            Ok(Value::Bool(true))
+        }
+        // (the HDR that was switched on to be tried stays: written to outputs.toml now)
+        "hdr-keep" => {
+            let Some(name) = crate::hdr::trial_end().then(|| req["output"].as_str().map(String::from)).flatten() else {
+                return Ok(Value::Bool(false));
+            };
+            let bright = state.wm.config.output.get(&name).and_then(|c| c.hdr_brightness);
+            let c = crate::config::OutputConf { hdr: Some(true), hdr_brightness: bright, ..Default::default() };
+            state.apply_screens(vec![(name, c)])?;
+            Ok(Value::Bool(true))
+        }
         "layers" => Ok(state.ipc_layers()),
         "workspaces" => Ok(state.ipc_workspaces()),
         "windows" => Ok(state.ipc_windows()),

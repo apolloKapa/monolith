@@ -1469,5 +1469,16 @@
  "←  →  the others": "←  →  the others",
  "←  →  the {} selected": "←  →  the {} selected",
  "✓ It matches: this is the file they made ({})": "✓ It matches: this is the file they made ({})",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum"
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum",
+ "The right-click menu": "The right-click menu",
+ "Compress and extract in their own colour": "Compress and extract in their own colour",
+ "“{}” and “{}” in a colour that stands out, easier to spot": "“{}” and “{}” in a colour that stands out, easier to spot",
+ "Mount": "Mount",
+ "Unmount": "Unmount",
+ "Safely remove": "Safely remove",
+ "{} free of {}": "{} free of {}",
+ "Not mounted": "Not mounted",
+ "Switched off: the drive can be taken out": "Switched off: the drive can be taken out",
+ "This drive holds the system": "This drive holds the system",
+ "Lets go of every part of the drive and switches it off, so it can be pulled out": "Lets go of every part of the drive and switches it off, so it can be pulled out"
 }

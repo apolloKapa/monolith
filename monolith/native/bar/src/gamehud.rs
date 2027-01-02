@@ -352,7 +352,8 @@ pub const PRESETS: &[Preset] = &[
 ];
 pub fn preset(id: &str) -> Vec<Key> { PRESETS.iter().find(|p| p.0 == id).map(|p| p.2.iter().map(|k| Key { code: k.0, label: k.1.into(), x: k.2, y: k.3, w: k.4 }).collect()).unwrap_or_default() }
 
-pub fn mouse_name(code: u32) -> Option<&'static str> { Some(match code { 272 => "LMB", 273 => "RMB", 274 => "MMB", 275 => "M4", 276 => "M5", _ => return None }) }
+pub fn mouse_name(code: u32) -> Option<&'static str> { Some(match code { 272 => "LMB", 273 => "RMB", 274 => "MMB", 275 => "M4", 276 => "M5",
+    277..=287 => ["M6", "M7", "M8", "M9", "M10", "M11", "M12", "M13", "M14", "M15", "M16"][code as usize - 277], _ => return None }) }
 
 /// the keys as set (never set: four, to start with)
 pub fn keys(v: &Value) -> Vec<Key> {

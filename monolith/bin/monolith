@@ -432,6 +432,7 @@ start() {
     # (Qt apps the shell starts take qt6ct's look, Monolith's colours: in Monolith's sessions only,
     # never for other desktops' logins (KDE Plasma's own theming))
     [ -n "${QT_QPA_PLATFORMTHEME:-}" ] || export QT_QPA_PLATFORMTHEME=qt6ct
+    strata_picks
     if ! native_on; then
         tell "the shell isn't installed" "Its program (monolith-bar) isn't in ~/.local/bin: the installer couldn't download or build it. Run \`monolith install --update\` in this terminal to install it."
         echo "Monolith's shell (monolith-bar) isn't installed: monolith install --update" >&2
@@ -440,7 +441,22 @@ start() {
     on_bedrock && rock_portals
     self=$(readlink -f "$0")
     if on_hyprland || on_mango || on_drift || on_sway || on_umbriel; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
-    else niri msg action spawn -- env "QT_QPA_PLATFORMTHEME=$QT_QPA_PLATFORMTHEME" sh "$self" native-run; fi
+    else niri msg action spawn -- env "QT_QPA_PLATFORMTHEME=$QT_QPA_PLATFORMTHEME" ${GTK_USE_PORTAL:+"GTK_USE_PORTAL=$GTK_USE_PORTAL"} sh "$self" native-run; fi
+}
+# Strata is the window apps open and save files in (Settings → Files): GTK 3 apps only ask for it
+# with this set, and showed GTK's own window. What the shell starts has it from here; on Bedrock what
+# its keys start too (Bedrock sets it), and on Hyprland they're told here
+strata_picks() {
+    [ -z "${GTK_USE_PORTAL:-}" ] || return 0
+    s="$HOME/.local/bin/strata"; [ -x "$s" ] || s=$(command -v strata) || return 0
+    case "$("$s" --chooser status 2>/dev/null)" in on*) ;; *) return 0 ;; esac
+    export GTK_USE_PORTAL=1
+    # (Qt's file windows as well, where the switch was on before it did those)
+    "$s" --chooser refresh >/dev/null 2>&1
+    if on_hyprland; then
+        hyprctl eval 'hl.env("GTK_USE_PORTAL", "1")' 2>/dev/null | grep -qx ok || hyprctl keyword env GTK_USE_PORTAL,1 >/dev/null 2>&1
+    fi
+    return 0
 }
 # Bedrock's screen sharing and global shortcuts: the portals' files, made when they aren't there (yours
 # are kept). Before the shell or any app starts, and when Bedrock is set up: a portal reads them
@@ -1444,7 +1460,9 @@ case "$1" in
             LC_ALL=C grep -qa 'logo-walls' "$b" || { echo "monolith wallpaper logo: this needs a newer Monolith (monolith update)" >&2; exit 1; }
             dir=$("$b" get wallpaper.dir 2>/dev/null | tr -d '"')
             case "$dir" in /*) ;; "~"*) dir="$HOME${dir#"~"}" ;; *) dir=$(walls_dir) ;; esac
-            exec "$b" logo-walls "$dir"
+            "$b" logo-walls "$dir" || exit
+            # (and those made for it, from Monolith's wallpaper pack)
+            exec sh "$here/shell/scripts/distro_walls.sh" "$dir"
         fi
         ipc wallpaper "${2:-next}" ${3:+"$3"} ;;
     profile) if [ -n "$2" ]; then ipc profile apply "$2"; else ipc profile list; fi ;;
@@ -1556,6 +1574,10 @@ case "$1" in
         conf="$HOME/.config/monolith/next.json"
         fav=$(sed -n 's/.*"pokes"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9-]*\)".*/\1/p' "$conf" 2>/dev/null | head -n 1 | tr 'A-Z' 'a-z')
         shiny=$(grep -q '"pokesShiny"[[:space:]]*:[[:space:]]*true' "$conf" 2>/dev/null && echo 1)
+        # (how big: small, large, huge. Settings' own look at it is always the usual size: its card
+        # draws it bigger or smaller itself)
+        size=$(sed -n 's/.*"pokesSize"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' "$conf" 2>/dev/null | head -n 1)
+        [ -z "${MONOLITH_POKES_KEEP:-}${MONOLITH_POKES_PLAIN:-}" ] || size=""
         # (Settings' preview, MONOLITH_POKES_KEEP a file: the one drawn last time again, while the
         # favourite, shiny and the tool are the same. A random one came new at every look, each a
         # different height, and the preset's card jumped about under the pointer)
@@ -1564,6 +1586,14 @@ case "$1" in
             cat "$keep"; exit 0
         fi
         poke() {
+            case "$size" in
+                small | large | huge)
+                    [ -n "$tool" ] && p=$(one_poke) && [ -n "$p" ] || return 1
+                    printf '%s\n' "$p" | python3 "$here/shell/scripts/pokes_size.py" "$size" || printf '%s\n' "$p" ;;
+                *) one_poke ;;
+            esac
+        }
+        one_poke() {
             case "$tool" in
                 pokemon-colorscripts)
                     if [ -n "$fav" ]; then pokemon-colorscripts -n "$fav" --no-title ${shiny:+-s} 2>/dev/null

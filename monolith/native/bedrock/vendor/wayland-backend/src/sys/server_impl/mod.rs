@@ -415,7 +415,9 @@ impl<D> InnerBackend<D> {
             std::mem::take(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()).pending_destructors);
         for (object, client_id, object_id) in pending_destructors {
             let handle = self.handle();
-            object.clone().destroyed(&handle, data, client_id, object_id);
+            // (Bedrock: see `contained`. These run after the C library's turn, so a panic here
+            // would unwind out of the event loop and end the session)
+            contained("the clearing up of something an app had", || object.clone().destroyed(&handle, data, client_id, object_id));
         }
 
         if ret < 0 {
@@ -1561,11 +1563,11 @@ unsafe extern "C" fn global_filter<D: 'static>(
     let global_id =
         InnerGlobalId { ptr: global as *mut wl_global, alive: global_udata.alive.clone() };
 
-    global_udata.handler.can_view(
-        ClientId { id: client_id },
-        &client_udata.data,
-        GlobalId { id: global_id },
-    )
+    // (Bedrock: see `contained`. A filter that panics hides its global from that app)
+    contained("whether an app may see a part of the desktop", || {
+        global_udata.handler.can_view(ClientId { id: client_id }, &client_udata.data, GlobalId { id: global_id })
+    })
+    .unwrap_or(false)
 }
 
 unsafe fn init_resource<D: 'static>(
@@ -1652,9 +1654,16 @@ unsafe extern "C" fn resource_dispatcher<D: 'static>(
                 let obj = unsafe { (*args.add(i)).o as *mut wl_resource };
                 let next_interface = arg_interfaces.next().unwrap_or(&ANONYMOUS_INTERFACE);
                 let id = if !obj.is_null() {
-                    ObjectId {
-                        id: unsafe { InnerObjectId::from_ptr(Some(next_interface), obj) }
-                            .expect("Received an invalid ID when parsing a message."),
+                    // (Bedrock: upstream's expect here stops the session; the app is refused)
+                    match unsafe { InnerObjectId::from_ptr(Some(next_interface), obj) } {
+                        Ok(id) => ObjectId { id },
+                        Err(_) => {
+                            eprintln!("bedrock: {}.{} came with an object that can't be read: only the app is closed", udata.interface.name, message_desc.name);
+                            if let Some(whose) = unsafe { client_id_from_ptr(client) } {
+                                unsafe { refuse(resource, &whose) };
+                            }
+                            return 0;
+                        }
                     }
                 } else {
                     // libwayland-server.so checks nulls for us
@@ -1722,22 +1731,46 @@ unsafe extern "C" fn resource_dispatcher<D: 'static>(
         return 0;
     };
 
+    // (Bedrock: a request that made an object and gave it no data, with no error said to the app:
+    // upstream panics here, outside `contained`, in a function called from C, which stops the
+    // whole session. Found 2 January 2027 with a refused wl_drm buffer. The one app is told and
+    // closed instead. Before the destroy below: the error is posted on this request's own object)
+    if let (Some((child_id, _)), None) = (&created, &ret) {
+        if client_id.alive.load(Ordering::Acquire) {
+            eprintln!("bedrock: {}.{} made {child_id} and gave it no data: a bug in Bedrock. Only the app it was for is closed", interface.name, message_desc.name);
+            unsafe { refuse(resource, &client_id) };
+        }
+    }
+
     if message_desc.is_destructor {
         ffi_dispatch!(wayland_server_handle(), wl_resource_destroy, resource);
     }
 
     match (created, ret) {
-        (Some((_, child_udata_ptr)), Some(child_data)) => unsafe {
-            (*child_udata_ptr).data = child_data;
-        },
-        (Some((child_id, _)), None) => {
-            // Accept a missing object data if a protocol error occurred (and the object is already dead)
-            if client_id.alive.load(Ordering::Acquire) {
-                panic!("Callback creating object {child_id} did not provide any object data.");
+        (Some((child_id, child_udata_ptr)), Some(child_data)) => {
+            if child_id.alive.load(Ordering::Acquire) {
+                // Safety: the object is alive, so its user data is
+                unsafe { (*child_udata_ptr).data = child_data };
+            } else {
+                // (Bedrock: the new object is gone already: its last event, a destructor, was sent
+                // inside the request that made it, and its user data was freed with it. Upstream
+                // writes into that freed memory here (a segfault, found the same day with
+                // wp_image_description_info_v1.done). Its data is told it's over, as it would
+                // have been, and dropped)
+                let whose = client_id.clone();
+                HANDLE.with(|&(ref state_arc, data_ptr)| {
+                    // Safety: the data pointer has been set by outside code and is valid
+                    let data = unsafe { &mut *(data_ptr as *mut D) };
+                    contained("the clearing up of something an app had", || {
+                        child_data.destroyed(&Handle { handle: InnerHandle { state: state_arc.clone() } }, data, ClientId { id: whose }, ObjectId { id: child_id })
+                    });
+                });
             }
         }
+        // (said above)
+        (Some(_), None) => {}
         (None, Some(_)) => {
-            panic!("An object data was returned from a callback not creating any object");
+            eprintln!("bedrock: {}.{} returned data for an object it didn't make (a bug in Bedrock; nothing is lost)", interface.name, message_desc.name);
         }
         (None, None) => {}
     }

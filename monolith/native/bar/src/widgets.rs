@@ -874,7 +874,7 @@ fn rounding_inset(spec: &Spec) -> Option<(f32, f32)> {
 pub fn blur_shape(spec: &Spec, feed: usize) -> Vec<(i32, i32, i32, i32)> {
     let (w, h) = (spec.w as i32, spec.h as i32);
     match (spec.kind.as_str(), spec.face.as_str()) {
-        ("clock", "analog" | "orbit") => { let side = w.min(h); let (ox, oy) = ((w - side) / 2, (h - side) / 2); crate::hub::blur_rects(side, side, side / 2).into_iter().map(|(x, y, ww, hh)| (x + ox, y + oy, ww, hh)).collect() }
+        ("clock", "analog" | "orbit") => { let side = w.min(h); let (ox, oy) = ((w - side) / 2, (h - side) / 2); crate::hub::round_rects(side, side, side / 2).into_iter().map(|(x, y, ww, hh)| (x + ox, y + oy, ww, hh)).collect() }
         ("notifications", _) => {
             let r = radius(&Spec { h: 54, ..spec.clone() });
             crate::wfaces::notification_rows(w as f32, h as f32, feed).into_iter().flat_map(|(_, ry, _, rh)| crate::hub::blur_rects(w, rh as i32, r).into_iter().map(move |(x, y, ww, hh)| (x, y + ry as i32, ww, hh))).collect()
@@ -891,6 +891,8 @@ pub fn blur_shape(spec: &Spec, feed: usize) -> Vec<(i32, i32, i32, i32)> {
                 Some((x0, y, x1 - x0 + 1, 1))
             }).collect()
         }
+        // (those whose shape is their own, round ones too, in any style)
+        _ if radius_base(spec).is_err() => crate::hub::round_rects(w, h, radius(spec)),
         _ => crate::hub::blur_rects(w, h, radius(spec)),
     }
 }

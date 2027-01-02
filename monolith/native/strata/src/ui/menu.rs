@@ -241,6 +241,21 @@ pub fn note(ui: &mut Ui, sh: &Sh, text: &str) {
     ui.painter().galley(pos2(rect.left() + left, rect.center().y - g.size().y / 2.0), g, sh.theme.dim);
 }
 
+/// The colour of a row made to stand out: the accent, when it is a colour. In a theme whose
+/// accent is a grey (or white, or black) like its text, a row in it looks like every other one:
+/// there Strata's own orange, as its highlights have it, a shade darker on a light theme
+pub fn standout(t: &Theme) -> Color32 {
+    let a = t.accent;
+    let (hi, lo) = (a.r().max(a.g()).max(a.b()) as i32, a.r().min(a.g()).min(a.b()) as i32);
+    if hi - lo >= 40 {
+        a
+    } else if t.dark {
+        Color32::from_rgb(255, 152, 0)
+    } else {
+        Color32::from_rgb(214, 110, 0)
+    }
+}
+
 /// one row of a menu
 pub struct Item<'a> {
     icons: ic::I,
@@ -251,6 +266,7 @@ pub struct Item<'a> {
     /// a tick (false) or a dot (true) in the picture column, and whether it is on
     mark: Option<(bool, bool)>,
     danger: bool,
+    accent: bool,
     faint: bool,
     on: bool,
     arrow: bool,
@@ -259,7 +275,7 @@ pub struct Item<'a> {
 
 impl<'a> Item<'a> {
     pub fn new(icons: ic::I, label: &'a str) -> Item<'a> {
-        Item { icons, pic: None, label, keys: String::new(), mark: None, danger: false, faint: false, on: true, arrow: false, open: false }
+        Item { icons, pic: None, label, keys: String::new(), mark: None, danger: false, accent: false, faint: false, on: true, arrow: false, open: false }
     }
 
     /// the keys of a command, at the row's right
@@ -287,6 +303,13 @@ impl<'a> Item<'a> {
         self
     }
 
+    /// in the accent colour, words and picture: a row to find at a glance (`yes`: the setting for
+    /// it is on)
+    pub fn accent(mut self, yes: bool) -> Self {
+        self.accent = yes;
+        self
+    }
+
     /// greyed when not
     pub fn on(mut self, on: bool) -> Self {
         self.on = on;
@@ -302,7 +325,7 @@ impl<'a> Item<'a> {
         lead(ui, sh);
         let bare = rows(ui, |s| s.bare) && self.mark.is_none();
         let (text, dim, error, r) = (sh.theme.text, sh.theme.dim, sh.theme.error, row_round(&sh.theme));
-        let ink = if self.danger { error } else if self.faint { dim } else { text };
+        let ink = if self.danger { error } else if self.faint { dim } else if self.accent { standout(&sh.theme) } else { text };
         let px = (PIC * ui.ctx().pixels_per_point()).round() as u32;
         let tex = match (&self.pic, bare || self.mark.is_some()) {
             (_, true) => None,

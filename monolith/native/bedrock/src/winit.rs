@@ -87,6 +87,9 @@ impl DmabufHandler for AnvilState<WinitData> {
 }
 delegate_dmabuf!(AnvilState<WinitData>);
 
+/// what the test screen says it can in HDR (BEDROCK_TEST_HDR)
+const TEST_CAPS: crate::hdr::Caps = crate::hdr::Caps { pq: true, bt2020: true, max: 603.666, avg: 276.782, min: 0.0001 };
+
 impl Backend for WinitData {
     // (worked out from the host's pointer places, on_pointer_move_absolute_windowed)
     const HAS_RELATIVE_MOTION: bool = true;
@@ -98,6 +101,38 @@ impl Backend for WinitData {
         into: &mut dyn FnMut(&[u8], smithay::utils::Size<i32, smithay::utils::Buffer>) -> Result<(), String>,
     ) -> Result<(), String> {
         crate::screencopy::capture_gles(state.backend_data.backend.renderer(), &state.space, output, pointer, upright, into)
+    }
+    /// (the nested window has no HDR. BEDROCK_TEST_HDR=1 says its screen can (the owner's main
+    /// screen's numbers), and draws it through the last step when it's set to: what then shows in
+    /// the window is what a real screen would be sent, to be measured)
+    fn old_buffer(state: &mut AnvilState<WinitData>, dmabuf: &Dmabuf) -> bool {
+        state.backend_data.backend.renderer().import_dmabuf(dmabuf, None).is_ok()
+    }
+
+    /// (the nested window has no HDR; see below)
+    fn hdr_states(state: &AnvilState<WinitData>) -> Vec<(String, Option<crate::hdr::Caps>, bool)> {
+        if std::env::var_os("BEDROCK_TEST_HDR").is_none() {
+            return Vec::new();
+        }
+        state.space.outputs().map(|o| (o.name(), Some(TEST_CAPS), crate::hdr::on(&o.name()))).collect()
+    }
+
+    /// (the nested window has no variable refresh rate. BEDROCK_TEST_VRR=1 says its screens can,
+    /// so the setting and Settings' row can be tried without real screens)
+    fn vrr_states(state: &AnvilState<WinitData>) -> Vec<(String, bool, bool)> {
+        if std::env::var_os("BEDROCK_TEST_VRR").is_none() {
+            return Vec::new();
+        }
+        state.space.outputs().map(|o| (o.name(), true, false)).collect()
+    }
+
+    fn capture_card(
+        state: &mut AnvilState<WinitData>,
+        output: &Output,
+        pointer: Option<crate::screencopy::PointerShot>,
+        onto: &mut smithay::backend::allocator::dmabuf::Dmabuf,
+    ) -> Result<crate::screencopy::Mark, String> {
+        crate::screencopy::capture_card_gles(state.backend_data.backend.renderer(), &state.space, output, pointer, onto)
     }
     fn capture_changed(
         state: &mut AnvilState<WinitData>,
@@ -124,7 +159,18 @@ impl Backend for WinitData {
         if new.scale == Some(0.5) && std::env::var("BEDROCK_TEST_REFUSES").is_ok_and(|n| n == name) {
             return Err(format!("{name}: refused (test)"));
         }
-        crate::outman::place_live(state, name, new)
+        crate::outman::place_live(state, name, new)?;
+        if std::env::var_os("BEDROCK_TEST_HDR").is_some() {
+            let now = (new.hdr == Some(true)).then(|| (TEST_CAPS, crate::hdr::white(new.hdr_brightness, &TEST_CAPS)));
+            if now != crate::hdr::shown(name) {
+                crate::hdr::set(name, now);
+                crate::colorman::changed();
+                crate::redraw::dirty();
+            }
+        } else if new.hdr == Some(true) && _old.hdr != Some(true) {
+            return Err(format!("{name}: this screen doesn't take HDR (or HDR is off in the screen's own menu)"));
+        }
+        Ok(())
     }
     fn seat_name(&self) -> String {
         String::from("winit")
@@ -202,6 +248,11 @@ pub fn run_winit() {
     let render_node = EGLDevice::device_for_display(backend.renderer().egl_context().display())
         .and_then(|device| device.try_get_render_node());
 
+    // (wl_drm for old apps: olddrm.rs)
+    let old_card = match &render_node {
+        Ok(Some(node)) => node.dev_path().map(|p| (p.to_string_lossy().into_owned(), crate::olddrm::formats(backend.renderer().dmabuf_formats().iter().copied()))),
+        _ => None,
+    };
     let dmabuf_default_feedback = match render_node {
         Ok(Some(node)) => {
             let dmabuf_formats = backend.renderer().dmabuf_formats();
@@ -255,6 +306,9 @@ pub fn run_winit() {
         }
     };
     let mut state = AnvilState::init(display, event_loop.handle(), data, true);
+    if let Some((path, formats)) = old_card {
+        crate::olddrm::init::<WinitData>(&state.display_handle, path, formats);
+    }
     state
         .shm_state
         .update_formats(state.backend_data.backend.renderer().shm_formats());

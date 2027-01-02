@@ -695,8 +695,19 @@ fn run(exec: &str, terminal: bool, dir: &str) {
     let mut c = Command::new("setsid");
     let dir = dir.strip_prefix("~/").map_or_else(|| dir.to_string(), |d| format!("{}/{d}", std::env::var("HOME").unwrap_or_default()));
     if !dir.is_empty() && std::path::Path::new(&dir).is_dir() { c.current_dir(&dir); }
-    crate::reap::bg(c.arg("-f").args(&argv).envs(crate::winlook::bedrock_cursor_env())
+    crate::reap::bg(c.arg("-f").args(&argv).envs(crate::winlook::bedrock_cursor_env()).envs(picker_env())
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn());
+}
+
+/// Strata is the window apps open files in: GTK 3 apps only ask for it when told to (`monolith
+/// start` tells the shell; switched on since, here)
+pub fn picker_env() -> Option<(&'static str, &'static str)> {
+    let dir = std::env::var("XDG_CONFIG_HOME").ok().filter(|x| x.starts_with('/')).unwrap_or_else(|| format!("{}/.config", std::env::var("HOME").unwrap_or_default()));
+    let names = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
+    let t = names.split(':').filter(|d| !d.is_empty() && !d.contains('/')).map(|d| format!("{d}-portals.conf")).chain(["portals.conf".to_string()])
+        .find_map(|f| std::fs::read_to_string(format!("{dir}/xdg-desktop-portal/{f}")).ok())?;
+    let line = t.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim() == "org.freedesktop.impl.portal.FileChooser").last()?;
+    (line.1.split(';').next()?.trim() == "strata").then_some(("GTK_USE_PORTAL", "1"))
 }
 
 /// an app's colour: the same for a name every time

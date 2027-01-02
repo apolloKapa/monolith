@@ -221,6 +221,103 @@ pub fn unmount(device: &str) -> Result<(), String> {
     p.call::<_, _, ()>("Unmount", &(opts,)).map_err(|e| said(&e))
 }
 
+// ---- taking a whole drive out -----------------------------------------------------------
+
+const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
+const ENCRYPTED: &str = "org.freedesktop.UDisks2.Encrypted";
+
+/// one thing done to take a whole drive out safely (each names the object it is asked of)
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    Unmount(String),
+    /// an unlocked encrypted part, locked again
+    Lock(String),
+    Eject(String),
+    PowerOff(String),
+}
+
+/// What taking out the whole drive a file system is on takes, in order: every part of it that
+/// is mounted let go (the unlocked insides of encrypted parts first, then locked again), the
+/// medium ejected where the drive can, the drive switched off where it can (a USB stick's light
+/// goes out: it is safe to pull). Err: a drive that must stay (the system is on it)
+fn steps(objs: &Objects, block: &str) -> Result<Vec<Step>, String> {
+    let of = |path: &str, iface: &str| objs.iter().find(|(p, _)| p.as_str() == path).and_then(|(_, i)| i.get(iface));
+    let real = |s: String| if s.len() > 1 { Some(s) } else { None }; // ("/" is udisks' "none")
+    let Some(b) = of(block, BLOCK) else { return Err(trf("udisks doesn't know {}", &[&block])) };
+    // (the unlocked inside of an encrypted part has no drive of its own: its locked side's)
+    let drive = real(text(b, "Drive")).or_else(|| real(text(b, "CryptoBackingDevice")).and_then(|back| of(&back, BLOCK).and_then(|x| real(text(x, "Drive"))))); // (not words)
+    let mounted = |path: &str| of(path, FS).is_some_and(|f| !many_bytes(f, "MountPoints").is_empty());
+    let Some(drive) = drive else {
+        // (no drive behind it, as a loop device: only let go)
+        return Ok(if mounted(block) { vec![Step::Unmount(block.to_string())] } else { Vec::new() });
+    };
+    let mut on: Vec<&str> = objs.iter().filter(|(_, i)| i.get(BLOCK).is_some_and(|x| text(x, "Drive") == drive)).map(|(p, _)| p.as_str()).collect(); // (not words)
+    on.sort();
+    let mut inside: Vec<(&str, String)> = objs.iter().filter_map(|(p, i)| { let back = text(i.get(BLOCK)?, "CryptoBackingDevice"); on.contains(&back.as_str()).then(|| (p.as_str(), back)) }).collect();
+    inside.sort();
+    let system = ["/", "/boot", "/boot/efi", "/efi", "/home", "/usr", "/var"];
+    for p in on.iter().copied().chain(inside.iter().map(|x| x.0)) {
+        if of(p, FS).is_some_and(|f| many_bytes(f, "MountPoints").iter().any(|m| system.contains(&m.as_str()))) {
+            return Err(tr("This drive holds the system").into());
+        }
+    }
+    let mut out = Vec::new();
+    for (p, _) in &inside {
+        if mounted(p) {
+            out.push(Step::Unmount(p.to_string()));
+        }
+    }
+    for (_, back) in &inside {
+        out.push(Step::Lock(back.clone()));
+    }
+    for p in &on {
+        if mounted(p) {
+            out.push(Step::Unmount(p.to_string()));
+        }
+    }
+    if let Some(d) = of(&drive, DRIVE) {
+        if flag(d, "Ejectable") { // (not words)
+            out.push(Step::Eject(drive.clone()));
+        }
+        if flag(d, "CanPowerOff") {
+            out.push(Step::PowerOff(drive.clone()));
+        }
+    }
+    Ok(out)
+}
+
+/// The whole drive `device` is on taken out safely (see `steps`). True: it was ejected or
+/// switched off; false: all of it is let go, and that is all this drive can be told
+pub fn remove(device: &str) -> Result<bool, String> {
+    let c = connect()?;
+    let f = find(&c, device)?;
+    let plan = steps(&objects(&c)?, &f.path)?;
+    let opts = || -> HashMap<&str, Value> { HashMap::new() };
+    let ask = |path: &str, iface: &str, what: &str| -> Result<(), String> {
+        let p = Proxy::new(&c, BUS, path, iface).map_err(|e| e.to_string())?;
+        p.call::<_, _, ()>(what, &(opts(),)).map_err(|e| said(&e))
+    };
+    let off = plan.iter().any(|s| matches!(s, Step::PowerOff(_)));
+    let mut told = false;
+    for s in &plan {
+        match s {
+            Step::Unmount(p) => ask(p, FS, "Unmount")?, // (not words)
+            Step::Lock(p) => ask(p, ENCRYPTED, "Lock")?, // (not words)
+            // (a stick has no tray to open: a drive that is switched off next may say no to this)
+            Step::Eject(p) => match ask(p, DRIVE, "Eject") { // (not words)
+                Ok(()) => told = true,
+                Err(_) if off => {}
+                Err(e) => return Err(e),
+            },
+            Step::PowerOff(p) => {
+                ask(p, DRIVE, "PowerOff")?;
+                told = true;
+            }
+        }
+    }
+    Ok(told)
+}
+
 // ---- mounting drives by themselves ------------------------------------------------------
 
 /// Should the helper mount this one? Drives plugged in (and those already in at login) when
@@ -461,6 +558,81 @@ mod tests {
         assert!(wanted(&fs(true, false, false), &s, false), "picked");
         s.automount = false;
         assert!(!wanted(&fs(true, false, false), &s, false), "picked, but plugged-in mounting is off");
+    }
+
+    /// udisks' objects as it hands them out, made by hand
+    fn world(list: &[(&str, &str, Vec<(&str, Value<'static>)>)]) -> Objects {
+        let mut objs: Objects = HashMap::new();
+        for (path, iface, props) in list {
+            let p: Props = props.iter().map(|(k, v)| (k.to_string(), OwnedValue::try_from(v.clone()).unwrap())).collect();
+            objs.entry(OwnedObjectPath::try_from(*path).unwrap()).or_default().insert(iface.to_string(), p);
+        }
+        objs
+    }
+    fn path(s: &str) -> Value<'static> { Value::ObjectPath(zbus::zvariant::ObjectPath::try_from(s.to_string()).unwrap()) }
+    fn at(points: &[&str]) -> Value<'static> {
+        let v: Vec<Vec<u8>> = points.iter().map(|m| { let mut b = m.as_bytes().to_vec(); b.push(0); b }).collect();
+        Value::from(v)
+    }
+
+    #[test]
+    fn taking_a_stick_out() {
+        const D: &str = "/org/freedesktop/UDisks2/drives/Stick";
+        const B: &str = "/org/freedesktop/UDisks2/block_devices/";
+        let b = |n: &str| format!("{B}{n}");
+        // a stick with two parts mounted and one not, beside the system's own drive
+        let objs = world(&[
+            (D, DRIVE, vec![("Ejectable", Value::Bool(true)), ("CanPowerOff", Value::Bool(true))]),
+            (&b("sdb"), BLOCK, vec![("Drive", path(D))]),
+            (&b("sdb1"), BLOCK, vec![("Drive", path(D))]), (&b("sdb1"), FS, vec![("MountPoints", at(&["/run/media/me/ONE"]))]),
+            (&b("sdb2"), BLOCK, vec![("Drive", path(D))]), (&b("sdb2"), FS, vec![("MountPoints", at(&["/run/media/me/TWO"]))]),
+            (&b("sdb3"), BLOCK, vec![("Drive", path(D))]), (&b("sdb3"), FS, vec![("MountPoints", at(&[]))]),
+            ("/org/freedesktop/UDisks2/drives/Own", DRIVE, vec![("Ejectable", Value::Bool(false)), ("CanPowerOff", Value::Bool(false))]),
+            (&b("nvme0n1p2"), BLOCK, vec![("Drive", path("/org/freedesktop/UDisks2/drives/Own"))]), (&b("nvme0n1p2"), FS, vec![("MountPoints", at(&["/"]))]),
+            (&b("nvme0n1p3"), BLOCK, vec![("Drive", path("/org/freedesktop/UDisks2/drives/Own"))]), (&b("nvme0n1p3"), FS, vec![("MountPoints", at(&["/mnt/games"]))]),
+        ]);
+        // asked of either part: both let go, then ejected, then switched off; the part that isn't mounted is left
+        let want = vec![Step::Unmount(b("sdb1")), Step::Unmount(b("sdb2")), Step::Eject(D.into()), Step::PowerOff(D.into())];
+        assert_eq!(steps(&objs, &b("sdb1")).unwrap(), want);
+        assert_eq!(steps(&objs, &b("sdb2")).unwrap(), want);
+        assert_eq!(steps(&objs, &b("sdb3")).unwrap(), want, "from a part that isn't mounted too");
+        // the drive the system is on stays, whichever part is asked about
+        assert!(steps(&objs, &b("nvme0n1p3")).is_err());
+        assert!(steps(&objs, &b("nvme0n1p2")).is_err());
+        assert!(steps(&objs, &b("nothing")).is_err(), "one udisks doesn't know");
+    }
+
+    #[test]
+    fn taking_out_an_encrypted_or_plain_one() {
+        const D: &str = "/org/freedesktop/UDisks2/drives/Vault";
+        const B: &str = "/org/freedesktop/UDisks2/block_devices/";
+        let b = |n: &str| format!("{B}{n}");
+        // an encrypted part unlocked and mounted: its inside (dm-3) has no drive of its own
+        let objs = world(&[
+            (D, DRIVE, vec![("Ejectable", Value::Bool(false)), ("CanPowerOff", Value::Bool(true))]),
+            (&b("sdc1"), BLOCK, vec![("Drive", path(D)), ("CryptoBackingDevice", path("/"))]),
+            (&b("dm_3"), BLOCK, vec![("Drive", path("/")), ("CryptoBackingDevice", path(&b("sdc1")))]), (&b("dm_3"), FS, vec![("MountPoints", at(&["/run/media/me/Vault"]))]),
+            // a disc image opened as a drive: nothing behind it
+            (&b("loop0"), BLOCK, vec![("Drive", path("/")), ("CryptoBackingDevice", path("/"))]), (&b("loop0"), FS, vec![("MountPoints", at(&["/run/media/me/image"]))]),
+            // an internal second disk that can't be switched off
+            ("/org/freedesktop/UDisks2/drives/Second", DRIVE, vec![("Ejectable", Value::Bool(false)), ("CanPowerOff", Value::Bool(false))]),
+            (&b("sdd1"), BLOCK, vec![("Drive", path("/org/freedesktop/UDisks2/drives/Second"))]), (&b("sdd1"), FS, vec![("MountPoints", at(&["/mnt/data"]))]),
+        ]);
+        let want = vec![Step::Unmount(b("dm_3")), Step::Lock(b("sdc1")), Step::PowerOff(D.into())];
+        assert_eq!(steps(&objs, &b("dm_3")).unwrap(), want, "asked of the unlocked inside");
+        assert_eq!(steps(&objs, &b("sdc1")).unwrap(), want, "asked of the locked side");
+        assert_eq!(steps(&objs, &b("loop0")).unwrap(), vec![Step::Unmount(b("loop0"))]);
+        assert_eq!(steps(&objs, &b("sdd1")).unwrap(), vec![Step::Unmount(b("sdd1"))], "let go: all it can be told");
+    }
+
+    /// against a stand-in udisks on a bus of its own (DBUS_SYSTEM_BUS_ADDRESS, STRATA_REMOVE_TEST=the
+    /// device to take out): never run against the real one
+    #[test]
+    #[ignore]
+    fn remove_standin() {
+        let Ok(dev) = std::env::var("STRATA_REMOVE_TEST") else { panic!("STRATA_REMOVE_TEST is not set") };
+        assert!(std::env::var("DBUS_SYSTEM_BUS_ADDRESS").is_ok_and(|a| a.contains("/scratchpad/")), "only on a scratch bus");
+        println!("remove {dev}: {:?}", remove(&dev));
     }
 
     /// (reads this computer's drives from udisks, mounts nothing: `cargo test -- --ignored real_drives`)

@@ -22,7 +22,8 @@ KEYS = {"Slash": "slash", "Comma": "comma", "Period": "period", "Minus": "minus"
         "Semicolon": "semicolon", "Apostrophe": "apostrophe", "Grave": "grave", "Backslash": "backslash",
         "WheelScrollDown": "mouse_down", "WheelScrollUp": "mouse_up",
         "WheelScrollLeft": "mouse_left", "WheelScrollRight": "mouse_right",
-        "MouseMiddle": "mouse:274", "MouseBack": "mouse:275", "MouseForward": "mouse:276"}
+        "MouseMiddle": "mouse:274", "MouseBack": "mouse:275", "MouseForward": "mouse:276",
+        **{"Mouse%d" % n: "mouse:%d" % (271 + n) for n in range(6, 17)}}
 MODS = {"mod": "SUPER", "super": "SUPER", "win": "SUPER", "logo": "SUPER", "ctrl": "CTRL", "control": "CTRL", "shift": "SHIFT", "alt": "ALT"}
 
 

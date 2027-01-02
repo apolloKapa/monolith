@@ -750,6 +750,8 @@ struct Panel {
     blur_r: i32,
     /// what the blur is now: 0 none (the menu still faint), 1 the animation's shape, 2 the whole menu
     blur_state: u8,
+    /// the corners it was made for (draw::shape_stamp): others, and it's made again
+    blur_stamp: u64,
     /// drawn as a box in its surface (logical: x, y, w, h), not all of it: its blur is that box's
     within: Option<(f32, f32, f32, f32)>,
     /// a change on it while open fades in (draw::Fade); another frame wanted for that
@@ -2022,6 +2024,8 @@ struct App {
     /// recording, with Settings, or with the shell
     keys_inhibit_mgr: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     keys_inhibit: Option<(wl_surface::WlSurface, ZwpKeyboardShortcutsInhibitorV1)>,
+    /// DriftWM says yes to that and keeps its shortcuts: off for as long as this is open (#143)
+    drift_hold: Option<std::process::ChildStdin>,
     /// a slider being dragged on Hyprland: the value it's at, written when it's let go
     slide_pending: Option<(&'static str, serde_json::Value)>,
     /// a held slider's value, shown already and not applied yet; whether its turn is coming; whether
@@ -2264,6 +2268,8 @@ struct App {
     /// save it once they stop. One count for all dropped the first screen's change when a second one
     /// was moved right after (#1236)
     slid: std::collections::HashMap<String, u64>,
+    /// Bedrock's HDR was switched on for this screen and waits to be kept (or go off again)
+    hdr_trying: Option<String>,
     media: widgets::Media,
     media_art: Option<(String, tiny_skia::Pixmap)>,
     media_feed: Arc<AtomicBool>,
@@ -2811,6 +2817,7 @@ fn main() {
         idle_mgr: globals.bind::<ExtIdleNotifierV1, _, _>(&qh, 1..=1, ()).ok(),
         keys_inhibit_mgr: globals.bind::<ZwpKeyboardShortcutsInhibitManagerV1, _, _>(&qh, 1..=1, ()).ok(),
         keys_inhibit: None,
+        drift_hold: None,
         slide_pending: None, slide_wait: None, slide_due: false, slide_moved: false, slide_done: Instant::now(), slide_took: Duration::ZERO,
         idle: Vec::new(),
         idle_for: String::new(),
@@ -2920,6 +2927,7 @@ fn main() {
         mods4: [false; 4],
         term_wheel: 0.0,
         slid: Default::default(),
+        hdr_trying: None,
         media: widgets::Media::default(),
         media_art: None,
         media_feed: Arc::new(AtomicBool::new(false)),
@@ -7853,7 +7861,7 @@ impl App {
         layer.set_size(size.0, size.1);
         let blur = self.blur.as_ref().filter(|_| self.bar_blur).map(|m| m.get_background_effect(layer.wl_surface(), &qh, ()));
         if let (Some(b), Ok(r)) = (&blur, Region::new(&self.compositor)) {
-            for (x, y, w, h) in hub::blur_rects(size.0 as i32, size.1 as i32, 18) { r.add(x, y, w, h); }
+            for (x, y, w, h) in hub::blur_rects(size.0 as i32, size.1 as i32, draw::corner_now(18.0, size.0 as f32, size.1 as f32).round() as i32) { r.add(x, y, w, h); }
             b.set_blur_region(Some(r.wl_region()));
         }
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -7913,7 +7921,7 @@ impl App {
         if let (Some(b), Ok(r)) = (o.blur.as_ref().filter(|_| moves || dt > 0.0 && o.blur_small), Region::new(&self.compositor)) {
             let (bw, bh) = (o.size.0 as f32 * zoom, o.size.1 as f32 * zoom);
             let (bx, by) = (((o.size.0 as f32 - bw) / 2.0).round() as i32, ((o.size.1 as f32 - bh) / 2.0).round() as i32);
-            if seen > 0.4 { for (x, y, ww, hh) in hub::blur_rects(bw as i32, bh as i32, 18) { r.add(bx + x, by + y, ww, hh); } }
+            if seen > 0.4 { for (x, y, ww, hh) in hub::blur_rects(bw as i32, bh as i32, draw::corner_now(18.0, bw, bh).round() as i32) { r.add(bx + x, by + y, ww, hh); } }
             b.set_blur_region(Some(r.wl_region()));
         }
         // (Bedrock's glass behind it: as big and as much there as it is by now)
@@ -8379,7 +8387,7 @@ impl App {
         })).flatten();
         let framed = self.framed(output);
         let join_screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((0, 0));
-        Panel { way: Way::default(), within: None, there: Default::default(), join: None, jd: None, mouth: Default::default(), turn: Default::default(), wait: None, framed, join_screen, shadow, tabs, zoom, output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), fresh: 1, closing: None, morph: 0, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, fade: Default::default(), more: false, scan: Default::default(), scan_turn: 0, scan_build: false, touched: Instant::now(), drawn: Instant::now(), scan_seen: Instant::now(), keys }
+        Panel { way: Way::default(), within: None, there: Default::default(), join: None, jd: None, mouth: Default::default(), turn: Default::default(), wait: None, framed, join_screen, shadow, tabs, zoom, output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), fresh: 1, closing: None, morph: 0, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, blur_stamp: draw::shape_stamp(), fade: Default::default(), more: false, scan: Default::default(), scan_turn: 0, scan_build: false, touched: Instant::now(), drawn: Instant::now(), scan_seen: Instant::now(), keys }
     }
 
     // ── the hub ──
@@ -10093,6 +10101,7 @@ impl App {
             Next => hub::act("playerctl", vec!["next".into()]),
             // (Lock at a click; the rest held a second, as the shell asks)
             Power(0) => self.power_action(0),
+            Power(i) if crate::power::press() => self.power_action(i),
             Power(i) => { if let Some(h) = &mut self.hub { h.hold = Some((i, Instant::now())); h.hint = None; } }
             Settings => { let out = self.hub.as_ref().map(|h| h.p.output.clone()); self.close_hub(); if let Some(o) = out { self.open_settings(&o, ""); } return; }
             PowerMenu => { let on = cc::hublook::powers(false); cc::hublook::powers(!on); }
@@ -11691,7 +11700,7 @@ impl App {
                     b.set_blur_region(Some(region.wl_region()));
                     n.p.blur_state = 1;
                 },
-                None => if n.p.blur_r != r || n.p.blur_state != 2 { set_blur(&mut n.p, &self.compositor, r); },
+                None => if n.p.blur_r != r || n.p.blur_state != 2 || n.p.blur_stamp != draw::shape_stamp() { set_blur(&mut n.p, &self.compositor, r); },
             }
         }
         let jd = n.p.join_now(&self.painter.colors, progress, None);
@@ -13459,7 +13468,8 @@ impl App {
             layer.commit();
             surfs.push(CapSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), base, drawn: String::new(), marks: None });
         }
-        let mut cap = capture::Cap { frozen, screen: String::new(), sel: None, kind: if video { capture::Kind::Video } else { capture::Kind::Photo }, mode: if screen { capture::Mode::Screen } else { capture::Mode::Region }, edit, drag: None, hover: None, focused: focused.clone(), tools: prefs::multi_on(&prefs::load(), "capture.tools"), tr: None, langs: false, tr_after: false, ticking: false };
+        let hears = capture::hears();
+        let mut cap = capture::Cap { frozen, screen: String::new(), sel: None, kind: if video { capture::Kind::Video } else { capture::Kind::Photo }, mode: if screen { capture::Mode::Screen } else { capture::Mode::Region }, edit, drag: None, hover: None, focused: focused.clone(), tools: prefs::multi_on(&prefs::load(), "capture.tools"), tr: None, langs: false, tr_after: false, ticking: false, sound: hears.0, mic: hears.1 };
         if screen { cap.screen = focused; }
         self.capture = Some(CapWin { cap, surfs });
     }
@@ -13660,6 +13670,8 @@ impl App {
             Nothing => return,
             Region => { c.cap.tr = None; c.cap.mode = capture::Mode::Region; c.cap.keep_mode(); }
             Screen => { c.cap.tr = None; c.cap.mode = capture::Mode::Screen; c.cap.keep_mode(); if c.cap.screen.is_empty() { c.cap.screen = c.cap.focused.clone(); } }
+            Sound => c.cap.hear(false),
+            Mic => c.cap.hear(true),
             Close => { self.close_capture(); return; }
             a => { self.finish_capture(a); return; }
         }
@@ -13674,8 +13686,8 @@ impl App {
         let t = e.utf8.as_deref().unwrap_or("").to_lowercase();
         // (the key where that letter is on a US keyboard, when the layout in use types another:
         // Greek, Cyrillic…)
-        let t = if matches!(t.as_str(), "f" | "c" | "e" | "p" | "t" | "q" | "l" | "o") { t } else {
-            match e.raw_code { 33 => "f", 46 => "c", 18 => "e", 25 => "p", 20 => "t", 16 => "q", 38 => "l", 24 => "o", _ => t.as_str() }.to_string()
+        let t = if matches!(t.as_str(), "f" | "c" | "e" | "p" | "t" | "q" | "l" | "o" | "s" | "m") { t } else {
+            match e.raw_code { 33 => "f", 46 => "c", 18 => "e", 25 => "p", 20 => "t", 16 => "q", 38 => "l", 24 => "o", 31 => "s", 50 => "m", _ => t.as_str() }.to_string()
         };
         match e.keysym {
             // (a step back at a time: the list of languages, the translation, the menu)
@@ -13685,6 +13697,7 @@ impl App {
             Keysym::Return | Keysym::KP_Enter => { let a = if !photo { Hit::Record } else if c.cap.edit { Hit::Edit } else { Hit::Save }; self.finish_capture(a); return; }
             Keysym::Tab => { c.cap.tr = None; c.cap.langs = false; c.cap.kind = if photo { capture::Kind::Video } else { capture::Kind::Photo }; }
             _ => match t.as_str() {
+                k @ ("s" | "m") if !photo => c.cap.hear(k == "m"),
                 "l" if photo => {
                     let done = c.cap.tr.as_ref().is_some_and(|t| t.state == capture::TrState::Done);
                     if done { self.press_capture(Hit::Langs); } else if c.cap.tools.iter().any(|x| x == "translate") { self.press_capture(Hit::Translate); }
@@ -13718,8 +13731,15 @@ impl App {
         // and the recording could be missing with nothing said (#110))
         let log = crate::secure::runtime_dir().join("monolith-recording.log");
         let err = std::fs::File::create(&log).map(std::process::Stdio::from).unwrap_or(std::process::Stdio::null());
+        // (with what the PC plays, and the microphone when it's switched on: record.sh)
+        let (sound, mic) = capture::hears();
+        let bit = |b: bool| if b { "1" } else { "0" };
         let mut c = std::process::Command::new("sh");
-        c.args(["-c", "mkdir -p \"$1\" && exec wf-recorder -g \"$3\" -f \"$2\"", "_", &dir, &name, geometry]).stderr(err);
+        match makepal::shell_dir().map(|d| d.join("scripts/record.sh")).filter(|f| f.is_file()) {
+            Some(f) => { c.arg(f).args([&name, geometry, bit(sound), bit(mic), i18n::tr("Recording without sound"), i18n::tr("The sound couldn't be reached: the picture is recorded all the same"), i18n::tr("Recording without the microphone")]); }
+            None => { c.args(["-c", "mkdir -p \"$1\" && exec wf-recorder -g \"$3\" -f \"$2\"", "_", &dir, &name, geometry]); }
+        }
+        c.stderr(err);
         use std::os::unix::process::CommandExt;
         // (it ends, its file whole, with a shell that goes down: started again, the shell knew nothing of
         // it, and it went on till the disk was full)
@@ -13790,6 +13810,10 @@ impl App {
     /// the user card's power button pressed: it fills while held (from where a drain left it)
     fn whold_start(&mut self, wi: usize, id: u8) {
         if self.bye.is_some() { return; }
+        if crate::power::press() {
+            self.goodbye_start(match id { faces::SLEEP => "suspend", faces::REBOOT => "reboot", _ => "poweroff" });
+            return;
+        }
         let from = self.whold.as_ref().filter(|h| h.wi == wi && h.id == id && h.done.is_none()).and_then(|h| h.now()).map_or(0.0, |x| x.0);
         if self.whold.as_ref().is_some_and(|h| h.done.is_some()) { return; }
         let ticking = self.whold.is_some();
@@ -14478,6 +14502,7 @@ impl App {
     fn keys_inhibit_sync(&mut self) {
         let guest = self.guest_on() && self.hub.as_ref().and_then(|h| h.guest.as_ref()).is_some_and(|g| g.0.borrow().recording.is_some());
         let want = if guest { self.hub.as_ref().map(|h| h.p.layer.wl_surface().clone()) } else { self.settings_win.as_ref().filter(|w| w.p.closing.is_none() && w.st.recording.is_some()).map(|w| w.p.layer.wl_surface().clone()) };
+        if want.is_none() { self.drift_hold = None; } else if self.drift_hold.is_none() && drift::here() { self.drift_hold = drift::hold(); }
         if self.keys_inhibit.as_ref().map(|k| &k.0) == want.as_ref() { return; }
         if let Some((_, i)) = self.keys_inhibit.take() { i.destroy(); }
         if let (Some(s), Some(mgr), Some(seat)) = (want, &self.keys_inhibit_mgr, &self.seat) {
@@ -15096,7 +15121,16 @@ impl App {
         if lk == self.look_seen { return; }
         self.look_seen = lk;
         for b in &mut self.bars { b.drawn.clear(); if let Some(d) = &mut b.dock { d.drawn.clear(); } for m in &mut b.minis { m.drawn.clear(); } }
-        for w in &mut self.widgets { w.drawn.clear(); }
+        for w in &mut self.widgets {
+            w.drawn.clear();
+            // (the blur behind it with its new corners)
+            if let (Some(b), Ok(region)) = (&w.blur, Region::new(&self.compositor)) {
+                draw::cut_scale(w.scale);
+                for (x, y, ww, hh) in widgets::blur_shape(&w.spec, self.history.len()) { region.add(x, y, ww, hh); }
+                b.set_blur_region(Some(region.wl_region()));
+            }
+        }
+        for a in self.quick.iter_mut().filter_map(|q| q.bar.as_mut()?.blur_at.as_mut()) { a.4 = -1; }
         for f in &mut self.frame_parts { f.drawn.clear(); }
         self.draw_frame();
         self.refresh();
@@ -15500,6 +15534,74 @@ impl App {
                     calloop::timer::TimeoutAction::Drop
                 });
                 self.draw_settings();
+                return;
+            }
+            // (Bedrock's HDR. On: tried first. A notice asks whether to keep it; pressed, it's kept,
+            // and not pressed in 15 seconds (a picture gone black or wrong: nothing to press),
+            // Bedrock switches it off again by itself. Off: at once)
+            prefs::Do::Write(key, value) if key.starts_with("bedrockhdr:") => {
+                let (name, on) = (key[11..].to_string(), value.as_bool() == Some(true));
+                self.off_main(move || umbriel::set_hdr(&name, on).map(|()| name), move |app, r| {
+                    match r {
+                        Err(e) => app.warn_say(i18n::tr("Couldn't change HDR"), &e),
+                        Ok(name) if on => {
+                            app.hdr_trying = Some(name.clone());
+                            let (tx, rx) = calloop::channel::channel::<()>();
+                            let _ = app.handle.insert_source(rx, |e, _, app: &mut App| if let calloop::channel::Event::Msg(()) = e {
+                                app.hdr_trying = None;
+                                prefs::outputs_forget();
+                                if let Some(st) = app.pst() { st.refresh(); }
+                                app.draw_settings();
+                            });
+                            let (title, body, keep) = (i18n::tr("Keep HDR on?").to_string(), i18n::tr("If the picture looks right, press Keep. If not, HDR switches itself off again in 15 seconds.").to_string(), format!("keep={}", i18n::tr("Keep")));
+                            std::thread::spawn(move || {
+                                let said = std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", "video-display", "-u", "critical", "-t", "15000", "-A", &keep, "--wait", &title, &body]).output();
+                                if said.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "keep") { let _ = umbriel::hdr_keep(&name); }
+                                // (kept, or gone off again meanwhile: the page shows which)
+                                std::thread::sleep(Duration::from_millis(300));
+                                let _ = tx.send(());
+                            });
+                        }
+                        Ok(_) => { app.hdr_trying = None; }
+                    }
+                    prefs::outputs_forget();
+                    if let Some(st) = app.pst() { st.refresh(); }
+                    app.draw_settings();
+                });
+                return;
+            }
+            // (how bright the desktop is in HDR: once the clicks stop)
+            prefs::Do::Write(key, value) if key.starts_with("bedrocksdr:") => {
+                let name = key[11..].to_string();
+                let b = value.as_f64().unwrap_or(203.0);
+                prefs::hdr_said(&name, None, Some(b));
+                let key = key.to_string();
+                let n_gen = { let n = self.slid.entry(key.clone()).or_default(); *n += 1; *n };
+                let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(400)), move |_, _, app: &mut App| {
+                    if app.slid.get(&key) == Some(&n_gen) {
+                        let trying = app.hdr_trying.as_deref() == Some(name.as_str());
+                        let name = name.clone();
+                        app.off_main(move || umbriel::set_hdr_brightness(&name, b, trying), |app, r| {
+                            if let Err(e) = r { app.warn_say(i18n::tr("Couldn't change HDR"), &e); }
+                            prefs::outputs_forget();
+                            if let Some(st) = app.pst() { st.refresh(); }
+                            app.draw_settings();
+                        });
+                    }
+                    calloop::timer::TimeoutAction::Drop
+                });
+                self.draw_settings();
+                return;
+            }
+            prefs::Do::Write(key, value) if key.starts_with("bedrockvrr:") => {
+                // (Bedrock: asked over its IPC, kept in its outputs.toml; from the screen's next picture)
+                let (name, mode) = (key[11..].to_string(), value.as_str().unwrap_or("off").to_string());
+                self.off_main(move || umbriel::set_vrr(&name, &mode), |app, r| {
+                    if let Err(e) = r { app.warn_say(i18n::tr("Couldn't change variable refresh rate"), &e); }
+                    prefs::outputs_forget();
+                    if let Some(st) = app.pst() { st.refresh(); }
+                    app.draw_settings();
+                });
                 return;
             }
             prefs::Do::Write(key, value) if key.starts_with("hyprmirror:") => {
@@ -16582,8 +16684,11 @@ impl App {
                         if MAKING.swap(true, Ordering::SeqCst) { return; }
                         std::thread::spawn(|| {
                             let made = logowall::all(bootart::logo_of("auto"), &wallpick::dir(), 3840, 2160);
+                            // (and those made for it that Monolith's wallpaper pack has)
+                            let got = makepal::shell_dir().map(|d| d.join("scripts/distro_walls.sh")).filter(|f| f.is_file())
+                                .is_none_or(|f| net::script(f).arg(wallpick::dir()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()));
                             MAKING.store(false, Ordering::SeqCst);
-                            let says = match made { Ok(_) => i18n::tr("They're in your wallpapers folder").to_string(), Err(e) => i18n::trf("They couldn't be made: {}", &[&e.to_string()]) };
+                            let says = match made { Ok(_) if !got => i18n::tr("The ones with its logo are in your wallpapers folder. The others couldn't be downloaded").to_string(), Ok(_) => i18n::tr("They're in your wallpapers folder").to_string(), Err(e) => i18n::trf("They couldn't be made: {}", &[&e.to_string()]) };
                             crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", i18n::tr("Wallpapers with your system's logo"), &says]).spawn());
                         });
                         return;
@@ -22544,8 +22649,10 @@ fn morph_feed(m: &mut Option<morph::Morph>, state: u8, still: Option<&Vec<u8>>, 
 
 /// the blur behind the wallpaper picker's panes alone (`was`: what it is now); the rest of it is clear
 fn pane_blur(p: &mut Panel, compositor: &CompositorState, panes: &[[f32; 4]], was: &mut Vec<[f32; 4]>) {
-    if was == panes { return; }
+    if was == panes && p.blur_stamp == draw::shape_stamp() { return; }
     *was = panes.to_vec();
+    p.blur_stamp = draw::shape_stamp();
+    draw::cut_scale(p.scale);
     let Some(b) = &p.blur else { return };
     if panes.is_empty() { b.set_blur_region(None); return; }
     if let Ok(region) = Region::new(compositor) {
@@ -22560,6 +22667,8 @@ fn pane_blur(p: &mut Panel, compositor: &CompositorState, panes: &[[f32; 4]], wa
 fn set_blur(p: &mut Panel, compositor: &CompositorState, r: i32) {
     p.blur_r = r;
     p.blur_state = 2;
+    p.blur_stamp = draw::shape_stamp();
+    draw::cut_scale(p.scale);
     // (as round as the menu is drawn: Roundness and the style, square when they're square; a fixed
     // corner showed the blur past a rounder menu's corners, or round behind a square one)
     let z = |v: f32| (v * p.zoom).round() as i32;
@@ -22695,6 +22804,10 @@ fn hub_resize(h: &mut HubWin, ww: u32, want: u32, screen: (u32, u32), glide: boo
 
 fn blur_follow(p: &mut Panel, compositor: &CompositorState, progress: f32, alpha: f32, anim: draw::Anim) {
     if finish::real() { realglass::shown(p.layer.wl_surface(), glass_shown(p.size, p.zoom, progress, alpha, anim)); }
+    // (the style or Roundness changed with it open: the blur had the old corners till the menu was
+    // opened again (#144))
+    if p.blur_state == 2 && p.blur_stamp != draw::shape_stamp() { p.blur_state = 1; }
+    draw::cut_scale(p.scale);
     let Some(b) = &p.blur else { return };
     let t = progress.clamp(0.0, 1.0);
     // (a style's own effect: the blur comes on once the menu's there enough, as the shell timed it)
@@ -24018,6 +24131,13 @@ impl App {
                             if self.menu_guard.elapsed() < Duration::from_millis(350) { continue; }
                             // (a power tile: held a second to do, as the control center's; the menu stays)
                             if picked.as_ref().is_some_and(|(key, id)| key.starts_with("desk:") && menu::is_power(*id)) {
+                                // (Settings → General → Power buttons: at one press)
+                                if crate::power::press() {
+                                    let id = picked.as_ref().map_or(0, |x| x.1);
+                                    self.close_menu();
+                                    self.power_action(match id % menu::TILE_BASE { menu::P_LOGOUT => 2, menu::P_REBOOT => 3, _ => 4 });
+                                    continue;
+                                }
                                 if let Some(m) = &mut self.menu { m.hold = Some((i, Instant::now())); m.hint = None; }
                                 self.draw_menu();
                                 continue;
@@ -24606,7 +24726,7 @@ impl App {
                 // (the Network page longer than it can be: scrolled (#430))
                 // (plain lyrics on the Media page, longer than it shows (#156))
                 // (Gaming's pages of Settings: the page scrolls; keys being recorded take the wheel and the mouse's other buttons too)
-                PointerEventKind::Press { button: b @ 0x112..=0x116, .. } if on_hub && self.guest_types() && self.pst().is_some_and(|st| st.recording.is_some()) => {
+                PointerEventKind::Press { button: b @ 0x112..=0x11f, .. } if on_hub && self.guest_types() && self.pst().is_some_and(|st| st.recording.is_some()) => {
                     let mods = self.mods4;
                     if let Some(d) = self.pst().and_then(|st| st.record_button(b, mods)) { self.settings_do(d); self.draw_settings(); }
                 }
@@ -24667,7 +24787,7 @@ impl App {
                     self.draw_appimages();
                 }
                 // (one of the mouse's other buttons while a shortcut's keys are pressed: its key (#85))
-                PointerEventKind::Press { button: b @ 0x112..=0x116, .. } if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.recording.is_some()) => {
+                PointerEventKind::Press { button: b @ 0x112..=0x11f, .. } if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.recording.is_some()) => {
                     let mods = self.mods4;
                     if let Some(d) = self.settings_win.as_mut().and_then(|w| w.st.record_button(b, mods)) { self.settings_do(d); self.draw_settings(); }
                 }

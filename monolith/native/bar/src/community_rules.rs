@@ -24,7 +24,7 @@ const HOME: &[&str] = &[
     "desktop.enabled", "desktop.carpet.enabled", "desktop.doubleClickMs", "desktop.floating", "desktop.icons.enabled", "desktop.icons.home", "desktop.icons.trash", "desktop.icons.items", "desktop.menu", "desktop.newWindows",
     "desktop.noBar", "desktop.sizes", "desktop.snap", "desktop.titlebars", "desktop.was",
     "dock.apps", "dock.badgesOff", "dock.edit", "dock.hiddenScreens", "dock.hideDelay", "dock.maxApps", "dock.onTop", "dock.ownScreen", "dock.pinned", "dock.playerApp", "dock.running", "dock.runningScope",
-    "lock.media", "lock.designWidgets", "lock.designSize", "lock.designAcross", "lock.designDown", "lock.part", "lock.place", "lock.designItems", "lock.now", "lock.passwordScreen", "lock.passwordAt", "lock.perScreen", "lock.preview", "lock.actions",
+    "lock.finger", "lock.media", "lock.designWidgets", "lock.designSize", "lock.designAcross", "lock.designDown", "lock.part", "lock.place", "lock.designItems", "lock.now", "lock.passwordScreen", "lock.passwordAt", "lock.perScreen", "lock.preview", "lock.actions",
     "health.", "switch.",
     // (how this computer starts: put in place with root's password, never by a theme)
     "boot.", "boot:",

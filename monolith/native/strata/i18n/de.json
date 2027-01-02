@@ -1464,5 +1464,16 @@
  "←  →  the others": "",
  "←  →  the {} selected": "",
  "✓ It matches: this is the file they made ({})": "",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": ""
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "",
+ "The right-click menu": "Das Rechtsklick-Menü",
+ "Compress and extract in their own colour": "Komprimieren und Entpacken in eigener Farbe",
+ "“{}” and “{}” in a colour that stands out, easier to spot": "„{}“ und „{}“ in einer auffälligen Farbe, leichter zu finden",
+ "Mount": "Einhängen",
+ "Unmount": "Aushängen",
+ "Safely remove": "Sicher entfernen",
+ "{} free of {}": "{} frei von {}",
+ "Not mounted": "Nicht eingehängt",
+ "Switched off: the drive can be taken out": "Ausgeschaltet: Das Laufwerk kann herausgezogen werden",
+ "This drive holds the system": "Auf diesem Laufwerk liegt das System",
+ "Lets go of every part of the drive and switches it off, so it can be pulled out": "Hängt alle Teile des Laufwerks aus und schaltet es ab, damit es herausgezogen werden kann"
 }

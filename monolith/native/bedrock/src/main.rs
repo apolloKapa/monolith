@@ -4,6 +4,7 @@
 //!   bedrock --winit         in a window of the desktop it's started in
 //!   bedrock --tty-udev      on the screens themselves (a TTY, a login manager's session)
 //!   bedrock msg ACTION…     one of its actions: mode-next, mode drift, workspace 2, spawn kitty…
+//!   bedrock keys            the shortcuts in force
 //!   bedrock ipc CMD         a request: windows, workspaces, outputs, mode, subscribe…
 
 #[cfg(feature = "memprof")]
@@ -13,13 +14,14 @@ static TRACKER: bedrock::memprof::Tracker = bedrock::memprof::Tracker;
 fn usage() {
     #[allow(clippy::disallowed_macros)]
     {
-        println!("Bedrock {}: the Wayland compositor for the Monolith desktop", env!("CARGO_PKG_VERSION"));
+        println!("Bedrock {}: a Wayland compositor", env!("CARGO_PKG_VERSION"));
         println!();
         println!("  bedrock                 start it (in a window inside another desktop, else on the screens)");
         println!("  bedrock --winit         in a window of the desktop it's started in");
         println!("  bedrock --tty-udev      on the screens themselves");
         println!("  bedrock msg ACTION...   one of its actions (mode-next, mode drift, workspace 2, spawn kitty...)");
         println!("  bedrock ipc CMD         a request (windows, workspaces, outputs, mode, subscribe...)");
+        println!("  bedrock keys            your shortcuts");
         println!();
         println!("Settings: {}", bedrock::config::path().display());
         println!("Super+Alt+P switches the mode: Scrolling, Tiling, Canvas.");
@@ -53,6 +55,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("msg" | "ipc" | "action") => std::process::exit(bedrock::ipc::client(&args)),
+        Some("keys") => return bedrock::first::keys(),
         Some("--help" | "-h" | "help") => return usage(),
         Some("--version" | "-V") => {
             #[allow(clippy::disallowed_macros)]

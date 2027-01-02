@@ -110,7 +110,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("Fastfetch", "Pokes") => match pokes_tool() {
             None => "The Pokes preset: a Pokémon beside your system info. Looking for a sprite tool…".into(),
             Some(t) if t.is_empty() => "The Pokes preset: a Pokémon beside your system info. It needs a sprite tool (pokemon-colorscripts, krabby or pokeget): till then it shows your distro's logo".into(),
-            Some(t) => crate::i18n::trf("The Pokes preset: a Pokémon beside your system info, drawn by {}. Use it on its card below", &[&t]),
+            Some(t) => crate::i18n::trf("The Pokes preset: a Pokémon beside your system info, drawn by {}. Use it on its card above", &[&t]),
         },
         // (the country said only while the place itself is, or when you picked it)
         ("General", "Public holidays") => match word(v, "calendar.holidays", "auto").as_str() {
@@ -1128,6 +1128,12 @@ const FF_FIXED_H: f32 = 430.0;
 /// …and with Pokémon on it: as tall as the other cards, the biggest one (52 x 52) whole
 const FF_POKES_H: f32 = 232.0;
 const FF_POKE_FOR: f32 = 3.5;
+/// how big the Pokémon is in a terminal (`monolith pokes`, pokes_size.py): its name in the settings,
+/// and on its button
+const POKE_SIZES: [(&str, &str); 4] = [("small", "Small"), ("normal", "Normal"), ("large", "Large"), ("huge", "Huge")];
+fn poke_size() -> String {
+    crate::prefs::load()["fastfetch"]["pokesSize"].as_str().filter(|z| POKE_SIZES.iter().any(|k| k.0 == *z)).unwrap_or("normal").to_string()
+}
 /// when the Pokémon began, and the one last drawn (None: none on screen)
 static FF_POKE: std::sync::Mutex<(Option<std::time::Instant>, Option<usize>, usize)> = std::sync::Mutex::new((None, None, 0));
 fn ff_poke_now(n: usize) -> usize {
@@ -1334,7 +1340,7 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
         let picking = f.picking.as_deref() == Some(pr.name.as_str());
         // (the row under the buttons that says what its logo is: there while picking too, so the
         // tiles don't move down under the pointer at the first one picked)
-        let pic_row = if pr.image || pr.ascii || picking { 44.0 } else { 0.0 };
+        let pic_row = if pr.image || pr.ascii || picking || !pr.sprites.is_empty() { 44.0 } else { 0.0 };
         // (a logo a command draws: one big size always. Each Pokémon is another height, and the
         // card with its buttons moved as they changed)
         let pv_h = if !pr.sprites.is_empty() { FF_POKES_H } else if pr.command { FF_FIXED_H } else { (pr.lines.len() as f32 * lh + 24.0).min(360.0) };
@@ -1432,6 +1438,33 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
             let bx = x + w - 14.0 - bw;
             if let Some(pm) = pm.as_deref_mut() { crate::prefs::button(p, pm, bx, ry, bw, "Back to text", "text_fields", highest, text, (st.hover.as_ref() == Some(&Hit::Set("ff:text", name))) as u8 as f32, 0.0, s); }
             hits.push((bx, ry - 20.0, bw, 40.0, Hit::Set("ff:text", name)));
+        }
+        // (a Pokémon: how big it is)
+        if !pr.sprites.is_empty() && !picking && !pr.ascii && !pr.image {
+            let ry = yy + 10.0 + 40.0 + 4.0 + 20.0;
+            let now = poke_size();
+            let n = POKE_SIZES.len();
+            let cw = 72.0f32;
+            let bx = x + w - 14.0 - n as f32 * (cw + 4.0) + 4.0;
+            if let Some(pm) = pm.as_deref_mut() {
+                crate::cc::glyph_f(p, pm, "sports_baseball", x + 14.0 + 9.0, ry, 18.0, sub, s, false);
+                let what = p.fit(crate::i18n::tr("Pokémon size"), 12.0 * s, 0, (bx - x - 40.0 - 12.0) * s);
+                p.text_k(pm, &what, (x + 14.0 + 26.0) * s, ry * s, 12.0 * s, sub, 0);
+            }
+            for (k, (id, label)) in POKE_SIZES.iter().enumerate() {
+                let cx = bx + k as f32 * (cw + 4.0);
+                let on = now == *id;
+                let hit = Hit::Set("fastfetch.pokesSize", id);
+                let over = st.hover.as_ref() == Some(&hit);
+                if let Some(pm) = pm.as_deref_mut() {
+                    Painter::pill(pm, cx * s, (ry - 16.0) * s, cw * s, 32.0 * s, 10.0 * s, if on { accent } else { highest });
+                    if over && !on { Painter::pill(pm, cx * s, (ry - 16.0) * s, cw * s, 32.0 * s, 10.0 * s, crate::draw::c(255, 255, 255, 14)); }
+                    let label = p.fit(crate::i18n::tr(label), 11.0 * s, 0, (cw - 8.0) * s);
+                    let tw = p.width(&label, 11.0 * s) / s;
+                    p.text_k(pm, &label, (cx + (cw - tw) / 2.0) * s, ry * s, 11.0 * s, if on { on_accent } else { text }, 0);
+                }
+                hits.push((cx, ry - 16.0, cw, 32.0, hit));
+            }
         }
         // (a picture logo: its size, and back to the text one)
         if pr.image {
@@ -1585,7 +1618,9 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
                 let seen = (vy + pv_h) * s > 0.0 && vy * s < pm.height() as f32;
                 let pic = &pr.sprites[if seen { ff_poke_now(pr.sprites.len()).min(pr.sprites.len() - 1) } else { 0 }];
                 let big = pic.width().max(pic.height()) as f32;
-                let k = (side * s / big.max(38.0)).floor().max(1.0);
+                // (Huge fills the box, the others less of it: each size looks different, whatever Pokémon it is)
+                let of = match poke_size().as_str() { "small" => 0.44, "large" => 0.8, "huge" => 1.0, _ => 0.62 };
+                let k = (side * s / big.max(38.0) * of).max(1.0);
                 let at = |v: f32, n: u32| ((v + 12.0 + side / 2.0) * s - n as f32 * k / 2.0).round();
                 pm.draw_pixmap(0, 0, pic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Nearest, ..Default::default() }, tiny_skia::Transform::from_scale(k, k).post_translate(at(vx, pic.width()), at(vy, pic.height())), None);
                 side + 20.0

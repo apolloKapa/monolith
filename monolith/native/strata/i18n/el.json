@@ -1464,5 +1464,16 @@
  "←  →  the others": "",
  "←  →  the {} selected": "",
  "✓ It matches: this is the file they made ({})": "",
- "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": ""
+ "✗ It matches none of them: the file is different (a broken or changed download), or that's another file's checksum": "",
+ "The right-click menu": "Το μενού δεξιού κλικ",
+ "Compress and extract in their own colour": "Συμπίεση και αποσυμπίεση με δικό τους χρώμα",
+ "“{}” and “{}” in a colour that stands out, easier to spot": "Τα «{}» και «{}» με χρώμα που ξεχωρίζει, για να τα βρίσκετε πιο εύκολα",
+ "Mount": "Προσάρτηση",
+ "Unmount": "Αποπροσάρτηση",
+ "Safely remove": "Ασφαλής αφαίρεση",
+ "{} free of {}": "{} ελεύθερα από {}",
+ "Not mounted": "Μη προσαρτημένος",
+ "Switched off: the drive can be taken out": "Απενεργοποιήθηκε: η μονάδα μπορεί να αφαιρεθεί",
+ "This drive holds the system": "Αυτή η μονάδα περιέχει το σύστημα",
+ "Lets go of every part of the drive and switches it off, so it can be pulled out": "Αποπροσαρτά κάθε τμήμα της μονάδας και την απενεργοποιεί, ώστε να μπορεί να αφαιρεθεί"
 }

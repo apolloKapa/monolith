@@ -2217,6 +2217,21 @@ pub fn box_mask(m: &mut tiny_skia::Mask, x: f32, y: f32, w: f32, h: f32, r: f32)
         }
     }
 }
+thread_local! { static CUT_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) }; }
+/// the scale of what cut_now is asked about (the cut is at most 18 px of the picture, not of the screen)
+pub fn cut_scale(s: i32) { CUT_SCALE.with(|c| c.set(s.max(1) as f32)); }
+/// how much of a box's bottom right corner is cut off (logical), its corner being `r` as drawn;
+/// None when its corners are round, or there are none
+pub fn cut_now(r: f32, w: f32, h: f32) -> Option<f32> {
+    if !look().chamfer || r <= 1.5 { return None; }
+    let s = CUT_SCALE.with(|c| c.get());
+    Some((w.min(h) * 0.24).clamp(4.0 / s, 18.0 / s).min(r * 1.4))
+}
+/// what shapes boxes now (Roundness, the style's corners): another number, other corners
+pub fn shape_stamp() -> u64 {
+    let l = look();
+    (l.round.to_bits() as u64) << 32 | (l.smooth.to_bits() as u64 & !3) | (l.square as u64) << 1 | l.chamfer as u64
+}
 pub fn corner_now(r: f32, w: f32, h: f32) -> f32 { corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &look()) }
 
 /// the shell's Theme.radius: Roundness as the style takes it (0 when square)

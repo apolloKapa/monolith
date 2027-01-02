@@ -99,8 +99,9 @@ def action(name, args):
 MONOLITH = "monolith"
 
 
-# a mouse's other buttons, as sway numbers them
-BUTTON = {"MouseMiddle": "button2", "MouseBack": "button8", "MouseForward": "button9"}
+# a mouse's other buttons, as sway numbers them, and the three after those by Linux's names
+BUTTON = {"MouseMiddle": "button2", "MouseBack": "button8", "MouseForward": "button9",
+          "Mouse6": "BTN_FORWARD", "Mouse7": "BTN_BACK", "Mouse8": "BTN_TASK"}
 
 
 def trigger(key):
@@ -242,7 +243,7 @@ def translate(path, monolith, mode, mine=None, kept=None):
         if re.search(r"repeat\s*=\s*false", props or ""):
             flags.append("--no-repeat")
         # (a mouse button: anywhere on the window, not on its title bar alone)
-        if "button" in t:
+        if "button" in t or "BTN_" in t:
             flags.append("--whole-window")
         out.append("bindsym %s%s %s" % ("".join(f + " " for f in flags), t, got))
     # Alt+Tab: sway has no window switcher, so Monolith's (the card Hyprland has: every window,

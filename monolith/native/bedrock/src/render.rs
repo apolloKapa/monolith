@@ -62,6 +62,7 @@ smithay::backend::renderer::element::render_elements! {
     Preview=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WindowRenderElement<R>>>>,
     Zoom=crate::zoom::ZoomElement,
     Lens=crate::behind::Lens,
+    Hdr=crate::hdr::HdrElement,
 }
 
 impl<R: Renderer + ImportAll + ImportMem + RoundRenderer, E: RenderElement<R> + std::fmt::Debug> std::fmt::Debug
@@ -74,6 +75,7 @@ impl<R: Renderer + ImportAll + ImportMem + RoundRenderer, E: RenderElement<R> + 
             Self::Custom(arg0) => f.debug_tuple("Custom").field(arg0).finish(),
             Self::Preview(arg0) => f.debug_tuple("Preview").field(arg0).finish(),
             Self::Zoom(arg0) => f.debug_tuple("Zoom").field(arg0).finish(),
+            Self::Hdr(arg0) => f.debug_tuple("Hdr").field(arg0).finish(),
             Self::Lens(arg0) => f.debug_tuple("Lens").field(arg0).finish(),
             Self::_GenericCatcher(arg0) => f.debug_tuple("_GenericCatcher").field(arg0).finish(),
         }
@@ -636,6 +638,15 @@ where
     }
     let (elements, clear_color) =
         output_elements(output, space, custom_elements, renderer, show_window_preview);
+    // (a screen in HDR, as udev.rs draws a real one: only ever the nested window's, for tests)
+    if crate::hdr::on(&output.name()) {
+        if let Some((el, states)) = crate::hdr::picture(renderer, output, &elements, clear_color) {
+            let one: [OutputRenderElements<R, WindowRenderElement<R>>; 1] = [OutputRenderElements::Hdr(el)];
+            let mut r = damage_tracker.render_output(renderer, framebuffer, age, &one, clear_color)?;
+            r.states.states.extend(states.states);
+            return Ok(r);
+        }
+    }
     let _part = crate::part::span(4);
     damage_tracker.render_output(renderer, framebuffer, age, &elements, clear_color)
 }
@@ -789,12 +800,13 @@ fn panel_panes(surface: &smithay::reexports::wayland_server::protocol::wl_surfac
         return Some((a.panes, a.look));
     }
     let size = smithay::backend::renderer::utils::with_renderer_surface_state(surface, |s| s.surface_size()).flatten()?;
-    let parts = crate::blur::parts(surface, Rectangle::from_size(size));
+    let parts = crate::blur::parts(surface, Rectangle::from_size(size), true);
     if parts.is_empty() {
         return None;
     }
     let far = crate::titlebar::look().as_ref().map_or(24.0, |l| l.behind);
-    let flat = |r: &Rectangle<i32, Logical>| Pane { x: r.loc.x as f32, y: r.loc.y as f32, w: r.size.w as f32, h: r.size.h as f32, r: 0.0, k: 1.0, rows: None, lens: false, corner: (0.0, 0.0), ears: None, cut: 0, all: false };
+    // (a box that goes on past the surface, square there: only what's on the surface shows)
+    let flat = |p: &crate::blur::Part| Pane { x: p.of.loc.x as f32, y: p.of.loc.y as f32, w: p.of.size.w as f32, h: p.of.size.h as f32, r: p.r, k: 1.0, rows: None, lens: false, corner: (0.0, 0.0), ears: None, cut: 0, all: false };
     Some((parts.iter().map(flat).collect(), Look { frost: far / 2.0, vivid: 1.0, tint: [0.0; 3], mix: 0.0, dark: true, limit: 0.0 }))
 }
 
