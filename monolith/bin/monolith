@@ -395,35 +395,38 @@ on_sway() { [ -n "${SWAYSOCK:-}" ] && [ -S "$SWAYSOCK" ] && ! on_hyprland && ! o
 # to mango so everything it starts from now on has it, and ended with mango. A bus that's there
 # already (systemd's, or a login through dbus-run-session) is left as it is.
 session_bus() {
-    on_mango || on_drift || return 0
-    local rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" bus d
+    local rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" bus
     bus="$rt/bus"
-    if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
-        command -v dbus-daemon >/dev/null 2>&1 || return 0
-        # (a socket left by a bus that's gone: taken away, or the new one can't listen there)
-        if [ -S "$bus" ] && ! DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" timeout 3 dbus-send --session --dest=org.freedesktop.DBus --type=method_call --print-reply \
-                /org/freedesktop/DBus org.freedesktop.DBus.GetId >/dev/null 2>&1; then rm -f "$bus"; fi
-        if [ ! -S "$bus" ]; then
-            setsid -f sh -c 'dbus-daemon --session --nofork --nopidfile --address="unix:path=$1" & d=$!
-                # (until the compositor goes: mango closes its watch; DriftWM'"'"'s socket goes. Then the
-                # bus, and what it started, end)
-                while [ -S "$2" ]; do if [ "$3" = mango ]; then mmsg watch keyboardlayout >/dev/null 2>&1 || sleep 5; else sleep 5; fi; [ -S "$2" ] && sleep 2; done
-                kill "$d" 2>/dev/null' _ "$bus" "$(if on_mango; then echo "$MANGO_INSTANCE_SIGNATURE"; else echo "${DRIFTWM_SOCKET:-$rt/driftwm/ipc-${WAYLAND_DISPLAY##*/}.sock}"; fi)" "$(on_mango && echo mango || echo driftwm)" >/dev/null 2>&1 < /dev/null
-            for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -S "$bus" ] && break; sleep 0.1; done
+    if on_mango || on_drift; then
+        if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
+            command -v dbus-daemon >/dev/null 2>&1 || return 0
+            # (a socket left by a bus that's gone: taken away, or the new one can't listen there)
+            if [ -S "$bus" ] && ! DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" timeout 3 dbus-send --session --dest=org.freedesktop.DBus --type=method_call --print-reply \
+                    /org/freedesktop/DBus org.freedesktop.DBus.GetId >/dev/null 2>&1; then rm -f "$bus"; fi
+            if [ ! -S "$bus" ]; then
+                setsid -f sh -c 'dbus-daemon --session --nofork --nopidfile --address="unix:path=$1" & d=$!
+                    # (until the compositor goes: mango closes its watch; DriftWM'"'"'s socket goes. Then the
+                    # bus, and what it started, end)
+                    while [ -S "$2" ]; do if [ "$3" = mango ]; then mmsg watch keyboardlayout >/dev/null 2>&1 || sleep 5; else sleep 5; fi; [ -S "$2" ] && sleep 2; done
+                    kill "$d" 2>/dev/null' _ "$bus" "$(if on_mango; then echo "$MANGO_INSTANCE_SIGNATURE"; else echo "${DRIFTWM_SOCKET:-$rt/driftwm/ipc-${WAYLAND_DISPLAY##*/}.sock}"; fi)" "$(on_mango && echo mango || echo driftwm)" >/dev/null 2>&1 < /dev/null
+                for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -S "$bus" ] && break; sleep 0.1; done
+            fi
+            [ -S "$bus" ] || return 0
+            export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
+            # (mango's own environment: what its keybinds start has the bus too. DriftWM has no way to be
+            # told: what its keys start finds the bus at its usual place)
+            on_mango && mmsg dispatch "setoption,env,DBUS_SESSION_BUS_ADDRESS,unix:path=$bus" >/dev/null 2>&1
         fi
-        [ -S "$bus" ] || return 0
-        export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
-        # (mango's own environment: what its keybinds start has the bus too. DriftWM has no way to be
-        # told: what its keys start finds the bus at its usual place)
-        on_mango && mmsg dispatch "setoption,env,DBUS_SESSION_BUS_ADDRESS,unix:path=$bus" >/dev/null 2>&1
     fi
     # (what the bus starts by itself, the portals above all, needs to know the session it's in)
     if command -v dbus-update-activation-environment >/dev/null 2>&1; then
         set --
-        for d in WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE MANGO_INSTANCE_SIGNATURE XCURSOR_THEME XCURSOR_SIZE; do
+        for d in WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP NIRI_SOCKET HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK MANGO_INSTANCE_SIGNATURE BEDROCK_SOCKET UMBRIEL_SOCKET DRIFTWM_SOCKET XCURSOR_THEME XCURSOR_SIZE; do
             eval "[ -n \"\${$d}\" ]" && set -- "$@" "$d"
         done
-        [ $# -gt 0 ] && dbus-update-activation-environment "$@" >/dev/null 2>&1
+        if [ $# -gt 0 ]; then
+            dbus-update-activation-environment --systemd "$@" >/dev/null 2>&1 || dbus-update-activation-environment "$@" >/dev/null 2>&1
+        fi
     fi
     return 0
 }
