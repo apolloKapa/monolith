@@ -233,15 +233,15 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    programs.niri.enable = lib.mkIf useNiri (lib.mkDefault true);
-    environment.etc."niri" = lib.mkIf (useNiri && cfg.niriConfig) { source = niriSetup; };
-
-    programs.hyprland.enable = lib.mkIf useHyprland (lib.mkDefault true);
-    programs.sway.enable = lib.mkIf useSway (lib.mkDefault true);
+    programs = {
+      niri.enable = lib.mkIf useNiri (lib.mkDefault true);
+      hyprland.enable = lib.mkIf useHyprland (lib.mkDefault true);
+      sway.enable = lib.mkIf useSway (lib.mkDefault true);
+    };
 
     # Mango has no standard NixOS module name across channels; install the package instead.
     warnings =
-      lib.optional (cfg.compositor == "mango" && compositorPkg == [ ])
+      lib.optional (useMango && compositorPkg == [ ])
         "programs.monolith.compositor = \"mango\" but no mango/mangowc package was found in pkgs.";
 
     # Start the shell at login on niri sessions.
@@ -256,18 +256,27 @@ in
       };
     };
 
-    environment.etc."monolith/wallpapers" = lib.mkIf cfg.wallpapers { source = wallpapers; };
-    # (programs.monolith.settings: read by `monolith start --login`, see system_settings there)
-    environment.etc."monolith/settings.json" = lib.mkIf (cfg.settings != { }) { text = builtins.toJSON cfg.settings; };
+    systemd.tmpfiles.rules = lib.mkIf cfg.loginScreen [
+      "d /var/lib/monolith 0755 root root -"
+      # writable by desktop users: login_sync writes wallpaper/colors/avatar here
+      "d /var/lib/monolith/login 0777 root root -"
+    ];
 
-    # the login screen, when nothing else is one. The theme is part of the package
-    # (share/sddm/themes/monolith); your look is handed to it through /var/lib/monolith/login,
-    # which the shell writes to (scripts/login_sync.py) and SDDM reads
-    services.displayManager.sddm = lib.mkIf (cfg.loginScreen && !otherLogin) {
-      enable = lib.mkDefault true;
-      wayland.enable = lib.mkDefault true;
-      theme = lib.mkDefault "monolith";
-      extraPackages = [ cfg.package ];
+    environment = {
+      etc = {
+        "niri" = lib.mkIf (useNiri && cfg.niriConfig) { source = niriSetup; };
+        "monolith/wallpapers" = lib.mkIf cfg.wallpapers { source = wallpapers; };
+        # (programs.monolith.settings: read by `monolith start --login`, see system_settings there)
+        "monolith/settings.json" = lib.mkIf (cfg.settings != { }) { text = builtins.toJSON cfg.settings; };
+      };
+      # shortcut: GTK IM rompe AltGr en latam sobre Wayland en Ghostty 1.4.0. Quitar cuando ghostty lo arregle.
+      sessionVariables = lib.mkIf (cfg.terminal == "ghostty") {
+        GTK_IM_MODULE = "simple";
+      };
+      systemPackages = [ cfg.package ] ++ runtime;
+      # NixOS only links pathsToLink into /run/current-system/sw: without this, share/monolith
+      # (styles.js, shell scripts) is unreachable through XDG_DATA_DIRS for apps like Strata
+      pathsToLink = [ "/share/monolith" ];
     };
 
     # Plymouth boot animation (same themes as Settings → Lock & login → Boot animation).
@@ -278,61 +287,70 @@ in
       themePackages = [ bootAnimationTheme ];
     };
 
-    # shortcut: GTK IM rompe AltGr en latam sobre Wayland en Ghostty 1.4.0. Quitar cuando ghostty lo arregle.
-    environment.sessionVariables = lib.mkIf (cfg.terminal == "ghostty") {
-      GTK_IM_MODULE = "simple";
+    services = {
+      displayManager = {
+        # the login screen, when nothing else is one. The theme is part of the package
+        # (share/sddm/themes/monolith); your look is handed to it through /var/lib/monolith/login,
+        # which the shell writes to (scripts/login_sync.py) and SDDM reads
+        sddm = lib.mkIf (cfg.loginScreen && !otherLogin) {
+          enable = lib.mkDefault true;
+          wayland.enable = lib.mkDefault true;
+          theme = lib.mkDefault "monolith";
+          extraPackages = [ cfg.package ];
+        };
+        sessionPackages =
+          lib.mkIf useBedrock [ (pkgs.runCommand "monolith-bedrock-session" { passthru.providedSessions = [ "bedrock" ]; } ''
+            mkdir -p $out/share/wayland-sessions
+            cp ${bedrock}/share/wayland-sessions/bedrock.desktop $out/share/wayland-sessions/
+          '') ];
+      };
+      # sound, network, Bluetooth, batteries, power profiles: what the shell's menus control
+      pipewire = {
+        enable = lib.mkDefault true;
+        alsa.enable = lib.mkDefault true;
+        pulse.enable = lib.mkDefault true;
+        wireplumber.enable = lib.mkDefault true;
+      };
+      upower.enable = lib.mkDefault true;
+      power-profiles-daemon.enable = lib.mkDefault true;
+      gvfs.enable = lib.mkDefault true;
+      tumbler.enable = lib.mkIf (cfg.fileManager == "thunar") (lib.mkDefault true);
+      # (drives in Strata's side list: mounted and ejected through udisks)
+      udisks2.enable = lib.mkIf (cfg.fileManager == "strata") (lib.mkDefault true);
     };
-
-    services.displayManager.sessionPackages =
-      lib.mkIf useBedrock [ (pkgs.runCommand "monolith-bedrock-session" { passthru.providedSessions = [ "bedrock" ]; } ''
-        mkdir -p $out/share/wayland-sessions
-        cp ${bedrock}/share/wayland-sessions/bedrock.desktop $out/share/wayland-sessions/
-      '') ];
-
-    systemd.tmpfiles.rules = lib.mkIf cfg.loginScreen [
-      "d /var/lib/monolith 0755 root root -"
-      # writable by desktop users: login_sync writes wallpaper/colors/avatar here
-      "d /var/lib/monolith/login 0777 root root -"
-    ];
-
-    environment.systemPackages = [ cfg.package ] ++ runtime;
-    # NixOS only links pathsToLink into /run/current-system/sw: without this, share/monolith
-    # (styles.js, shell scripts) is unreachable through XDG_DATA_DIRS for apps like Strata
-    environment.pathsToLink = [ "/share/monolith" ];
 
     # the lock screen checks your password with its own PAM service (as the installer makes it)
-    security.pam.services.monolith = { };
-    security.polkit.enable = lib.mkDefault true;
-
-    # sound, network, Bluetooth, batteries, power profiles: what the shell's menus control
-    security.rtkit.enable = lib.mkDefault true;
-    services.pipewire = {
-      enable = lib.mkDefault true;
-      alsa.enable = lib.mkDefault true;
-      pulse.enable = lib.mkDefault true;
-      wireplumber.enable = lib.mkDefault true;
+    security = {
+      pam.services.monolith = { };
+      polkit.enable = lib.mkDefault true;
+      rtkit.enable = lib.mkDefault true;
     };
+
     networking.networkmanager.enable = lib.mkDefault true;
-    hardware.bluetooth.enable = lib.mkDefault true;
-    services.upower.enable = lib.mkDefault true;
-    services.power-profiles-daemon.enable = lib.mkDefault true;
-    services.gvfs.enable = lib.mkDefault true;
-    services.tumbler.enable = lib.mkIf (cfg.fileManager == "thunar") (lib.mkDefault true);
-    # (drives in Strata's side list: mounted and ejected through udisks)
-    services.udisks2.enable = lib.mkIf (cfg.fileManager == "strata") (lib.mkDefault true);
-    xdg.mime.defaultApplications = lib.mkIf (cfg.fileManager != "none") {
-      "inode/directory" = lib.mkDefault (if cfg.fileManager == "strata" then "strata.desktop" else "thunar.desktop");
-    };
-    hardware.i2c.enable = lib.mkDefault true; # ddcutil: external screens' brightness
-
-    xdg.portal = {
-      enable = lib.mkDefault true;
-      extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+    hardware = {
+      bluetooth.enable = lib.mkDefault true;
+      i2c.enable = lib.mkDefault true; # ddcutil: external screens' brightness
     };
 
-    fonts.fontDir.enable = lib.mkDefault true;
-    fonts.packages = [ cfg.package ] ++ lib.concatMap opt [
-      "jetbrains-mono" "noto-fonts" "noto-fonts-cjk-sans" "noto-fonts-color-emoji"
-    ];
+    xdg = {
+      mime.defaultApplications = lib.mkIf (cfg.fileManager != "none") {
+        "inode/directory" = lib.mkDefault (if cfg.fileManager == "strata" then "strata.desktop" else "thunar.desktop");
+      };
+      portal = {
+        enable = lib.mkDefault true;
+        extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+        config.common = lib.mkIf (cfg.fileManager == "strata") {
+          default = [ "gtk" ];
+          "org.freedesktop.impl.portal.FileChooser" = [ "strata" "gtk" ];
+        };
+      };
+    };
+
+    fonts = {
+      fontDir.enable = lib.mkDefault true;
+      packages = [ cfg.package ] ++ lib.concatMap opt [
+        "jetbrains-mono" "noto-fonts" "noto-fonts-cjk-sans" "noto-fonts-color-emoji"
+      ];
+    };
   };
 }

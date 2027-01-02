@@ -17,25 +17,28 @@ let
     # (the Nix store as a disk image of the machine's own, not shared from the host: a desktop
     # opens more files than the share's helper may hold open where the limit is the usual 4096,
     # and from then on nothing in the machine could be started)
-    virtualisation.useNixStoreImage = true;
-    virtualisation.writableStore = false;
-    virtualisation.memorySize = 3072;
-    virtualisation.cores = 4;
-    virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
+    virtualisation = {
+      useNixStoreImage = true;
+      writableStore = false;
+      memorySize = 3072;
+      cores = 4;
+      qemu.options = [ "-vga none -device virtio-gpu-pci" ];
+    };
   };
 in
 pkgs.testers.runNixOSTest {
   name = "monolith";
 
-  # a new home: nothing in it
-  nodes.machine = common;
+  nodes = {
+    # a new home: nothing in it
+    machine = common;
 
-  # For pictures of the desktop. niri on a real screen refuses to draw without a graphics card
-  # (software rendering is skipped), and the machine has none: the screen stays black, though
-  # everything runs. Here niri runs as a window (where it does draw in software) inside cage, a
-  # compositor that needs no graphics card, so the pictures show what a person would see:
-  # wallpaper, bar, fonts, icons, Settings.
-  nodes.look = { pkgs, lib, config, ... }:
+    # For pictures of the desktop. niri on a real screen refuses to draw without a graphics card
+    # (software rendering is skipped), and the machine has none: the screen stays black, though
+    # everything runs. Here niri runs as a window (where it does draw in software) inside cage, a
+    # compositor that needs no graphics card, so the pictures show what a person would see:
+    # wallpaper, bar, fonts, icons, Settings.
+    look = { pkgs, lib, config, ... }:
     let
       nested = (pkgs.writeTextDir "share/wayland-sessions/nested.desktop" ''
         [Desktop Entry]
@@ -53,22 +56,23 @@ pkgs.testers.runNixOSTest {
       services.displayManager.defaultSession = lib.mkForce "nested";
     };
 
-  # the login screen shown (no automatic login)
-  nodes.greeter = { lib, ... }: {
+    # the login screen shown (no automatic login)
+    greeter = { lib, ... }: {
     imports = [ common ];
     services.displayManager.autoLogin.enable = lib.mkForce false;
   };
 
-  # someone with a niri config of their own, without Monolith in it. The shell still starts and
-  # their config stays; `monolith niri-config` changes to Monolith's (its keys work then), and
-  # `monolith niri-config restore` back
-  nodes.before = { ... }: {
+    # someone with a niri config of their own, without Monolith in it. The shell still starts and
+    # their config stays; `monolith niri-config` changes to Monolith's (its keys work then), and
+    # `monolith niri-config restore` back
+    before = { ... }: {
     imports = [ common ];
     systemd.tmpfiles.rules = [
       "d /home/alice/.config 0755 alice users -"
       "d /home/alice/.config/niri 0755 alice users -"
       "f /home/alice/.config/niri/config.kdl 0644 alice users - binds { Mod+Shift+E { quit; } }"
     ];
+    };
   };
 
   testScript = ''
